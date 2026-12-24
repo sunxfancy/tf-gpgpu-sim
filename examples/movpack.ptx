@@ -1,0 +1,59 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.tex 0 11
+// gpusim.tex 1 13
+// gpusim.expect 0x4000 0x00070009
+// gpusim.expect 0x4004 9
+// gpusim.expect 0x4008 7
+// gpusim.expect 0x400c 1
+// gpusim.expect 0x4010 0x0000000200000001
+// gpusim.expect 0x4014 2
+// gpusim.expect 0x4018 0x3f800000
+// gpusim.expect 0x401c 1
+// gpusim.expect 0x4020 2
+// gpusim.expect 0x4024 0xffffffff
+// gpusim.expect 0x4028 13
+// gpusim.expect 0x402c 0
+
+.visible .entry pack_move()
+{
+    .reg .u16 %rh<4>;
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<3>;
+    .reg .f32 %f<3>;
+    .reg .b16 %h<2>;
+    mov.u16 %rh1, 9;
+    mov.u16 %rh2, 7;
+    mov.b32 %r1, {%rh1, %rh2};
+    mov.b32 {%rh3, %rh1}, %r1;
+    mov.u32 %r2, 1;
+    mov.u32 %r3, 2;
+    mov.b64 %rd1, {%r2, %r3};
+    mov.b64 {%r4, %r5}, %rd1;
+    st.global.u32 [0x400c], %r4;
+    st.global.u32 [0x4014], %r5;
+    cvt.rn.f16.f32 %h1, 0f3F800000;
+    cvt.rn.f32.f16 %f1, %h1;
+    mov.f32 %f2, 0f3FF33333;
+    cvt.rzi.s16.f32 %r6, %f2;
+    mov.f32 %f2, 0f3FC00000;
+    cvt.rni.u16.f32 %r7, %f2;
+    mov.f32 %f2, 0fBFF33333;
+    cvt.rzi.s16.f32 %r2, %f2;
+    mov.u32 %r3, 1;
+    tex.1d.v2.u32.s32 {%r4, %r5}, tex, {%r3};
+    st.global.u32 [0x4000], %r1;
+    st.global.u32 [0x4004], %rh3;
+    st.global.u32 [0x4008], %rh1;
+    st.global.u64 [0x4010], %rd1;
+    st.global.u32 [0x4018], %f1;
+    st.global.u32 [0x401c], %r6;
+    st.global.u32 [0x4020], %r7;
+    st.global.u32 [0x4024], %r2;
+    st.global.u32 [0x4028], %r4;
+    st.global.u32 [0x402c], %r5;
+    exit;
+}
