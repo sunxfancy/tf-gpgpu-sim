@@ -52,6 +52,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute predicate logic and uniform branches.
 - Queue DRAM requests per bank so a later request waits for the bank.
 - Execute 64-bit atomics, signed atomic min and max, and reductions.
+- Parse `.shared` and `.local` declarations and resolve their symbol addresses.
 
 ### Added
 

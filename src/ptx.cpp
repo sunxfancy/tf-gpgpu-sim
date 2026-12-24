@@ -129,6 +129,7 @@ void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, co
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads);
+const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
 
 std::uint32_t float_bits(float value) {
     std::uint32_t bits = 0;
@@ -194,6 +195,10 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%warpid") return tid / 32;
     if (text == "%nwarpid") return (threads + 31) / 32;
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
+    if (symbol_address) {
+        auto found = symbol_address->find(text);
+        if (found != symbol_address->end()) return found->second;
+    }
     return number(text);
 }
 
@@ -240,6 +245,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::vector<std::string> program;
     std::unordered_map<std::string, std::size_t> labels;
     std::unordered_map<std::string, std::size_t> entries;
+    std::unordered_map<std::string, std::uint64_t> symbols;
+    std::uint64_t shared_next = 0;
+    std::uint64_t local_next = 0;
     std::string pending_entry;
     std::string kernel_name;
     for (std::string line; std::getline(file, line);) {
@@ -298,6 +306,30 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
             expect.push_back({number(address), number(value)});
+        } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0) {
+            const bool shared_decl = line.rfind(".shared", 0) == 0;
+            auto bracket = line.find('[');
+            auto close = line.find(']');
+            if (bracket == std::string::npos || close == std::string::npos || close < bracket)
+                throw std::runtime_error("invalid PTX memory declaration");
+            std::string head = trim(line.substr(0, bracket));
+            auto space = head.find_last_of(" \t");
+            if (space == std::string::npos) throw std::runtime_error("invalid PTX memory declaration");
+            std::string name = head.substr(space + 1);
+            auto bytes = number(line.substr(bracket + 1, close - bracket - 1));
+            unsigned align = 1;
+            auto align_at = line.find(".align");
+            if (align_at != std::string::npos) {
+                std::istringstream align_in(line.substr(align_at + 6));
+                std::string align_text;
+                if (!(align_in >> align_text)) throw std::runtime_error("invalid PTX alignment");
+                align = static_cast<unsigned>(number(align_text));
+            }
+            if (!align || name.empty() || symbols.count(name)) throw std::runtime_error("invalid PTX memory declaration");
+            auto& next = shared_decl ? shared_next : local_next;
+            next = (next + align - 1) / align * align;
+            symbols[name] = next;
+            next += bytes;
         } else if (line.find(".func") != std::string::npos || line.find(".entry") != std::string::npos) {
             std::string name = line;
             auto paren = name.find('(');
@@ -342,6 +374,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     unsigned threads = ntid_x * ntid_y * ntid_z;
     unsigned grid = grid_x * grid_y * grid_z;
     if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
+    symbol_address = &symbols;
+    struct ClearSymbols {
+        ~ClearSymbols() { symbol_address = nullptr; }
+    } clear_symbols;
     auto shared_init = shared;
     std::vector<WarpTrace> launched;
     std::unordered_map<std::string, unsigned> reg_ids;
@@ -546,7 +582,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "cvta.to.global.u64") {
+            } else if (opcode == "cvta.to.global.u64" || opcode == "cvta.to.shared.u64" ||
+                       opcode == "cvta.shared.u64" || opcode == "cvta.local.u64" ||
+                       opcode == "cvta.to.local.u64") {
                 next(a); next(b);
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
