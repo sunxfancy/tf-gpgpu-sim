@@ -2764,10 +2764,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 const bool store = opcode.rfind("wmma.store.", 0) == 0;
                 const bool shared_space = opcode.find(".shared") != std::string::npos;
                 const bool global_space = opcode.find(".global") != std::string::npos;
-                if ((load || store) && opcode.find(".m16n16k16") == std::string::npos)
+                unsigned shape_m = 0, shape_n = 0, shape_k = 16;
+                if (opcode.find(".m16n16k16") != std::string::npos) {
+                    shape_m = 16;
+                    shape_n = 16;
+                } else if (opcode.find(".m8n32k16") != std::string::npos) {
+                    shape_m = 8;
+                    shape_n = 32;
+                } else if (opcode.find(".m32n8k16") != std::string::npos) {
+                    shape_m = 32;
+                    shape_n = 8;
+                } else {
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
-                if (!load && !store && opcode.find(".m16n16k16") == std::string::npos)
-                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                }
                 unsigned base = active.front() - (active.front() % 32);
                 auto& space = shared_space || !global_space ? shared : memory;
                 if (load || store) {
@@ -2788,7 +2797,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     const unsigned expect_regs = matrix_c ? (f32 ? 8u : 4u) : 8u;
                     if (regs.size() != expect_regs) throw std::runtime_error("invalid wmma fragment");
                     const bool row = opcode.find(".row") != std::string::npos;
-                    unsigned stride = stride_text.empty() ? 16u : static_cast<unsigned>(number(stride_text));
+                    const bool matrix_a = opcode.find(".a.") != std::string::npos;
+                    const bool matrix_b = opcode.find(".b.") != std::string::npos;
+                    unsigned default_stride = shape_n;
+                    if (matrix_a) default_stride = row ? shape_k : shape_m;
+                    else if (matrix_b) default_stride = row ? shape_n : shape_k;
+                    else default_stride = row ? shape_n : shape_m;
+                    unsigned stride = stride_text.empty() ? default_stride : static_cast<unsigned>(number(stride_text));
                     auto address = address_value(base, address_text);
                     inst.kind = shared_space || !global_space ? 'S' : 'M';
                     inst.width = f32 ? 4 : 2;
@@ -2800,10 +2815,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned lane = 0; lane < 32; ++lane) {
                         unsigned tid = base + lane;
                         unsigned count = matrix_c ? 8u : 16u;
+                        const unsigned rows = matrix_a ? shape_m : matrix_b ? shape_k : shape_m;
+                        const unsigned cols = matrix_a ? shape_k : shape_n;
+                        const unsigned elements = rows * cols;
                         for (unsigned i = 0; i < count; ++i) {
-                            unsigned linear = (lane * count + i) % 256;
-                            unsigned row_index = linear / 16;
-                            unsigned col_index = linear % 16;
+                            unsigned linear = (lane * count + i) % elements;
+                            unsigned row_index = linear / cols;
+                            unsigned col_index = linear % cols;
                             unsigned lead = row ? row_index : col_index;
                             unsigned follow = row ? col_index : row_index;
                             auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * (f32 ? 4u : 2u);
@@ -2817,7 +2835,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                     if ((i & 1) == 0) slot = bits;
                                     else slot |= bits << 16;
                                 }
-                            } else if (lane * count + i < 256) {
+                            } else if (lane * count + i < elements) {
                                 if (f32) {
                                     store_bytes(space, at, state[tid].reg[regs[i]], 4);
                                 } else {
@@ -2834,29 +2852,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (dest.size() != (f32 ? 8u : 4u) || cf.size() != dest.size() || af.size() != 8 || bf.size() != 8)
                         throw std::runtime_error("invalid wmma fragment");
                     inst.kind = 'A';
-                    float a[16][16] = {};
-                    float b[16][16] = {};
+                    float a[32][16] = {};
+                    float b[16][32] = {};
                     for (unsigned lane = 0; lane < 32; ++lane) {
                         for (unsigned i = 0; i < 16; ++i) {
-                            unsigned linear = (lane * 16 + i) % 256;
+                            unsigned linear_a = (lane * 16 + i) % (shape_m * shape_k);
+                            unsigned linear_b = (lane * 16 + i) % (shape_k * shape_n);
                             auto bits = static_cast<std::uint32_t>(state[base + lane].reg[af[i / 2]]);
-                            a[linear / 16][linear % 16] = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                            a[linear_a / shape_k][linear_a % shape_k] =
+                                half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
                             bits = static_cast<std::uint32_t>(state[base + lane].reg[bf[i / 2]]);
-                            b[linear / 16][linear % 16] = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                            b[linear_b / shape_n][linear_b % shape_n] =
+                                half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
                         }
                     }
                     for (unsigned lane = 0; lane < 32; ++lane) {
                         for (unsigned i = 0; i < 8; ++i) {
                             unsigned linear = lane * 8 + i;
-                            unsigned row = linear / 16;
-                            unsigned col = linear % 16;
+                            unsigned row = linear / shape_n;
+                            unsigned col = linear % shape_n;
                             float sum = 0;
                             if (f32) sum = bits_float(state[base + lane].reg[cf[i]]);
                             else {
                                 auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
                                 sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
                             }
-                            for (unsigned k = 0; k < 16; ++k) sum += a[row][k] * b[k][col];
+                            for (unsigned k = 0; k < shape_k; ++k) sum += a[row][k] * b[k][col];
                             if (f32) state[base + lane].reg[dest[i]] = float_bits(sum);
                             else {
                                 auto& slot = state[base + lane].reg[dest[i / 2]];
