@@ -254,7 +254,8 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
             // A fence waits until this warp's earlier memory accesses complete.
             // cta, gl and sys differ in visibility, not in that wait.
-            if (inst.opcode.rfind("membar.", 0) == 0)
+            if (inst.opcode.rfind("membar.", 0) == 0 || inst.opcode == "cp.async.wait_group" ||
+                inst.opcode == "cp.async.wait_all")
                 ready[i] = std::max(ready[i], mem_done[i]);
             // An instruction-cache miss stalls the warp until that SM finishes the fill.
             if (config.icache_lines > 0 && inst.grouped) {

@@ -72,6 +72,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `vote.sync` and `match.any`/`match.all` warp operations.
 - Execute bit find, bit mask, find-nth-set, and warp reductions.
 - Select round-robin or greedy-then-oldest warp scheduling.
+- Execute `cp.async` copies from global memory into shared memory.
 
 ### Added
 

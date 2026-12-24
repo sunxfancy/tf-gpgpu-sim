@@ -1,0 +1,29 @@
+.version 6.4
+.target sm_80
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.mem 0x300 11
+// gpusim.mem 0x304 13
+// gpusim.expect 0x310 11
+// gpusim.expect 0x314 13
+// gpusim.expect.smem 0x0 11
+// gpusim.expect.smem 0x4 13
+
+.visible .entry async_copy()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<4>;
+    mov.u32 %r1, %tid.x;
+    mul.wide.u32 %rd1, %r1, 4;
+    add.u64 %rd2, %rd1, 0x300;
+    cvta.to.shared.u64 %rd3, %rd1;
+    cp.async.ca.shared.global [%rd3], [%rd2], 4;
+    cp.async.commit_group;
+    cp.async.wait_group 0;
+    bar.sync 0;
+    ld.shared.u32 %r2, [%rd3];
+    add.u64 %rd2, %rd1, 0x310;
+    st.global.u32 [%rd2], %r2;
+    exit;
+}

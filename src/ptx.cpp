@@ -1298,6 +1298,46 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 for (unsigned tid : active) state[tid].reg[a] = reduced;
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
+                       opcode == "cp.async.wait_all") {
+                if (opcode == "cp.async.wait_group") {
+                    std::string groups;
+                    next(groups);
+                    if (number(groups) > 64) throw std::runtime_error("invalid cp.async wait group");
+                }
+                inst.kind = opcode == "cp.async.commit_group" ? 'A' : 'B';
+            } else if (opcode.rfind("cp.async.", 0) == 0 && opcode.find(".shared.global") != std::string::npos) {
+                std::string destination, source, size_text;
+                next(destination); next(source); next(size_text);
+                auto width = static_cast<unsigned>(number(size_text));
+                if (width != 4 && width != 8 && width != 16)
+                    throw std::runtime_error("invalid cp.async size");
+                unsigned source_width = width;
+                std::string extra;
+                if (in >> extra) {
+                    if (!extra.empty() && extra.back() == ',') extra.pop_back();
+                    source_width = static_cast<unsigned>(number(extra));
+                    if (source_width > width) throw std::runtime_error("invalid cp.async source size");
+                }
+                inst.kind = 'M';
+                inst.width = width;
+                if (!address_base(destination).empty() && address_base(destination)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(destination)));
+                if (!address_base(source).empty() && address_base(source)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(source)));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto shared_address = address_value(tid, destination);
+                    auto global_address = address_value(tid, source);
+                    inst.addresses.push_back(global_address);
+                    for (unsigned offset = 0; offset < source_width; ++offset) {
+                        auto byte = load_bytes(memory, global_address + offset, 1, false,
+                                               "PTX load from uninitialized address");
+                        store_bytes(shared, shared_address + offset, byte, 1);
+                    }
+                    for (unsigned offset = source_width; offset < width; ++offset)
+                        store_bytes(shared, shared_address + offset, 0, 1);
+                }
             } else if (opcode == "prefetch.global") {
                 std::string address_text;
                 next(address_text);
