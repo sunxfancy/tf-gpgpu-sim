@@ -1548,6 +1548,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "sub.rn.f32") opcode = "sub.f32";
             else if (opcode == "mul.rn.f32") opcode = "mul.f32";
             else if (opcode == "mad.rn.f32") opcode = "mad.f32";
+            auto half_at = opcode.find(".half");
+            if (half_at != std::string::npos) opcode.erase(half_at, 5);
+            if (opcode == "sin.f32") opcode = "sin.approx.f32";
+            else if (opcode == "cos.f32") opcode = "cos.approx.f32";
+            else if (opcode == "lg2.f32") opcode = "lg2.approx.f32";
+            else if (opcode == "ex2.f32") opcode = "ex2.approx.f32";
+            else if (opcode == "rcp.f32") opcode = "rcp.approx.f32";
+            else if (opcode == "rsqrt.f32") opcode = "rsqrt.approx.f32";
+            else if (opcode == "sqrt.f32") opcode = "sqrt.approx.f32";
             if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
             if (opcode.rfind("surst.", 0) == 0) opcode.replace(0, 5, "sust");
             Instruction inst;
