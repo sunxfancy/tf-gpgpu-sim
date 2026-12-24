@@ -187,6 +187,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Call device functions with parameter arguments and return values.
 - Fetch a texture with the vector form `tex.1d.v4.f32.s32` emitted for cuobjdump TEX.
 - Execute the cuobjdump special-function spellings `sin.f32`, `cos.f32`, `rcp.f32`, and the `.half` forms of `mov`, `add`, `mul`, `rcp`, and `mul24`.
+- Execute cuobjdump conversion forms, including `cvt.rz` and `cvt.rn` to integers, `cvt.f32.s32`, and same-width signed and unsigned integer conversions.
 
 ### Added
 

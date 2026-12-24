@@ -461,6 +461,15 @@ std::uint64_t trunc_to_u64(double value) {
     return static_cast<std::uint64_t>(value);
 }
 
+double nearest_even(double value) {
+    if (!std::isfinite(value)) return value;
+    double lower = std::floor(value);
+    double fraction = value - lower;
+    if (fraction < 0.5) return lower;
+    if (fraction > 0.5) return lower + 1.0;
+    return std::fmod(std::fabs(lower), 2.0) == 0.0 ? lower : lower + 1.0;
+}
+
 double double_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
     if (ptxplus_memory(text)) return bits_double(ptxplus_load(thread, text, tid));
     if (!text.empty() && (text[0] == '%' || special_reg(text)))
@@ -1557,6 +1566,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "rcp.f32") opcode = "rcp.approx.f32";
             else if (opcode == "rsqrt.f32") opcode = "rsqrt.approx.f32";
             else if (opcode == "sqrt.f32") opcode = "sqrt.approx.f32";
+            if (opcode.rfind("cvt.", 0) == 0) {
+                auto rewrite_integer_round = [&](const char* from, const char* to) {
+                    auto at = opcode.find(from);
+                    if (at == std::string::npos) return;
+                    std::string dest = opcode.substr(at + std::strlen(from));
+                    const bool integer_dest =
+                        dest.rfind("s8.", 0) == 0 || dest.rfind("u8.", 0) == 0 ||
+                        dest.rfind("s16.", 0) == 0 || dest.rfind("u16.", 0) == 0 ||
+                        dest.rfind("s32.", 0) == 0 || dest.rfind("u32.", 0) == 0 ||
+                        dest.rfind("s64.", 0) == 0 || dest.rfind("u64.", 0) == 0 ||
+                        dest.rfind("b8.", 0) == 0 || dest.rfind("b16.", 0) == 0 ||
+                        dest.rfind("b32.", 0) == 0 || dest.rfind("b64.", 0) == 0;
+                    if (integer_dest) opcode.replace(at, std::strlen(from), to);
+                };
+                rewrite_integer_round(".rz.", ".rzi.");
+                rewrite_integer_round(".rn.", ".rni.");
+                if (opcode == "cvt.rn.f32.f64") opcode = "cvt.f32.f64";
+                else if (opcode == "cvt.rn.f64.f32") opcode = "cvt.f64.f32";
+            }
             if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
             if (opcode.rfind("surst.", 0) == 0) opcode.replace(0, 5, "sust");
             Instruction inst;
@@ -2009,16 +2037,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.f32.u32" || opcode == "cvt.rn.f32.u32" ||
-                       opcode == "cvt.rn.f32.s32" || opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32" ||
-                       opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32") {
+                       opcode == "cvt.f32.s32" || opcode == "cvt.rn.f32.s32" ||
+                       opcode == "cvt.f32.f32" || opcode == "cvt.rn.f32.f32" ||
+                       opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32" || opcode == "cvt.rni.u32.f32" ||
+                       opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32" || opcode == "cvt.rni.s32.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    if (opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32")
+                    if (opcode == "cvt.rni.u32.f32")
+                        state[tid].reg[a] = trunc_to_u32(nearest_even(float_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
+                    else if (opcode == "cvt.rni.s32.f32")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(trunc_to_s32(nearest_even(float_operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(float_operand(state[tid], b, tid, threads)));
-                    else if (opcode == "cvt.rn.f32.s32")
+                    else if (opcode == "cvt.f32.f32" || opcode == "cvt.rn.f32.f32")
+                        state[tid].reg[a] = float_bits(float_operand(state[tid], b, tid, threads));
+                    else if (opcode == "cvt.f32.s32" || opcode == "cvt.rn.f32.s32")
                         state[tid].reg[a] = float_bits(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
                     else
                         state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
@@ -2026,15 +2062,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.u64.u32" || opcode == "cvt.s64.s32" ||
-                       opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64") {
+                       opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64" ||
+                       opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32" ||
+                       opcode == "cvt.s64.u32" || opcode == "cvt.u64.s32" ||
+                       opcode == "cvt.s64.u64" || opcode == "cvt.u64.s64") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto value = operand(state[tid], b, tid, threads);
-                    if (opcode == "cvt.s64.s32")
+                    if (opcode == "cvt.s64.s32" || opcode == "cvt.u64.s32")
                         state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(value)));
-                    else if (opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64")
+                    else if (opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64" ||
+                             opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(value);
+                    else if (opcode == "cvt.s64.u64" || opcode == "cvt.u64.s64")
+                        state[tid].reg[a] = value;
                     else
                         state[tid].reg[a] = static_cast<std::uint32_t>(value);
                 }
@@ -2600,10 +2642,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "cvt.f64.u64" || opcode == "cvt.rn.f64.u64" ||
                        opcode == "cvt.f32.s64" || opcode == "cvt.rn.f32.s64" ||
                        opcode == "cvt.f32.u64" || opcode == "cvt.rn.f32.u64" ||
-                       opcode == "cvt.s32.f64" || opcode == "cvt.rzi.s32.f64" ||
-                       opcode == "cvt.u32.f64" || opcode == "cvt.rzi.u32.f64" ||
-                       opcode == "cvt.s64.f64" || opcode == "cvt.rzi.s64.f64" ||
-                       opcode == "cvt.u64.f64" || opcode == "cvt.rzi.u64.f64") {
+                       opcode == "cvt.s32.f64" || opcode == "cvt.rzi.s32.f64" || opcode == "cvt.rni.s32.f64" ||
+                       opcode == "cvt.u32.f64" || opcode == "cvt.rzi.u32.f64" || opcode == "cvt.rni.u32.f64" ||
+                       opcode == "cvt.s64.f64" || opcode == "cvt.rzi.s64.f64" || opcode == "cvt.rni.s64.f64" ||
+                       opcode == "cvt.u64.f64" || opcode == "cvt.rzi.u64.f64" || opcode == "cvt.rni.u64.f64") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -2619,12 +2661,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         state[tid].reg[a] = float_bits(static_cast<float>(static_cast<std::int64_t>(operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.f32.u64" || opcode == "cvt.rn.f32.u64")
                         state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.rni.s32.f64")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(trunc_to_s32(nearest_even(double_operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.s32.f64" || opcode == "cvt.rzi.s32.f64")
                         state[tid].reg[a] = static_cast<std::uint32_t>(trunc_to_s32(double_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.rni.u32.f64")
+                        state[tid].reg[a] = trunc_to_u32(nearest_even(double_operand(state[tid], b, tid, threads)));
                     else if (opcode == "cvt.u32.f64" || opcode == "cvt.rzi.u32.f64")
                         state[tid].reg[a] = trunc_to_u32(double_operand(state[tid], b, tid, threads));
+                    else if (opcode == "cvt.rni.s64.f64")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(trunc_to_s64(nearest_even(double_operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.s64.f64" || opcode == "cvt.rzi.s64.f64")
                         state[tid].reg[a] = static_cast<std::uint64_t>(trunc_to_s64(double_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.rni.u64.f64")
+                        state[tid].reg[a] = trunc_to_u64(nearest_even(double_operand(state[tid], b, tid, threads)));
                     else
                         state[tid].reg[a] = trunc_to_u64(double_operand(state[tid], b, tid, threads));
                 }
