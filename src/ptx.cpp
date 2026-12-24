@@ -2848,7 +2848,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned offset = source_width; offset < width; ++offset)
                         store_bytes(shared, shared_address + offset, 0, 1);
                 }
-            } else if (opcode == "prefetch.global" || opcode.rfind("prefetch.global.", 0) == 0) {
+            } else if (opcode == "prefetch.global" || opcode.rfind("prefetch.global.", 0) == 0 ||
+                       opcode == "prefetchu.L1" || opcode == "prefetchu.L2") {
                 std::string address_text;
                 next(address_text);
                 inst.kind = 'M';
@@ -2859,6 +2860,29 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     inst.addresses.push_back(address_value(tid, address_text));
                 }
+            } else if (opcode == "movmatrix.sync.aligned.m8n8.trans.b16") {
+                if (active.size() != 32 || threads % 32 != 0)
+                    throw std::runtime_error("movmatrix requires a full warp");
+                next(a); next(b);
+                unsigned warp_base = active.front() - (active.front() % 32);
+                std::uint16_t matrix[8][8] = {};
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned tid = warp_base + lane;
+                    auto packed = static_cast<std::uint32_t>(read_reg(state[tid], b));
+                    unsigned row = lane / 4;
+                    unsigned col = 2 * (lane % 4);
+                    matrix[row][col] = static_cast<std::uint16_t>(packed);
+                    matrix[row][col + 1] = static_cast<std::uint16_t>(packed >> 16);
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned tid = warp_base + lane;
+                    unsigned row = lane / 4;
+                    unsigned col = 2 * (lane % 4);
+                    std::uint32_t packed = matrix[col][row] | (static_cast<std::uint32_t>(matrix[col + 1][row]) << 16);
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode.rfind("ldmatrix.sync.aligned.m8n8.", 0) == 0 &&
                        opcode.find(".b16") != std::string::npos) {
                 unsigned matrices = opcode.find(".x4") != std::string::npos ? 4 :

@@ -136,6 +136,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `vote.uni` and signed `redux.sync` add, min, and max.
 - Execute 8-bit integer PTX arithmetic, logic, compares, selects, and conversions.
 - Execute `elect.sync` and 64-bit `match.sync`.
+- Transpose an `m8n8` `b16` fragment with `movmatrix`, and accept `prefetchu`.
 
 ### Added
 

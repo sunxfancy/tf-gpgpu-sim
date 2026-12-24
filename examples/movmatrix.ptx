@@ -1,0 +1,45 @@
+.version 7.5
+.target sm_75
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0xc00 0
+// gpusim.expect 0xc04 0x00080000
+// gpusim.expect 0xc08 0x00390031
+// gpusim.expect 0xc0c 9
+
+.visible .entry transpose_fragment()
+{
+    .reg .u32 %r<8>;
+    .reg .pred %p<3>;
+    mov.u32 %r1, %tid.x;
+    shr.u32 %r2, %r1, 2;
+    and.b32 %r3, %r1, 3;
+    shl.b32 %r3, %r3, 1;
+    mad.lo.u32 %r4, %r2, 8, %r3;
+    add.u32 %r5, %r4, 1;
+    shl.b32 %r5, %r5, 16;
+    or.b32 %r4, %r4, %r5;
+    movmatrix.sync.aligned.m8n8.trans.b16 %r6, %r4;
+    // Transposed lane holds elements (2*(lane%4), row) and (2*(lane%4)+1, row).
+    shr.u32 %r2, %r1, 2;
+    and.b32 %r3, %r1, 3;
+    shl.b32 %r3, %r3, 1;
+    mad.lo.u32 %r4, %r3, 8, %r2;
+    add.u32 %r5, %r3, 1;
+    mad.lo.u32 %r5, %r5, 8, %r2;
+    shl.b32 %r5, %r5, 16;
+    or.b32 %r4, %r4, %r5;
+    setp.ne.u32 %p1, %r6, %r4;
+    selp.u32 %r7, 1, 0, %p1;
+    redux.sync.add.u32 %r7, %r7, 0xffffffff;
+    setp.eq.u32 %p2, %r1, 0;
+    @%p2 st.global.u32 [0xc00], %r7;
+    @%p2 st.global.u32 [0xc04], %r6;
+    setp.eq.u32 %p2, %r1, 7;
+    @%p2 st.global.u32 [0xc08], %r6;
+    prefetchu.L1 [0xc00];
+    mov.u32 %r7, 9;
+    @%p2 st.global.u32 [0xc0c], %r7;
+    exit;
+}
