@@ -4087,7 +4087,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mad.wide.u32" || opcode == "mad.wide.s32" || opcode == "bfe.u32" ||
-                       opcode == "bfe.s32" || opcode == "prmt.b32") {
+                       opcode == "bfe.s32" || opcode == "prmt.b32" ||
+                       opcode == "prmt.b32.f4e" || opcode == "prmt.b32.b4e" || opcode == "prmt.b32.rc8" ||
+                       opcode == "prmt.b32.ecl" || opcode == "prmt.b32.ecr" || opcode == "prmt.b32.rc16" ||
+                       opcode == "prmt.f4e.b32" || opcode == "prmt.b4e.b32" || opcode == "prmt.rc8.b32" ||
+                       opcode == "prmt.ecl.b32" || opcode == "prmt.ecr.b32" || opcode == "prmt.rc16.b32") {
                 next(a); next(b); next(c);
                 std::string extra;
                 next(extra);
@@ -4120,11 +4124,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         std::uint64_t source = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(rhs)) << 32) |
                                                static_cast<std::uint32_t>(lhs);
                         std::uint32_t control = static_cast<std::uint32_t>(addend);
+                        static const unsigned tables[6][4][4] = {
+                            {{0, 1, 2, 3}, {1, 2, 3, 4}, {2, 3, 4, 5}, {3, 4, 5, 6}},
+                            {{0, 7, 6, 5}, {1, 0, 7, 6}, {2, 1, 0, 7}, {3, 2, 1, 0}},
+                            {{0, 0, 0, 0}, {1, 1, 1, 1}, {2, 2, 2, 2}, {3, 3, 3, 3}},
+                            {{0, 1, 2, 3}, {1, 1, 2, 3}, {2, 2, 2, 3}, {3, 3, 3, 3}},
+                            {{0, 0, 0, 0}, {0, 1, 1, 1}, {0, 1, 2, 2}, {0, 1, 2, 3}},
+                            {{0, 1, 0, 1}, {2, 3, 2, 3}, {0, 1, 0, 1}, {2, 3, 2, 3}},
+                        };
+                        int mode = -1;
+                        if (opcode.find(".f4e") != std::string::npos) mode = 0;
+                        else if (opcode.find(".b4e") != std::string::npos) mode = 1;
+                        else if (opcode.find(".rc8") != std::string::npos) mode = 2;
+                        else if (opcode.find(".ecl") != std::string::npos) mode = 3;
+                        else if (opcode.find(".ecr") != std::string::npos) mode = 4;
+                        else if (opcode.find(".rc16") != std::string::npos) mode = 5;
                         std::uint32_t result = 0;
                         for (int byte = 0; byte < 4; ++byte) {
-                            unsigned select = (control >> (4 * byte)) & 0xfu;
+                            unsigned select = mode < 0 ? ((control >> (4 * byte)) & 0xfu)
+                                                       : tables[mode][control & 3u][byte];
                             unsigned value = static_cast<unsigned>((source >> (8 * (select & 7u))) & 0xffu);
-                            if (select & 8u) value = (value & 0x80u) ? 0xffu : 0u;
+                            if (mode < 0 && (select & 8u)) value = (value & 0x80u) ? 0xffu : 0u;
                             result |= value << (8 * byte);
                         }
                         state[tid].reg[a] = result;
