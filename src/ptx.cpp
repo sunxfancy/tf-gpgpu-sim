@@ -1147,29 +1147,71 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred") {
+            } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred" ||
+                       opcode == "vote.sync.ballot.b32" || opcode == "vote.sync.any.pred" || opcode == "vote.sync.all.pred") {
                 next(a); next(b);
+                std::string mask_text;
+                std::uint32_t members = 0xffffffffu;
+                if (opcode.rfind("vote.sync.", 0) == 0) {
+                    next(mask_text);
+                    members = static_cast<std::uint32_t>(operand(state[active.front()], mask_text, active.front(), threads));
+                }
                 bool negate = !b.empty() && b[0] == '!';
                 std::string pred = negate ? b.substr(1) : b;
                 std::uint32_t ballot = 0;
                 bool any = false, all = true;
                 for (unsigned tid : active) {
+                    unsigned lane = tid - base;
+                    if (((members >> lane) & 1u) == 0) continue;
                     bool value = read_reg(state[tid], pred) != 0;
                     if (negate) value = !value;
                     if (value) {
-                        ballot |= 1u << (tid - base);
+                        ballot |= 1u << lane;
                         any = true;
                     } else {
                         all = false;
                     }
                 }
                 for (unsigned tid : active) {
-                    if (opcode == "vote.ballot.b32") state[tid].reg[a] = ballot;
-                    else if (opcode == "vote.any.pred") state[tid].reg[a] = any ? 1 : 0;
+                    if (opcode == "vote.ballot.b32" || opcode == "vote.sync.ballot.b32") state[tid].reg[a] = ballot;
+                    else if (opcode == "vote.any.pred" || opcode == "vote.sync.any.pred") state[tid].reg[a] = any ? 1 : 0;
                     else state[tid].reg[a] = all ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred));
+            } else if (opcode == "match.any.sync.b32" || opcode == "match.all.sync.b32") {
+                next(a); next(b);
+                std::string mask_text;
+                next(mask_text);
+                auto members = static_cast<std::uint32_t>(operand(state[active.front()], mask_text, active.front(), threads));
+                std::string value_reg = b;
+                std::string pred_reg;
+                auto split = a.find('|');
+                if (split != std::string::npos) {
+                    pred_reg = a.substr(split + 1);
+                    a.resize(split);
+                }
+                for (unsigned tid : active) {
+                    unsigned lane = tid - base;
+                    if (((members >> lane) & 1u) == 0) continue;
+                    auto value = operand(state[tid], value_reg, tid, threads);
+                    std::uint32_t matched = 0;
+                    bool all = true;
+                    for (unsigned other : active) {
+                        unsigned other_lane = other - base;
+                        if (((members >> other_lane) & 1u) == 0) continue;
+                        if (operand(state[other], value_reg, other, threads) == value) matched |= 1u << other_lane;
+                        else all = false;
+                    }
+                    if (opcode == "match.any.sync.b32") state[tid].reg[a] = matched;
+                    else {
+                        state[tid].reg[a] = all ? members : 0;
+                        if (!pred_reg.empty()) state[tid].reg[pred_reg] = all ? 1 : 0;
+                    }
+                }
+                if (!a.empty() && a[0] == '%') inst.dest.push_back(reg_id(a));
+                if (!pred_reg.empty()) inst.dest.push_back(reg_id(pred_reg));
+                if (!value_reg.empty() && value_reg[0] == '%') inst.src.push_back(reg_id(value_reg));
             } else if (opcode == "prefetch.global") {
                 std::string address_text;
                 next(address_text);

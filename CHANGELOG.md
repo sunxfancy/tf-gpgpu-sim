@@ -69,6 +69,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute atomic and reduction increment and decrement.
 - Execute `bar.arrive` and `bar.red.popc.u32`.
 - Execute volatile memory operations, floating-point atomic adds, and predicate barrier reductions.
+- Execute `vote.sync` and `match.any`/`match.all` warp operations.
 
 ### Added
 

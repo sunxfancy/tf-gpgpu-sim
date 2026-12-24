@@ -1,0 +1,32 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 4
+// gpusim.expect 0x700 11
+// gpusim.expect 0x704 7
+// gpusim.expect 0x708 0
+
+.visible .entry match_ops()
+{
+    .reg .u32 %r<6>;
+    .reg .pred %p<3>;
+    .reg .u64 %rd<3>;
+    mov.u32 %r1, %tid.x;
+    mov.u32 %r2, 7;
+    setp.eq.u32 %p1, %r1, 2;
+    @%p1 mov.u32 %r2, 3;
+    match.any.sync.b32 %r3, %r2, 0xffffffff;
+    setp.lt.u32 %p2, %r1, 3;
+    vote.sync.ballot.b32 %r4, %p2, 0xffffffff;
+    match.all.sync.b32 %r5|%p1, %r2, 0xffffffff;
+    mul.wide.u32 %rd1, %r1, 4;
+    add.u64 %rd2, %rd1, 0x700;
+    setp.eq.u32 %p2, %r1, 0;
+    @%p2 st.global.u32 [%rd2], %r3;
+    setp.eq.u32 %p2, %r1, 1;
+    @%p2 st.global.u32 [%rd2], %r4;
+    setp.eq.u32 %p2, %r1, 2;
+    @%p2 st.global.u32 [%rd2], %r5;
+    exit;
+}
