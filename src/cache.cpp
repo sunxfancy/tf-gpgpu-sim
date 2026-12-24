@@ -21,7 +21,7 @@ std::vector<std::uint64_t> unique_lines(const Instruction& inst) {
 namespace {
 bool writes_memory(const Instruction& inst) {
     return inst.opcode.rfind("st.", 0) == 0 || inst.opcode.rfind("ST", 0) == 0 ||
-           inst.opcode.rfind("atom.", 0) == 0;
+           inst.opcode.rfind("atom.", 0) == 0 || inst.opcode.rfind("red.", 0) == 0;
 }
 
 int writeback_cost(std::uint64_t line, const L2Cache& l2, const Dram& dram) {

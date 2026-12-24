@@ -1,0 +1,30 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x100 0x100000005
+// gpusim.mem 0x110 3
+// gpusim.mem 0x120 4
+// gpusim.expect 0x100 0x100000008
+// gpusim.expect 0x110 4294967294
+// gpusim.expect 0x120 7
+// gpusim.expect 0x200 5
+
+.visible .entry wide_atomics()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    mov.u64 %rd1, 0x100;
+    mov.u64 %rd2, 3;
+    atom.global.add.u64 %rd3, [%rd1], %rd2;
+    mov.u64 %rd1, 0x110;
+    mov.u32 %r1, -2;
+    atom.global.min.s32 %r2, [%rd1], %r1;
+    mov.u64 %rd1, 0x120;
+    mov.u32 %r3, 3;
+    red.global.add.u32 [%rd1], %r3;
+    mov.u64 %rd4, 0x200;
+    st.global.u64 [%rd4], %rd3;
+    exit;
+}
