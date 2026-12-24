@@ -936,16 +936,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         }
                     }
                 }
-            } else if (opcode.rfind("atom.global.", 0) == 0 || opcode.rfind("atom.shared.", 0) == 0) {
+            } else if (opcode.rfind("atom.global.", 0) == 0 || opcode.rfind("atom.shared.", 0) == 0 ||
+                       opcode.rfind("red.global.", 0) == 0 || opcode.rfind("red.shared.", 0) == 0) {
+                const bool red = opcode.rfind("red.", 0) == 0;
                 const bool cas = opcode.find(".cas.") != std::string::npos;
                 const bool known = opcode.find(".add.") != std::string::npos || opcode.find(".exch.") != std::string::npos ||
                                    opcode.find(".min.") != std::string::npos || opcode.find(".max.") != std::string::npos ||
                                    opcode.find(".and.") != std::string::npos || opcode.find(".or.") != std::string::npos ||
                                    opcode.find(".xor.") != std::string::npos || cas;
-                if (!known) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (!known || (red && cas)) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 next(a);
                 std::string address_text, value_text, compare_text, dest;
-                if (!a.empty() && a.front() == '[') {
+                if (red || (!a.empty() && a.front() == '[')) {
                     address_text = a;
                     next(value_text);
                     if (cas) {
@@ -958,9 +960,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (cas) next(compare_text);
                     next(value_text);
                 }
-                const bool local_atom = opcode.rfind("atom.shared.", 0) == 0;
+                const bool local_atom = opcode.find(".shared.") != std::string::npos;
+                const bool wide = opcode.find("64") != std::string::npos;
+                const bool signed_minmax = opcode.find(".s32") != std::string::npos || opcode.find(".s64") != std::string::npos;
                 inst.kind = local_atom ? 'S' : 'M';
-                inst.width = 4;
+                inst.width = wide ? 8 : 4;
                 inst.src.push_back(reg_id(address_reg(address_text)));
                 if (cas) inst.src.push_back(reg_id(compare_text));
                 inst.src.push_back(reg_id(value_text));
@@ -970,21 +974,36 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(address_text));
                     inst.addresses.push_back(address);
-                    auto old = static_cast<std::uint32_t>(
-                        load_bytes(space, address, 4, false, "PTX atomic on uninitialized address"));
-                    auto value = static_cast<std::uint32_t>(read_reg(state[tid], value_text));
-                    std::uint32_t updated = old;
+                    const unsigned width = wide ? 8 : 4;
+                    auto old = load_bytes(space, address, width, false, "PTX atomic on uninitialized address");
+                    auto value = read_reg(state[tid], value_text);
+                    if (!wide) {
+                        old = static_cast<std::uint32_t>(old);
+                        value = static_cast<std::uint32_t>(value);
+                    }
+                    auto updated = old;
                     if (cas) {
-                        auto compare = static_cast<std::uint32_t>(read_reg(state[tid], compare_text));
+                        auto compare = read_reg(state[tid], compare_text);
+                        if (!wide) compare = static_cast<std::uint32_t>(compare);
                         if (old == compare) updated = value;
                     } else if (opcode.find(".add.") != std::string::npos) updated = old + value;
                     else if (opcode.find(".exch.") != std::string::npos) updated = value;
-                    else if (opcode.find(".min.") != std::string::npos) updated = std::min(old, value);
-                    else if (opcode.find(".max.") != std::string::npos) updated = std::max(old, value);
-                    else if (opcode.find(".and.") != std::string::npos) updated = old & value;
+                    else if (opcode.find(".min.") != std::string::npos) {
+                        if (signed_minmax && wide)
+                            updated = static_cast<std::uint64_t>(std::min(static_cast<std::int64_t>(old), static_cast<std::int64_t>(value)));
+                        else if (signed_minmax)
+                            updated = static_cast<std::uint32_t>(std::min(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                        else updated = std::min(old, value);
+                    } else if (opcode.find(".max.") != std::string::npos) {
+                        if (signed_minmax && wide)
+                            updated = static_cast<std::uint64_t>(std::max(static_cast<std::int64_t>(old), static_cast<std::int64_t>(value)));
+                        else if (signed_minmax)
+                            updated = static_cast<std::uint32_t>(std::max(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                        else updated = std::max(old, value);
+                    } else if (opcode.find(".and.") != std::string::npos) updated = old & value;
                     else if (opcode.find(".or.") != std::string::npos) updated = old | value;
                     else updated = old ^ value;
-                    store_bytes(space, address, updated, 4);
+                    store_bytes(space, address, updated, width);
                     if (!dest.empty()) state[tid].reg[dest] = old;
                 }
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
