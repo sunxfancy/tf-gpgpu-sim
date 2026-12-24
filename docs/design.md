@@ -13,7 +13,7 @@
 | [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
 | [main.cpp](../src/main.cpp) | 解析参数，维护各 warp 的指令游标、当前周期与完成条件，并打印结果。 |
 | [runtime.cpp](../src/runtime.cpp) | 读取 `.launch` 脚本，分配和释放设备内存，做主机到设备和设备间拷贝、按字节填充，启动 PTX，并检查读回结果。设备内存在多次启动之间保留。 |
-| [driver.cpp](../src/driver.cpp) | 提供主机程序可调用的 CUDA 驱动子集：初始化、分配和释放设备内存、主机与设备之间拷贝，以及加载 PTX 并启动 kernel。 |
+| [driver.cpp](../src/driver.cpp) | 提供 CUDA 驱动入口：`cuInit`、`cuDeviceGet`、`cuCtxCreate`、`cuMemAlloc`、`cuMemFree`、`cuMemcpyHtoD`、`cuMemcpyDtoH`、`cuModuleLoad`、`cuModuleGetFunction`、`cuLaunchKernel` 和 `cuCtxSynchronize`。启动时按 PTX 入口的参数顺序读取 kernel 参数。 |
 
 ## 一个周期的含义
 

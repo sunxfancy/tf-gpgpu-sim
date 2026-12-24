@@ -3,74 +3,227 @@
 #include "driver.hpp"
 #include "ptx.hpp"
 #include "sim.hpp"
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace {
-PtxMemory memory;
-std::unordered_map<std::uint64_t, std::size_t> allocations;
-std::uint64_t next_address = 0x10000;
-bool initialized = false;
+struct Param {
+    std::string name;
+    unsigned bytes = 0;
+};
 
-void require_range(std::uint64_t device, std::size_t bytes) {
+struct Module {
+    std::string path;
+};
+
+struct Function {
+    Module* module = nullptr;
+    std::string name;
+    std::vector<Param> params;
+};
+
+PtxMemory memory;
+std::unordered_map<CUdeviceptr, std::size_t> allocations;
+CUdeviceptr next_address = 0x10000;
+bool initialized = false;
+bool context_created = false;
+std::unordered_map<CUmodule, Module> modules;
+std::unordered_map<CUfunction, Function> functions;
+std::uintptr_t next_handle = 1;
+
+CUresult fail(const std::exception&) {
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
+void require_range(CUdeviceptr device, std::size_t bytes) {
     for (const auto& item : allocations) {
         if (device >= item.first && device + bytes >= device && device + bytes <= item.first + item.second)
             return;
     }
     throw std::runtime_error("CUDA driver access is outside allocated device memory");
 }
+
+std::vector<Param> read_params(const std::string& path, const std::string& entry) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("Cannot open PTX module");
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    auto start = text.find(".entry " + entry);
+    if (start == std::string::npos) throw std::runtime_error("PTX entry not found");
+    auto open = text.find('(', start);
+    auto close = text.find(')', open);
+    if (open == std::string::npos || close == std::string::npos) return {};
+    std::string signature = text.substr(open + 1, close - open - 1);
+    std::vector<Param> params;
+    std::size_t pos = 0;
+    while ((pos = signature.find(".param", pos)) != std::string::npos) {
+        auto type_start = signature.find('.', pos + 6);
+        if (type_start == std::string::npos) break;
+        auto type_end = signature.find_first_of(" \t\r\n", type_start);
+        auto name_start = signature.find_first_not_of(" \t\r\n", type_end);
+        if (name_start == std::string::npos) break;
+        auto name_end = signature.find_first_of(" \t\r\n,)", name_start);
+        Param param;
+        param.name = signature.substr(name_start, name_end - name_start);
+        std::string type = signature.substr(type_start, type_end - type_start);
+        param.bytes = type == ".u64" || type == ".b64" || type == ".s64" || type == ".f64" ? 8u : 4u;
+        params.push_back(param);
+        pos = name_end;
+    }
+    return params;
+}
 }
 
-void gpusimCuInit() {
+CUresult cuInit(unsigned) {
     initialized = true;
+    return CUDA_SUCCESS;
 }
 
-std::uint64_t gpusimCuMemAlloc(std::size_t bytes) {
-    if (!initialized) throw std::runtime_error("CUDA driver is not initialized");
-    if (!bytes) throw std::runtime_error("invalid CUDA allocation");
-    auto address = next_address;
-    allocations[address] = bytes;
-    next_address += (bytes + 255) & ~std::uint64_t(255);
-    return address;
+CUresult cuDeviceGetCount(int* count) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!count) return CUDA_ERROR_INVALID_VALUE;
+    *count = 1;
+    return CUDA_SUCCESS;
 }
 
-void gpusimCuMemFree(std::uint64_t device) {
+CUresult cuDeviceGet(CUdevice* device, int ordinal) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!device || ordinal != 0) return CUDA_ERROR_INVALID_VALUE;
+    *device = 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxCreate(CUcontext* context, unsigned, CUdevice device) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    context_created = true;
+    *context = reinterpret_cast<CUcontext>(1);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSynchronize() {
+    return context_created ? CUDA_SUCCESS : CUDA_ERROR_NOT_INITIALIZED;
+}
+
+CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!device || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    *device = next_address;
+    allocations[*device] = bytes;
+    next_address += (bytes + 255) & ~CUdeviceptr(255);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemFree(CUdeviceptr device) {
     auto found = allocations.find(device);
-    if (found == allocations.end()) throw std::runtime_error("invalid CUDA free");
+    if (found == allocations.end()) return CUDA_ERROR_INVALID_VALUE;
     for (std::size_t i = 0; i < found->second; ++i) memory.global.erase(device + i);
     allocations.erase(found);
+    return CUDA_SUCCESS;
 }
 
-void gpusimCuMemcpyHtoD(std::uint64_t device, const void* host, std::size_t bytes) {
-    require_range(device, bytes);
-    auto* source = static_cast<const std::uint8_t*>(host);
-    for (std::size_t i = 0; i < bytes; ++i) memory.global[device + i] = source[i];
-}
-
-void gpusimCuMemcpyDtoH(void* host, std::uint64_t device, std::size_t bytes) {
-    require_range(device, bytes);
-    auto* dest = static_cast<std::uint8_t*>(host);
-    for (std::size_t i = 0; i < bytes; ++i) {
-        auto found = memory.global.find(device + i);
-        if (found == memory.global.end()) throw std::runtime_error("CUDA copy from uninitialized device memory");
-        dest[i] = found->second;
+CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes) {
+    try {
+        if (!host) return CUDA_ERROR_INVALID_VALUE;
+        require_range(device, bytes);
+        auto* source = static_cast<const std::uint8_t*>(host);
+        for (std::size_t i = 0; i < bytes; ++i) memory.global[device + i] = source[i];
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
     }
 }
 
-int gpusimCuLaunch(const char* ptx, const char* entry, unsigned grid, unsigned block,
-                   const char* const* names, const std::uint64_t* values, int count, bool verify) {
-    if (!initialized) throw std::runtime_error("CUDA driver is not initialized");
-    if (!grid || !block || count < 0) throw std::runtime_error("invalid CUDA launch");
-    PtxLaunch launch;
-    launch.memory = &memory;
-    launch.entry = entry;
-    launch.set_threads = true;
-    launch.set_grid = true;
-    launch.threads[0] = block;
-    launch.grid[0] = grid;
-    for (int i = 0; i < count; ++i) launch.params[names[i]] = values[i];
-    auto warps = run_ptx(ptx, &launch);
-    int cycles = simulate_warps(warps, verify, false, SimConfig{});
-    if (launch.memory) memory.global = std::move(launch.memory->global);
-    return cycles;
+CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes) {
+    try {
+        if (!host) return CUDA_ERROR_INVALID_VALUE;
+        require_range(device, bytes);
+        auto* dest = static_cast<std::uint8_t*>(host);
+        for (std::size_t i = 0; i < bytes; ++i) {
+            auto found = memory.global.find(device + i);
+            if (found == memory.global.end()) throw std::runtime_error("CUDA copy from uninitialized device memory");
+            dest[i] = found->second;
+        }
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
+CUresult cuModuleLoad(CUmodule* module, const char* path) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!module || !path) return CUDA_ERROR_INVALID_VALUE;
+    std::ifstream file(path);
+    if (!file) return CUDA_ERROR_NOT_FOUND;
+    auto handle = reinterpret_cast<CUmodule>(next_handle++);
+    modules[handle] = Module{path};
+    *module = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name) {
+    try {
+        auto found = modules.find(module);
+        if (found == modules.end() || !function || !name) return CUDA_ERROR_INVALID_HANDLE;
+        Function loaded;
+        loaded.module = &found->second;
+        loaded.name = name;
+        loaded.params = read_params(found->second.path, name);
+        auto handle = reinterpret_cast<CUfunction>(next_handle++);
+        functions[handle] = std::move(loaded);
+        *function = handle;
+        return CUDA_SUCCESS;
+    } catch (const std::exception&) {
+        return CUDA_ERROR_NOT_FOUND;
+    }
+}
+
+CUresult cuLaunchKernel(CUfunction function,
+                        unsigned grid_x, unsigned grid_y, unsigned grid_z,
+                        unsigned block_x, unsigned block_y, unsigned block_z,
+                        unsigned, CUstream, void** params, void**) {
+    try {
+        auto found = functions.find(function);
+        if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
+        if (!grid_x || !grid_y || !grid_z || !block_x || !block_y || !block_z)
+            return CUDA_ERROR_INVALID_VALUE;
+        if (!found->second.params.empty() && !params) return CUDA_ERROR_INVALID_VALUE;
+        PtxLaunch launch;
+        launch.memory = &memory;
+        launch.entry = found->second.name;
+        launch.set_threads = true;
+        launch.set_grid = true;
+        launch.grid[0] = grid_x;
+        launch.grid[1] = grid_y;
+        launch.grid[2] = grid_z;
+        launch.threads[0] = block_x;
+        launch.threads[1] = block_y;
+        launch.threads[2] = block_z;
+        for (std::size_t i = 0; i < found->second.params.size(); ++i) {
+            if (!params[i]) return CUDA_ERROR_INVALID_VALUE;
+            std::uint64_t value = 0;
+            if (found->second.params[i].bytes == 8)
+                value = *static_cast<const std::uint64_t*>(params[i]);
+            else
+                value = *static_cast<const std::uint32_t*>(params[i]);
+            launch.params[found->second.params[i].name] = value;
+        }
+        auto warps = run_ptx(found->second.module->path, &launch);
+        simulate_warps(warps, true, false, SimConfig{});
+        memory.global = std::move(launch.memory->global);
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return fail(error);
+    }
+}
+
+CUresult cuModuleUnload(CUmodule module) {
+    if (!modules.erase(module)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
 }

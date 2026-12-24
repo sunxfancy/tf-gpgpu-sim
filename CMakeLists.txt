@@ -130,7 +130,7 @@ add_test(NAME reg_bank COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/regb
 set_tests_properties(reg_bank PROPERTIES PASS_REGULAR_EXPRESSION "cycles=55 issued=9 warps=1")
 add_test(NAME bits COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/bits.ptx" --verify)
 set_tests_properties(bits PROPERTIES PASS_REGULAR_EXPRESSION "cycles=62 issued=39 warps=1")
-add_test(NAME cuda_host COMMAND cuda_host "${CMAKE_CURRENT_SOURCE_DIR}/examples/runtime_add.ptx" --verify)
+add_test(NAME cuda_host COMMAND cuda_host "${CMAKE_CURRENT_SOURCE_DIR}/examples/runtime_add.ptx")
 set_tests_properties(cuda_host PROPERTIES PASS_REGULAR_EXPRESSION "host_ok")
 
 if(UNIX)

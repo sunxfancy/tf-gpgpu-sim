@@ -2,14 +2,37 @@
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
 #include <cstddef>
-#include <cstdint>
 
-// CUDA driver subset used by host programs. Device pointers are simulator
-// addresses. A launch loads PTX, executes it, and runs the cycle model.
-void gpusimCuInit();
-std::uint64_t gpusimCuMemAlloc(std::size_t bytes);
-void gpusimCuMemFree(std::uint64_t device);
-void gpusimCuMemcpyHtoD(std::uint64_t device, const void* host, std::size_t bytes);
-void gpusimCuMemcpyDtoH(void* host, std::uint64_t device, std::size_t bytes);
-int gpusimCuLaunch(const char* ptx, const char* entry, unsigned grid, unsigned block,
-                   const char* const* names, const std::uint64_t* values, int count, bool verify);
+// CUDA driver entry points. Device pointers are simulator addresses.
+// A launch loads the PTX module, executes the named entry, and runs the cycle model.
+using CUresult = int;
+using CUdevice = int;
+using CUdeviceptr = unsigned long long;
+using CUcontext = void*;
+using CUmodule = void*;
+using CUfunction = void*;
+using CUstream = void*;
+
+constexpr CUresult CUDA_SUCCESS = 0;
+constexpr CUresult CUDA_ERROR_INVALID_VALUE = 1;
+constexpr CUresult CUDA_ERROR_NOT_INITIALIZED = 3;
+constexpr CUresult CUDA_ERROR_INVALID_HANDLE = 400;
+constexpr CUresult CUDA_ERROR_NOT_FOUND = 500;
+
+CUresult cuInit(unsigned flags);
+CUresult cuDeviceGetCount(int* count);
+CUresult cuDeviceGet(CUdevice* device, int ordinal);
+CUresult cuCtxCreate(CUcontext* context, unsigned flags, CUdevice device);
+CUresult cuCtxSynchronize();
+CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes);
+CUresult cuMemFree(CUdeviceptr device);
+CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes);
+CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes);
+CUresult cuModuleLoad(CUmodule* module, const char* path);
+CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name);
+CUresult cuLaunchKernel(CUfunction function,
+                        unsigned grid_x, unsigned grid_y, unsigned grid_z,
+                        unsigned block_x, unsigned block_y, unsigned block_z,
+                        unsigned shared_bytes, CUstream stream,
+                        void** params, void** extra);
+CUresult cuModuleUnload(CUmodule module);

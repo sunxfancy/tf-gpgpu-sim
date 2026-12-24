@@ -3,31 +3,52 @@
 #include "driver.hpp"
 #include <cstdint>
 #include <iostream>
-#include <stdexcept>
-#include <string>
+
+namespace {
+void check(CUresult result, const char* what) {
+    if (result != CUDA_SUCCESS) {
+        std::cerr << what << " failed\n";
+        throw result;
+    }
+}
+}
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: cuda_host KERNEL.ptx [--verify]\n";
+        std::cerr << "Usage: cuda_host KERNEL.ptx\n";
         return 2;
     }
-    bool verify = argc > 2 && std::string(argv[2]) == "--verify";
     try {
-        gpusimCuInit();
-        auto device = gpusimCuMemAlloc(8);
+        CUdevice device = 0;
+        CUcontext context = nullptr;
+        CUmodule module = nullptr;
+        CUfunction function = nullptr;
+        CUdeviceptr pointer = 0;
+        check(cuInit(0), "cuInit");
+        int count = 0;
+        check(cuDeviceGetCount(&count), "cuDeviceGetCount");
+        check(cuDeviceGet(&device, 0), "cuDeviceGet");
+        check(cuCtxCreate(&context, 0, device), "cuCtxCreate");
+        check(cuMemAlloc(&pointer, 8), "cuMemAlloc");
         std::uint32_t input[2] = {7, 9};
-        gpusimCuMemcpyHtoD(device, input, sizeof(input));
-        const char* names[2] = {"vec", "count"};
-        std::uint64_t values[2] = {device, 2};
-        gpusimCuLaunch(argv[1], "addone", 1, 2, names, values, 2, verify);
+        check(cuMemcpyHtoD(pointer, input, sizeof(input)), "cuMemcpyHtoD");
+        check(cuModuleLoad(&module, argv[1]), "cuModuleLoad");
+        check(cuModuleGetFunction(&function, module, "addone"), "cuModuleGetFunction");
+        std::uint32_t threads = 2;
+        void* params[2] = {&pointer, &threads};
+        check(cuLaunchKernel(function, 1, 1, 1, 2, 1, 1, 0, nullptr, params, nullptr), "cuLaunchKernel");
+        check(cuCtxSynchronize(), "cuCtxSynchronize");
         std::uint32_t output[2] = {};
-        gpusimCuMemcpyDtoH(output, device, sizeof(output));
-        gpusimCuMemFree(device);
-        if (output[0] != 8 || output[1] != 10) throw std::runtime_error("host result mismatch");
+        check(cuMemcpyDtoH(output, pointer, sizeof(output)), "cuMemcpyDtoH");
+        check(cuMemFree(pointer), "cuMemFree");
+        check(cuModuleUnload(module), "cuModuleUnload");
+        if (output[0] != 8 || output[1] != 10) {
+            std::cerr << "host result mismatch\n";
+            return 1;
+        }
         std::cout << "host_ok\n";
         return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
+    } catch (CUresult) {
         return 1;
     }
 }
