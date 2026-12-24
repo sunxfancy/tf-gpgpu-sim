@@ -1,0 +1,61 @@
+.version 8.0
+.target sm_90
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.mem 0x400 11
+// gpusim.mem 0x404 13
+// gpusim.mem 0x408 17
+// gpusim.mem 0x40c 19
+// gpusim.expect 0x500 11
+// gpusim.expect 0x504 13
+// gpusim.expect 0x508 17
+// gpusim.expect 0x50c 19
+// gpusim.expect 0x510 1
+// gpusim.expect.smem 0x0 11
+// gpusim.expect.smem 0x4 13
+// gpusim.expect.smem 0x8 17
+// gpusim.expect.smem 0xc 19
+
+.shared .align 16 .b8 tile[16];
+.shared .align 8 .b8 bulkbar[8];
+
+.visible .entry bulk_copy()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<10>;
+    .reg .pred %p<4>;
+    mov.u32 %r1, %tid.x;
+    setp.eq.u32 %p1, %r1, 0;
+    setp.ne.u32 %p2, %r1, 0;
+    mov.u64 %rd1, tile;
+    mov.u64 %rd2, bulkbar;
+    mov.u64 %rd3, 0x400;
+    mov.u32 %r2, 16;
+    @%p1 mbarrier.init.shared.b64 [%rd2], 32;
+    bar.sync 0;
+    @%p1 mbarrier.arrive.expect_tx.shared.b64 %rd4, [%rd2], %r2;
+    @%p2 mbarrier.arrive.shared.b64 %rd4, [%rd2];
+    @%p1 cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%rd1], [%rd3], %r2, [%rd2];
+WAIT:
+    mbarrier.try_wait.shared.b64 %p3, [%rd2], %rd4;
+    @%p3 bra.uni DONE;
+    bra.uni WAIT;
+DONE:
+    bar.sync 0;
+    setp.lt.u32 %p1, %r1, 4;
+    mul.wide.u32 %rd5, %r1, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    @%p1 ld.shared.u32 %r3, [%rd6];
+    add.u64 %rd7, %rd5, 0x500;
+    @%p1 st.global.u32 [%rd7], %r3;
+    bar.sync 0;
+    setp.eq.u32 %p1, %r1, 0;
+    @%p1 cp.async.bulk.global.shared::cta.bulk_group [0x500], [%rd1], 16;
+    @%p1 cp.async.bulk.commit_group;
+    @%p1 cp.async.bulk.wait_group 0;
+    bar.sync 0;
+    selp.u32 %r4, 1, 0, %p3;
+    @%p1 st.global.u32 [0x510], %r4;
+    exit;
+}

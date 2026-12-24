@@ -165,6 +165,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute sparse `mma.sp` for s4 and u4 inputs.
 - Accumulate sparse f16 `mma.sp` in f16.
 - Query texture, sampler, and surface references with `istypep`.
+- Copy bulk global and shared ranges with `cp.async.bulk`.
 
 ### Added
 

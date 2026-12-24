@@ -3825,6 +3825,76 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         barrier.pending = barrier.expected;
                     }
                 }
+            } else if (opcode.rfind("cp.async.bulk", 0) == 0) {
+                if (opcode == "cp.async.bulk.commit_group" ||
+                    opcode.rfind("cp.async.bulk.wait_group", 0) == 0) {
+                    if (opcode != "cp.async.bulk.commit_group") {
+                        std::string groups;
+                        next(groups);
+                        if (number(groups) > 64) throw std::runtime_error("invalid cp.async.bulk wait group");
+                    }
+                    inst.kind = opcode == "cp.async.bulk.commit_group" ? 'A' : 'B';
+                } else {
+                    if (opcode.find(".multicast") != std::string::npos ||
+                        opcode.find(".cp_mask") != std::string::npos)
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    const bool to_shared = opcode.find(".shared::cta.global.") != std::string::npos ||
+                                           opcode.find(".shared::cluster.global.") != std::string::npos;
+                    const bool to_global = opcode.find(".global.shared::cta.") != std::string::npos;
+                    const bool complete_tx = opcode.find(".mbarrier::complete_tx::bytes") != std::string::npos;
+                    const bool bulk_group = opcode.find(".bulk_group") != std::string::npos;
+                    if ((!to_shared && !to_global) || (to_shared && !complete_tx) || (to_global && !bulk_group))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    std::string destination, source, size_text, barrier_text;
+                    next(destination); next(source); next(size_text);
+                    if (to_shared) next(barrier_text);
+                    if (opcode.find(".L2::cache_hint") != std::string::npos) {
+                        std::string policy;
+                        next(policy);
+                    }
+                    inst.kind = 'M';
+                    if (!address_base(destination).empty() && address_base(destination)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(destination)));
+                    if (!address_base(source).empty() && address_base(source)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(source)));
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto destination_address = address_value(tid, destination);
+                        auto source_address = address_value(tid, source);
+                        auto size = static_cast<std::uint32_t>(operand(state[tid], size_text, tid, threads));
+                        if (size == 0 || (size % 16) != 0)
+                            throw std::runtime_error("invalid cp.async.bulk size");
+                        if ((destination_address % 16) != 0 || (source_address % 16) != 0)
+                            throw std::runtime_error("unaligned cp.async.bulk address");
+                        inst.width = size;
+                        inst.addresses.push_back(to_shared ? source_address : destination_address);
+                        for (std::uint32_t offset = 0; offset < size; ++offset) {
+                            if (to_shared) {
+                                auto byte = load_bytes(memory, source_address + offset, 1, false,
+                                                       "PTX load from uninitialized address");
+                                store_bytes(shared, destination_address + offset, byte, 1);
+                            } else {
+                                auto byte = load_bytes(shared, source_address + offset, 1, false,
+                                                       "PTX load from uninitialized address");
+                                store_bytes(memory, destination_address + offset, byte, 1);
+                            }
+                        }
+                        if (to_shared) {
+                            auto barrier_address = address_value(tid, barrier_text);
+                            auto found = barriers.find(barrier_address);
+                            if (found == barriers.end() || !found->second.valid)
+                                throw std::runtime_error("mbarrier is not initialized");
+                            auto& barrier = found->second;
+                            barrier.tx -= static_cast<std::int32_t>(size);
+                            if (barrier.tx < -((1 << 20) - 1))
+                                throw std::runtime_error("invalid mbarrier transaction count");
+                            if (barrier.pending == 0 && barrier.tx == 0) {
+                                barrier.phase += 1;
+                                barrier.pending = barrier.expected;
+                            }
+                        }
+                    }
+                }
             } else if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
                        opcode == "cp.async.wait_all") {
                 if (opcode == "cp.async.wait_group") {
