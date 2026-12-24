@@ -1674,14 +1674,56 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" ||
-                       opcode == "sust.1d.u32" || opcode == "sust.2d.u32") {
+                       opcode == "sust.1d.u32" || opcode == "sust.2d.u32" ||
+                       opcode.rfind("sured.", 0) == 0) {
+                const bool reduce = opcode.rfind("sured.", 0) == 0;
                 const bool load = opcode.rfind("suld.", 0) == 0;
-                const bool two_d = opcode.find(".2d.") != std::string::npos;
+                const bool two_d = opcode.find(".2d") != std::string::npos;
                 std::string index_text, y_text, value_text;
-                if (load) next(a);
-                next(index_text);
-                if (two_d) next(y_text);
-                if (!load) next(value_text);
+                std::string reduce_op;
+                bool signed_reduce = opcode.find(".s32") != std::string::npos;
+                std::string clamp = "trap";
+                if (reduce) {
+                    if (opcode.find(".add.") != std::string::npos) reduce_op = "add";
+                    else if (opcode.find(".min.") != std::string::npos) reduce_op = "min";
+                    else if (opcode.find(".max.") != std::string::npos) reduce_op = "max";
+                    else if (opcode.find(".and.") != std::string::npos) reduce_op = "and";
+                    else if (opcode.find(".or.") != std::string::npos) reduce_op = "or";
+                    else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    if (opcode.find(".clamp") != std::string::npos) clamp = "clamp";
+                    else if (opcode.find(".zero") != std::string::npos) clamp = "zero";
+                    next(a);
+                    if (!a.empty() && a.front() == '[') {
+                        std::string coord = a;
+                        while (coord.find(']') == std::string::npos) {
+                            std::string more;
+                            next(more);
+                            coord += "," + more;
+                        }
+                        auto comma = coord.find(',');
+                        if (comma == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
+                        std::string inside = coord.substr(comma + 1);
+                        if (!inside.empty() && inside.back() == ']') inside.pop_back();
+                        if (!inside.empty() && inside.front() == '{') inside.erase(inside.begin());
+                        if (!inside.empty() && inside.back() == '}') inside.pop_back();
+                        auto split = inside.find(',');
+                        index_text = split == std::string::npos ? inside : inside.substr(0, split);
+                        if (two_d) {
+                            if (split == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
+                            y_text = inside.substr(split + 1);
+                        }
+                        next(value_text);
+                    } else {
+                        index_text = a;
+                        if (two_d) next(y_text);
+                        next(value_text);
+                    }
+                } else {
+                    if (load) next(a);
+                    next(index_text);
+                    if (two_d) next(y_text);
+                    if (!load) next(value_text);
+                }
                 inst.kind = 'T';
                 inst.width = 4;
                 if (load) inst.dest = {reg_id(a)};
@@ -1695,11 +1737,55 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!surf_width) throw std::runtime_error("surface 2d needs gpusim.surfwidth");
                         index = operand(state[tid], y_text, tid, threads) * surf_width + index;
                     }
+                    if (reduce) {
+                        unsigned width = surf_width;
+                        unsigned height = surf_height;
+                        if (!width) {
+                            for (const auto& item : surface) width = std::max(width, static_cast<unsigned>(item.first) + 1u);
+                        }
+                        if (two_d && !height && width) {
+                            for (const auto& item : surface)
+                                height = std::max(height, static_cast<unsigned>(item.first / width) + 1u);
+                        }
+                        std::int64_t x = static_cast<std::int64_t>(operand(state[tid], index_text, tid, threads));
+                        std::int64_t y = two_d ? static_cast<std::int64_t>(operand(state[tid], y_text, tid, threads)) : 0;
+                        bool out = x < 0 || (width && static_cast<unsigned>(x) >= width) ||
+                                   (two_d && (y < 0 || (height && static_cast<unsigned>(y) >= height)));
+                        if (out && clamp == "trap") throw std::runtime_error("PTX surface reduction out of bounds");
+                        if (out && clamp == "zero") continue;
+                        if (out && clamp == "clamp") {
+                            if (x < 0) x = 0;
+                            if (width && static_cast<unsigned>(x) >= width) x = width - 1;
+                            if (two_d) {
+                                if (y < 0) y = 0;
+                                if (height && static_cast<unsigned>(y) >= height) y = height - 1;
+                            }
+                        }
+                        index = two_d ? static_cast<std::uint64_t>(y) * width + static_cast<std::uint64_t>(x)
+                                      : static_cast<std::uint64_t>(x);
+                    }
                     inst.addresses.push_back(index * 4);
                     if (load) {
                         auto found = surface.find(index);
                         if (found == surface.end()) throw std::runtime_error("PTX surface index is empty");
                         state[tid].reg[a] = found->second;
+                    } else if (reduce) {
+                        auto found = surface.find(index);
+                        if (found == surface.end()) throw std::runtime_error("PTX surface index is empty");
+                        auto old = found->second;
+                        auto value = operand(state[tid], value_text, tid, threads);
+                        if (reduce_op == "add") found->second = old + value;
+                        else if (reduce_op == "and") found->second = old & value;
+                        else if (reduce_op == "or") found->second = old | value;
+                        else if (reduce_op == "min") {
+                            if (signed_reduce)
+                                found->second = static_cast<std::uint64_t>(std::min(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                            else found->second = std::min(old, value);
+                        } else if (signed_reduce) {
+                            found->second = static_cast<std::uint64_t>(std::max(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                        } else {
+                            found->second = std::max(old, value);
+                        }
                     } else {
                         surface[index] = operand(state[tid], value_text, tid, threads);
                     }

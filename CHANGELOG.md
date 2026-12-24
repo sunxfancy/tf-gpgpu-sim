@@ -150,6 +150,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute scalar video add, subtract, absolute difference, min, and max.
 - Execute scalar video shift, multiply-accumulate, and compare.
 - Execute SIMD video arithmetic, average, and compare.
+- Reduce surface elements with `sured`.
 
 ### Added
 

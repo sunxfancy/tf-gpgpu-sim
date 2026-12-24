@@ -1,0 +1,35 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.surf 0 10
+// gpusim.surf 1 4
+// gpusim.surfwidth 2
+// gpusim.surf2 0 1 7
+// gpusim.expect 0x1d00 13
+// gpusim.expect 0x1d04 4
+// gpusim.expect 0x1d08 10
+
+.visible .entry surface_reduce()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 0;
+    mov.u32 %r2, 3;
+    sured.add.1d.u32 %r1, %r2;
+    mov.u32 %r3, 1;
+    mov.u32 %r4, 9;
+    sured.min.1d.u32 %r3, %r4;
+    sured.b.add.2d.u32.trap [surf, {%r1, %r3}], %r2;
+    suld.1d.u32 %r5, %r1;
+    mov.u64 %rd1, 0x1d00;
+    st.global.u32 [%rd1], %r5;
+    suld.1d.u32 %r5, %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    suld.2d.u32 %r5, %r1, %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    exit;
+}
