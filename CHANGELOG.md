@@ -142,6 +142,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute funnel shifts, negated logic, uniform loads, `nop`, `trap`, and `brkpt`.
 - Execute WMMA load, multiply, and store for `m32n8k16` and `m8n32k16`.
 - Execute integer WMMA with `s8` or `u8` inputs and `s32` accumulation.
+- Execute bf16 WMMA with `f32` accumulation.
 
 ### Added
 

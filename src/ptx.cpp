@@ -2795,8 +2795,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     const bool f32 = opcode.find(".f32") != std::string::npos;
                     const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos ||
                                          opcode.find(".s32") != std::string::npos;
+                    const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool matrix_c = opcode.find(".c.") != std::string::npos || opcode.find(".d.") != std::string::npos;
                     unsigned expect_regs = matrix_c ? (f32 || integer ? 8u : 4u) : 8u;
+                    if (bf16 && !matrix_c) {
+                        const bool matrix_a_regs = opcode.find(".a.") != std::string::npos;
+                        if (shape_m == 8) expect_regs = matrix_a_regs ? 2u : 8u;
+                        else if (shape_m == 32) expect_regs = matrix_a_regs ? 8u : 2u;
+                        else expect_regs = 4u;
+                    }
                     if (integer && !matrix_c) {
                         const bool matrix_a_regs = opcode.find(".a.") != std::string::npos;
                         if (shape_m == 8) expect_regs = matrix_a_regs ? 1u : 4u;
@@ -2824,6 +2831,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         unsigned tid = base + lane;
                         unsigned count = matrix_c ? 8u : 16u;
                         if (integer) count = matrix_c ? 8u : static_cast<unsigned>(regs.size()) * 4u;
+                        else if (bf16 && !matrix_c) count = static_cast<unsigned>(regs.size()) * 2u;
                         const unsigned rows = matrix_a ? shape_m : matrix_b ? shape_k : shape_m;
                         const unsigned cols = matrix_a ? shape_k : shape_n;
                         const unsigned elements = rows * cols;
@@ -2868,10 +2876,23 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     std::vector<std::string> dest, af, bf, cf;
                     parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
                     const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos;
+                    const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool signed_int = opcode.find(".s8") != std::string::npos;
                     const bool satfinite = opcode.find(".satfinite") != std::string::npos;
                     const bool f32 = opcode.find(".f32.f32") != std::string::npos || opcode.rfind(".f32") == opcode.size() - 4;
                     unsigned a_regs = 8, b_regs = 8;
+                    if (bf16) {
+                        if (shape_m == 8) {
+                            a_regs = 2;
+                            b_regs = 8;
+                        } else if (shape_m == 32) {
+                            a_regs = 8;
+                            b_regs = 2;
+                        } else {
+                            a_regs = 4;
+                            b_regs = 4;
+                        }
+                    }
                     if (integer) {
                         if (shape_m == 8) {
                             a_regs = 1;
@@ -2928,16 +2949,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else {
                     float a[32][16] = {};
                     float b[16][32] = {};
+                    const unsigned a_count = a_regs * 2u;
+                    const unsigned b_count = b_regs * 2u;
                     for (unsigned lane = 0; lane < 32; ++lane) {
-                        for (unsigned i = 0; i < 16; ++i) {
-                            unsigned linear_a = (lane * 16 + i) % (shape_m * shape_k);
-                            unsigned linear_b = (lane * 16 + i) % (shape_k * shape_n);
+                        for (unsigned i = 0; i < a_count; ++i) {
+                            unsigned linear_a = (lane * a_count + i) % (shape_m * shape_k);
                             auto bits = static_cast<std::uint32_t>(state[base + lane].reg[af[i / 2]]);
+                            auto narrowed = static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits);
                             a[linear_a / shape_k][linear_a % shape_k] =
-                                half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
-                            bits = static_cast<std::uint32_t>(state[base + lane].reg[bf[i / 2]]);
+                                bf16 ? bf16_to_float(narrowed) : half_to_float(narrowed);
+                        }
+                        for (unsigned i = 0; i < b_count; ++i) {
+                            unsigned linear_b = (lane * b_count + i) % (shape_k * shape_n);
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[bf[i / 2]]);
+                            auto narrowed = static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits);
                             b[linear_b / shape_n][linear_b % shape_n] =
-                                half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                                bf16 ? bf16_to_float(narrowed) : half_to_float(narrowed);
                         }
                     }
                     for (unsigned lane = 0; lane < 32; ++lane) {
