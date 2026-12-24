@@ -1,0 +1,46 @@
+.version 6.5
+.target sm_72
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x4200 0xffffffff
+// gpusim.expect 0x4204 0
+// gpusim.expect 0x4208 0xffffffff
+// gpusim.expect 0x420c 0x7fffffff
+// gpusim.expect 0x4210 0x7fffffff
+// gpusim.expect 0x4214 0x0000ff00
+// gpusim.expect 0x4218 0x44331122
+
+.visible .entry integer_sat()
+{
+    .reg .u32 %r<12>;
+    mov.u32 %r1, 0xffffffff;
+    mov.u32 %r2, 1;
+    add.sat.u32 %r3, %r1, %r2;
+    mov.u32 %r4, 0;
+    sub.sat.u32 %r5, %r4, %r2;
+    mad.lo.sat.u32 %r6, %r1, %r2, %r1;
+    mov.u32 %r7, 0x7fffffff;
+    mov.u32 %r8, 0x7fffffff;
+    mad.hi.sat.s32 %r9, %r7, %r8, %r7;
+    mov.u32 %r1, 0x10000;
+    mov.u32 %r2, 0xffffffff;
+    cvt.pack.sat.s16.s32 %r10, %r1, %r2;
+    mov.u32 %r1, 300;
+    mov.u32 %r2, 0xfffffffd;
+    cvt.pack.sat.u8.s32.b32 %r4, %r1, %r2, 0;
+    mov.u32 %r1, 0x11;
+    mov.u32 %r2, 0x22;
+    mov.u32 %r8, 0x44;
+    mov.u32 %r7, 0x33;
+    cvt.pack.sat.u8.s32.b32 %r12, %r8, %r7, 0;
+    cvt.pack.sat.u8.s32.b32 %r11, %r1, %r2, %r12;
+    st.global.u32 [0x4200], %r3;
+    st.global.u32 [0x4204], %r5;
+    st.global.u32 [0x4208], %r6;
+    st.global.u32 [0x420c], %r9;
+    st.global.u32 [0x4210], %r10;
+    st.global.u32 [0x4214], %r4;
+    st.global.u32 [0x4218], %r11;
+    exit;
+}

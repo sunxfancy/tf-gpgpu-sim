@@ -199,6 +199,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Round f32 and f64 arithmetic with `.rz`, `.rm`, and `.rp`, combine `setp` results with `and`, `or`, and `xor`, and accept `vote.sync.uni`.
 - Pack and unpack `mov.b32` and `mov.b64` brace lists, convert f16 to f32 with `cvt.rn.f32.f16`, convert f32 to 16-bit integers, and fetch `tex.1d.v2`.
 - Fetch 3D textures, return NaN from `min.NaN` and `max.NaN`, and convert f32 to 8-bit integers.
+- Saturate unsigned add, subtract, and multiply-add, saturate `mad.hi.sat.s32`, and pack saturated conversions with `cvt.pack`.
 
 ### Added
 

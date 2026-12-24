@@ -3990,6 +3990,57 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode.rfind("cvt.pack.", 0) == 0) {
+                std::string convert;
+                if (opcode.find(".u16.") != std::string::npos) convert = "u16";
+                else if (opcode.find(".s16.") != std::string::npos) convert = "s16";
+                else if (opcode.find(".u8.") != std::string::npos) convert = "u8";
+                else if (opcode.find(".s8.") != std::string::npos) convert = "s8";
+                else if (opcode.find(".u4.") != std::string::npos) convert = "u4";
+                else if (opcode.find(".s4.") != std::string::npos) convert = "s4";
+                else if (opcode.find(".u2.") != std::string::npos) convert = "u2";
+                else if (opcode.find(".s2.") != std::string::npos) convert = "s2";
+                else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool wide = convert == "u16" || convert == "s16";
+                const bool relu = opcode.find(".relu") != std::string::npos;
+                next(a); next(b); next(c);
+                std::string pack_src;
+                if (!wide) next(pack_src);
+                auto clamp_pack = [&](std::int64_t value) {
+                    std::int64_t lo = 0, hi = 0;
+                    if (convert == "u16") hi = 65535;
+                    else if (convert == "s16") { lo = -32768; hi = 32767; }
+                    else if (convert == "u8") hi = 255;
+                    else if (convert == "s8") { lo = -128; hi = 127; }
+                    else if (convert == "u4") hi = 15;
+                    else if (convert == "s4") { lo = -8; hi = 7; }
+                    else if (convert == "u2") hi = 3;
+                    else { lo = -2; hi = 1; }
+                    if (value < lo) value = lo;
+                    if (value > hi) value = hi;
+                    if (relu && value < 0) value = 0;
+                    return value;
+                };
+                const unsigned size = convert == "u16" || convert == "s16" ? 16u :
+                                      convert == "u8" || convert == "s8" ? 8u :
+                                      convert == "u4" || convert == "s4" ? 4u : 2u;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto ta = clamp_pack(static_cast<std::int32_t>(operand(state[tid], b, tid, threads)));
+                    auto tb = clamp_pack(static_cast<std::int32_t>(operand(state[tid], c, tid, threads)));
+                    std::uint32_t mask = size == 16 ? 0xffffu : ((1u << size) - 1u);
+                    std::uint32_t packed = (static_cast<std::uint32_t>(tb) & mask) |
+                                           ((static_cast<std::uint32_t>(ta) & mask) << size);
+                    if (!wide) {
+                        auto src = static_cast<std::uint32_t>(operand(state[tid], pack_src, tid, threads));
+                        packed |= (src & ((1u << (32u - 2u * size)) - 1u)) << (2u * size);
+                    }
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!pack_src.empty() && pack_src[0] == '%') inst.src.push_back(reg_id(pack_src));
             } else if (opcode == "cvt.rzi.s8.f32" || opcode == "cvt.rni.s8.f32" ||
                        opcode == "cvt.rmi.s8.f32" || opcode == "cvt.rpi.s8.f32" ||
                        opcode == "cvt.rzi.u8.f32" || opcode == "cvt.rni.u8.f32" ||
@@ -4635,7 +4686,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "mad24.lo.u32" || opcode == "mad24.hi.u32" ||
                        opcode == "mad24.lo.s32" || opcode == "mad24.hi.s32" ||
                        opcode == "mad24.lo.sat.s32" || opcode == "add.sat.s32" ||
-                       opcode == "sub.sat.s32" || opcode == "mad.lo.sat.s32") {
+                       opcode == "sub.sat.s32" || opcode == "mad.lo.sat.s32" ||
+                       opcode == "add.sat.u32" || opcode == "sub.sat.u32" ||
+                       opcode == "mad.lo.sat.u32" || opcode == "mad.hi.sat.s32") {
                 next(a); next(b); next(c);
                 std::string addend;
                 if (opcode.rfind("mad", 0) == 0) next(addend);
@@ -4657,6 +4710,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                        static_cast<std::int32_t>(rhs);
                         state[tid].reg[a] = static_cast<std::uint32_t>(
                             sat_s32(product + static_cast<std::int32_t>(add)));
+                    } else if (opcode == "add.sat.u32") {
+                        auto sum = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) +
+                                   static_cast<std::uint32_t>(rhs);
+                        state[tid].reg[a] = sum > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(sum);
+                    } else if (opcode == "sub.sat.u32") {
+                        auto left = static_cast<std::uint32_t>(lhs);
+                        auto right = static_cast<std::uint32_t>(rhs);
+                        state[tid].reg[a] = left < right ? 0u : left - right;
+                    } else if (opcode == "mad.lo.sat.u32") {
+                        auto product = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) *
+                                       static_cast<std::uint32_t>(rhs) + static_cast<std::uint32_t>(add);
+                        state[tid].reg[a] = product > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(product);
+                    } else if (opcode == "mad.hi.sat.s32") {
+                        auto product = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
+                                       static_cast<std::int32_t>(rhs);
+                        auto high = static_cast<std::int64_t>(product >> 32);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(
+                            sat_s32(high + static_cast<std::int32_t>(add)));
                     } else if (opcode.find(".s32") != std::string::npos) {
                         auto product = static_cast<std::int64_t>(signed_24(lhs)) * signed_24(rhs);
                         if (opcode.find(".hi.") != std::string::npos) product >>= 16;
