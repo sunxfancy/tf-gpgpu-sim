@@ -145,6 +145,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute bf16 WMMA with `f32` accumulation.
 - Execute tf32 WMMA for `m16n16k8` with `f32` accumulation.
 - Execute f64 WMMA for `m8n8k4`.
+- Execute `brx.idx` through a `.branchtargets` list.
 
 ### Added
 

@@ -521,6 +521,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
     std::vector<std::string> program;
     std::unordered_map<std::string, std::size_t> labels;
+    std::unordered_map<std::string, std::vector<std::string>> branch_targets;
     std::unordered_map<std::string, std::size_t> entries;
     std::unordered_map<std::string, std::uint64_t> symbols;
     std::uint64_t shared_next = 0;
@@ -528,6 +529,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::uint64_t const_next = 0;
     std::uint64_t global_next = 0x10000;
     std::string pending_entry;
+    std::string pending_targets;
     std::string kernel_name;
     if (launch && !launch->entry.empty()) kernel_name = launch->entry;
     for (std::string line; std::getline(file, line);) {
@@ -664,17 +666,49 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             pending_entry = name;
             if (line.find(".entry") != std::string::npos && (!launch || launch->entry.empty()))
                 kernel_name = name;
-        } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
-                   line != "(" && line != ")" && line != ");") {
+        } else if (!line.empty() && (line.rfind(".branchtargets", 0) == 0 ||
+                   (line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
+                    line != "(" && line != ")" && line != ");"))) {
             std::string name, rest;
             if (label_line(line, name, rest)) {
                 if (labels.count(name)) throw std::runtime_error("duplicate PTX label " + name);
                 labels[name] = program.size();
                 line = rest;
-                if (line.empty()) continue;
+                if (line.empty()) {
+                    pending_targets = name;
+                    continue;
+                }
+            } else if (line.rfind(".branchtargets", 0) == 0) {
+                name = pending_targets;
             }
             if (!line.empty() && line.back() == ';') line.pop_back();
             line = trim(line);
+            if (line.rfind(".branchtargets", 0) == 0) {
+                if (name.empty()) throw std::runtime_error("invalid PTX branch targets");
+                std::string list = trim(line.substr(std::strlen(".branchtargets")));
+                std::vector<std::string> targets;
+                std::string token;
+                for (char ch : list + ",") {
+                    if (ch == ',' || std::isspace(static_cast<unsigned char>(ch))) {
+                        if (token.empty()) continue;
+                        auto compact = token.find('<');
+                        if (compact != std::string::npos && token.back() == '>') {
+                            std::string prefix = token.substr(0, compact);
+                            unsigned count = static_cast<unsigned>(number(token.substr(compact + 1, token.size() - compact - 2)));
+                            for (unsigned i = 0; i < count; ++i) targets.push_back(prefix + std::to_string(i));
+                        } else {
+                            targets.push_back(token);
+                        }
+                        token.clear();
+                    } else {
+                        token.push_back(ch);
+                    }
+                }
+                if (targets.empty() || branch_targets.count(name)) throw std::runtime_error("invalid PTX branch targets");
+                branch_targets[name] = std::move(targets);
+                pending_targets.clear();
+                continue;
+            }
             if (!line.empty()) {
                 if (!pending_entry.empty()) {
                     entries[pending_entry] = program.size();
@@ -962,6 +996,23 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
                 for (unsigned tid : active)
                     tpc[tid] = enabled(tid) ? found->second : pc + 1;
+            } else if (opcode == "brx.idx" || opcode == "brx.idx.uni") {
+                next(a);
+                next(b);
+                auto table = branch_targets.find(b);
+                if (table == branch_targets.end()) throw std::runtime_error("unknown PTX branch targets " + b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) {
+                        tpc[tid] = pc + 1;
+                        continue;
+                    }
+                    auto index = static_cast<std::uint32_t>(operand(state[tid], a, tid, threads));
+                    if (index >= table->second.size()) throw std::runtime_error("PTX branch index out of range");
+                    auto found = labels.find(table->second[index]);
+                    if (found == labels.end()) throw std::runtime_error("unknown PTX label " + table->second[index]);
+                    tpc[tid] = found->second;
+                }
+                if (!a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
             } else if (opcode == "mov.u32" || opcode == "mov.u64" || opcode == "mov.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
@@ -3753,7 +3804,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
-            if (opcode != "bra" && opcode != "bra.uni" && opcode != "call" && opcode != "call.uni" && opcode != "ret") {
+            if (opcode != "bra" && opcode != "bra.uni" && opcode != "brx.idx" && opcode != "brx.idx.uni" &&
+                opcode != "call" && opcode != "call.uni" && opcode != "ret") {
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }
