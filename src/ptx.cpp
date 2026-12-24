@@ -153,8 +153,20 @@ void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, co
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads);
 const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
+bool ftz_active = false;
+
+float flush_f32(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0 && (bits & 0x007fffffu) != 0) {
+        bits &= 0x80000000u;
+        std::memcpy(&value, &bits, sizeof(value));
+    }
+    return value;
+}
 
 std::uint32_t float_bits(float value) {
+    if (ftz_active) value = flush_f32(value);
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return bits;
@@ -302,14 +314,18 @@ double double_operand(const Thread& thread, std::string text, unsigned tid, unsi
 }
 
 float float_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
-    if (!text.empty() && (text[0] == '%' || special_reg(text)))
-        return bits_float(operand(thread, text, tid, threads));
-    if (text.size() > 2 && text[0] == '0' && (text[1] == 'f' || text[1] == 'F'))
-        return bits_float(number("0x" + text.substr(2)));
+    if (!text.empty() && (text[0] == '%' || special_reg(text))) {
+        float value = bits_float(operand(thread, text, tid, threads));
+        return ftz_active ? flush_f32(value) : value;
+    }
+    if (text.size() > 2 && text[0] == '0' && (text[1] == 'f' || text[1] == 'F')) {
+        float value = bits_float(number("0x" + text.substr(2)));
+        return ftz_active ? flush_f32(value) : value;
+    }
     char* end = nullptr;
     float value = std::strtof(text.c_str(), &end);
     if (!end || *end != '\0') throw std::runtime_error("invalid PTX float");
-    return value;
+    return ftz_active ? flush_f32(value) : value;
 }
 
 float half_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
@@ -826,6 +842,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 auto at = opcode.find(qualifier);
                 if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
             }
+            ftz_active = false;
+            auto ftz_at = opcode.find(".ftz");
+            if (ftz_at != std::string::npos) {
+                opcode.erase(ftz_at, 4);
+                ftz_active = true;
+            }
+            if (opcode == "add.rn.f32") opcode = "add.f32";
+            else if (opcode == "sub.rn.f32") opcode = "sub.f32";
+            else if (opcode == "mul.rn.f32") opcode = "mul.f32";
+            else if (opcode == "mad.rn.f32") opcode = "mad.f32";
             Instruction inst;
             inst.grouped = true;
             inst.pc = pc;
