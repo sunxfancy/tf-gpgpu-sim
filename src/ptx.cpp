@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -27,6 +28,63 @@ std::string trim(std::string s) {
     if (first == std::string::npos) return {};
     auto last = s.find_last_not_of(" \t\r");
     return s.substr(first, last - first + 1);
+}
+
+using ByteSpace = std::unordered_map<std::uint64_t, std::uint8_t>;
+
+unsigned word_width(std::uint64_t value) {
+    return value > 0xffffffffull ? 8u : 4u;
+}
+
+void store_bytes(ByteSpace& space, std::uint64_t address, std::uint64_t value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i)
+        space[address + i] = static_cast<std::uint8_t>(value >> (8 * i));
+}
+
+std::uint64_t load_bytes(const ByteSpace& space, std::uint64_t address, unsigned width, bool sign_extend,
+                        const char* missing) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < width; ++i) {
+        auto found = space.find(address + i);
+        if (found == space.end()) throw std::runtime_error(missing);
+        value |= static_cast<std::uint64_t>(found->second) << (8 * i);
+    }
+    if (sign_extend && width < 8) {
+        const unsigned bits = width * 8;
+        const std::uint64_t sign = 1ull << (bits - 1);
+        if (value & sign) value |= ~((1ull << bits) - 1);
+    }
+    return value;
+}
+
+unsigned element_width(const std::string& opcode) {
+    if (opcode.find("64") != std::string::npos) return 8;
+    if (opcode.find("16") != std::string::npos) return 2;
+    if (opcode.find(".u8") != std::string::npos || opcode.find(".s8") != std::string::npos ||
+        opcode.find(".b8") != std::string::npos)
+        return 1;
+    return 4;
+}
+
+unsigned vector_lanes(const std::string& opcode) {
+    if (opcode.find(".v4.") != std::string::npos) return 4;
+    if (opcode.find(".v2.") != std::string::npos) return 2;
+    return 1;
+}
+
+bool signed_load(const std::string& opcode) {
+    return opcode.find(".s8") != std::string::npos || opcode.find(".s16") != std::string::npos ||
+           opcode.find(".s32") != std::string::npos || opcode.find(".s64") != std::string::npos;
+}
+
+bool memory_type_ok(const std::string& opcode) {
+    static const char* types[] = {".u8", ".s8", ".b8", ".u16", ".s16", ".b16", ".u32", ".s32", ".b32",
+                                  ".f32", ".u64", ".s64", ".b64", ".f64", ".v2.u32", ".v2.s32", ".v2.f32",
+                                  ".v2.u64", ".v4.u32", ".v4.s32", ".v4.f32"};
+    for (const char* type : types)
+        if (opcode.size() >= std::strlen(type) && opcode.compare(opcode.size() - std::strlen(type), std::strlen(type), type) == 0)
+            return true;
+    return false;
 }
 
 std::uint64_t number(const std::string& text) {
@@ -165,10 +223,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
     unsigned grid_x = 1, grid_y = 1, grid_z = 1;
-    std::unordered_map<std::uint64_t, std::uint64_t> memory;
-    std::unordered_map<std::uint64_t, std::uint64_t> shared;
-    std::unordered_map<std::uint64_t, std::uint64_t> constant;
-    std::unordered_map<std::uint64_t, std::uint64_t> local;
+    ByteSpace memory;
+    ByteSpace shared;
+    ByteSpace constant;
+    ByteSpace local;
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
     unsigned tex_width = 0;
     std::unordered_map<std::string, std::uint64_t> params;
@@ -198,7 +256,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::istringstream in(line.substr(14));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
-            memory[number(address)] = number(value);
+            auto stored = number(value);
+            store_bytes(memory, number(address), stored, word_width(stored));
         } else if (line.rfind("// gpusim.texwidth ", 0) == 0) {
             tex_width = static_cast<unsigned>(number(trim(line.substr(19))));
         } else if (line.rfind("// gpusim.tex2 ", 0) == 0) {
@@ -216,12 +275,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::istringstream in(line.substr(16));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.const line");
-            constant[number(address)] = number(value);
+            auto stored = number(value);
+            store_bytes(constant, number(address), stored, word_width(stored));
         } else if (line.rfind("// gpusim.smem ", 0) == 0) {
             std::istringstream in(line.substr(15));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.smem line");
-            shared[number(address)] = number(value);
+            auto stored = number(value);
+            store_bytes(shared, number(address), stored, word_width(stored));
         } else if (line.rfind("// gpusim.expect.smem ", 0) == 0) {
             std::istringstream in(line.substr(22));
             std::string address, value;
@@ -375,6 +436,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             auto next = [&](std::string& out) {
                 if (!(in >> out)) throw std::runtime_error("missing PTX operand");
                 if (!out.empty() && out.back() == ',') out.pop_back();
+            };
+            auto parse_list = [&](std::vector<std::string>& regs) {
+                std::string token;
+                next(token);
+                if (token == "{") next(token);
+                if (!token.empty() && token.front() == '{') token.erase(token.begin());
+                while (true) {
+                    bool end = !token.empty() && token.back() == '}';
+                    if (end) token.pop_back();
+                    if (!token.empty() && token.back() == ',') token.pop_back();
+                    if (!token.empty()) regs.push_back(token);
+                    if (end) break;
+                    next(token);
+                }
             };
             auto enabled = [&](unsigned tid) {
                 if (pred.empty()) return true;
@@ -702,55 +777,65 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred));
-            } else if (opcode == "ld.local.u32" || opcode == "ld.local.u64") {
-                next(a); next(b);
-                inst.kind = 'M';
-                inst.width = opcode == "ld.local.u64" ? 8 : 4;
-                inst.dest = {reg_id(a)};
-                inst.src.push_back(reg_id(address_reg(b)));
-                for (unsigned tid : active) {
-                    if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(b));
-                    auto key = (static_cast<std::uint64_t>(cta * threads + tid) << 32) | address;
-                    inst.addresses.push_back(key);
-                    auto found = local.find(key);
-                    if (found == local.end()) throw std::runtime_error("PTX load from uninitialized local address");
-                    state[tid].reg[a] = found->second;
+            } else if (opcode.rfind("ld.local.", 0) == 0 || opcode.rfind("st.local.", 0) == 0 ||
+                       opcode.rfind("ld.global.", 0) == 0 || opcode.rfind("st.global.", 0) == 0 ||
+                       opcode.rfind("ld.shared.", 0) == 0 || opcode.rfind("st.shared.", 0) == 0 ||
+                       opcode.rfind("ld.const.", 0) == 0) {
+                if (!memory_type_ok(opcode)) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool load = opcode.rfind("ld.", 0) == 0;
+                const bool local_space = opcode.find(".local.") != std::string::npos;
+                const bool shared_space = opcode.find(".shared.") != std::string::npos;
+                const bool const_space = opcode.find(".const.") != std::string::npos;
+                const unsigned lanes_in_access = vector_lanes(opcode);
+                const unsigned elem = element_width(opcode);
+                std::vector<std::string> regs;
+                std::string address_text;
+                if (lanes_in_access > 1) {
+                    if (load) {
+                        parse_list(regs);
+                        next(address_text);
+                    } else {
+                        next(address_text);
+                        parse_list(regs);
+                    }
+                } else if (load) {
+                    next(a); next(address_text);
+                    regs.push_back(a);
+                } else {
+                    next(address_text); next(b);
+                    regs.push_back(b);
                 }
-            } else if (opcode == "st.local.u32" || opcode == "st.local.u64") {
-                next(a); next(b);
-                inst.kind = 'M';
-                inst.width = opcode == "st.local.u64" ? 8 : 4;
-                inst.src.push_back(reg_id(address_reg(a)));
-                inst.src.push_back(reg_id(b));
-                for (unsigned tid : active) {
-                    if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(a));
-                    auto key = (static_cast<std::uint64_t>(cta * threads + tid) << 32) | address;
-                    inst.addresses.push_back(key);
-                    local[key] = read_reg(state[tid], b);
+                if (regs.size() != lanes_in_access) throw std::runtime_error("invalid PTX vector operand");
+                inst.kind = shared_space ? 'S' : const_space ? 'C' : 'M';
+                inst.width = elem * lanes_in_access;
+                inst.src.push_back(reg_id(address_reg(address_text)));
+                for (const auto& reg : regs) {
+                    if (load) inst.dest.push_back(reg_id(reg));
+                    else inst.src.push_back(reg_id(reg));
                 }
-            } else if (opcode == "ld.global.u32" || opcode == "ld.global.f32" ||
-                       opcode == "ld.global.u64" || opcode == "ld.global.f64" ||
-                       opcode == "ld.shared.u32" || opcode == "ld.shared.u64" ||
-                       opcode == "ld.const.u32" || opcode == "ld.const.f32" ||
-                       opcode == "ld.const.u64" || opcode == "ld.const.f64") {
-                next(a); next(b);
-                const bool local = opcode == "ld.shared.u32" || opcode == "ld.shared.u64";
-                const bool cached_const = opcode.rfind("ld.const.", 0) == 0;
-                const bool wide = opcode.find("64") != std::string::npos;
-                inst.kind = local ? 'S' : cached_const ? 'C' : 'M';
-                inst.width = wide ? 8 : 4;
-                inst.dest = {reg_id(a)};
-                inst.src.push_back(reg_id(address_reg(b)));
-                auto& space = local ? shared : cached_const ? constant : memory;
+                auto& space = local_space ? local : shared_space ? shared : const_space ? constant : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(b));
-                    inst.addresses.push_back(address);
-                    auto found = space.find(address);
-                    if (found == space.end()) throw std::runtime_error("PTX load from uninitialized address");
-                    state[tid].reg[a] = found->second;
+                    auto address = read_reg(state[tid], address_reg(address_text));
+                    auto key = local_space ? ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address) : address;
+                    if (shared_space) {
+                        for (unsigned off = 0; off < inst.width; off += 4) inst.addresses.push_back(address + off);
+                    } else {
+                        inst.addresses.push_back(key);
+                    }
+                    for (unsigned lane = 0; lane < lanes_in_access; ++lane) {
+                        auto at = key + lane * elem;
+                        if (load) {
+                            state[tid].reg[regs[lane]] = load_bytes(
+                                space, at, elem, signed_load(opcode),
+                                local_space ? "PTX load from uninitialized local address"
+                                            : "PTX load from uninitialized address");
+                        } else {
+                            auto value = read_reg(state[tid], regs[lane]);
+                            if (elem < 8) value = static_cast<std::uint32_t>(value) & ((elem == 4) ? 0xffffffffu : (elem == 2 ? 0xffffu : 0xffu));
+                            store_bytes(space, at, value, elem);
+                        }
+                    }
                 }
             } else if (opcode.rfind("atom.global.", 0) == 0 || opcode.rfind("atom.shared.", 0) == 0) {
                 const bool cas = opcode.find(".cas.") != std::string::npos;
@@ -786,39 +871,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(address_text));
                     inst.addresses.push_back(address);
-                    auto found = space.find(address);
-                    if (found == space.end()) throw std::runtime_error("PTX atomic on uninitialized address");
-                    auto old = static_cast<std::uint32_t>(found->second);
+                    auto old = static_cast<std::uint32_t>(
+                        load_bytes(space, address, 4, false, "PTX atomic on uninitialized address"));
                     auto value = static_cast<std::uint32_t>(read_reg(state[tid], value_text));
+                    std::uint32_t updated = old;
                     if (cas) {
                         auto compare = static_cast<std::uint32_t>(read_reg(state[tid], compare_text));
-                        if (old == compare) found->second = value;
-                    } else if (opcode.find(".add.") != std::string::npos) found->second = old + value;
-                    else if (opcode.find(".exch.") != std::string::npos) found->second = value;
-                    else if (opcode.find(".min.") != std::string::npos) found->second = std::min(old, value);
-                    else if (opcode.find(".max.") != std::string::npos) found->second = std::max(old, value);
-                    else if (opcode.find(".and.") != std::string::npos) found->second = old & value;
-                    else if (opcode.find(".or.") != std::string::npos) found->second = old | value;
-                    else found->second = old ^ value;
+                        if (old == compare) updated = value;
+                    } else if (opcode.find(".add.") != std::string::npos) updated = old + value;
+                    else if (opcode.find(".exch.") != std::string::npos) updated = value;
+                    else if (opcode.find(".min.") != std::string::npos) updated = std::min(old, value);
+                    else if (opcode.find(".max.") != std::string::npos) updated = std::max(old, value);
+                    else if (opcode.find(".and.") != std::string::npos) updated = old & value;
+                    else if (opcode.find(".or.") != std::string::npos) updated = old | value;
+                    else updated = old ^ value;
+                    store_bytes(space, address, updated, 4);
                     if (!dest.empty()) state[tid].reg[dest] = old;
-                }
-            } else if (opcode == "st.global.u32" || opcode == "st.global.f32" ||
-                       opcode == "st.global.u64" || opcode == "st.global.f64" ||
-                       opcode == "st.shared.u32" || opcode == "st.shared.u64") {
-                next(a); next(b);
-                const bool local = opcode == "st.shared.u32" || opcode == "st.shared.u64";
-                const bool wide = opcode.find("64") != std::string::npos;
-                inst.kind = local ? 'S' : 'M';
-                inst.width = wide ? 8 : 4;
-                inst.src.push_back(reg_id(address_reg(a)));
-                inst.src.push_back(reg_id(b));
-                auto& space = local ? shared : memory;
-                for (unsigned tid : active) {
-                    if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(a));
-                    inst.addresses.push_back(address);
-                    auto value = read_reg(state[tid], b);
-                    space[address] = wide ? value : static_cast<std::uint32_t>(value);
                 }
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
                 inst.kind = 'A';
@@ -852,15 +920,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     for (const auto& thread : state)
         if (!thread.done) throw std::runtime_error("PTX kernel did not exit");
     for (const auto& item : expect_shared) {
-        auto found = shared.find(item.first);
-        if (found == shared.end() || found->second != item.second)
+        if (load_bytes(shared, item.first, word_width(item.second), false,
+                       "PTX shared result mismatch") != item.second)
             throw std::runtime_error("PTX shared result mismatch");
     }
     for (auto& warp : warps) launched.push_back(std::move(warp));
     }
     for (const auto& item : expect) {
-        auto found = memory.find(item.first);
-        if (found == memory.end() || found->second != item.second)
+        if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
             throw std::runtime_error("PTX result mismatch");
     }
     return launched;
