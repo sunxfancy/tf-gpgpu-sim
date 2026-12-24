@@ -483,6 +483,7 @@ bool parse_global_decl(std::string line, PtxGlobal& out, bool& external) {
     std::istringstream in(line);
     std::string type;
     if (!(in >> type)) throw std::runtime_error("invalid PTX global declaration");
+    if (type == ".texref" || type == ".samplerref" || type == ".surfref") return false;
     out.width = global_width(type);
     if (!out.align || !out.width) throw std::runtime_error("invalid PTX global declaration");
     std::string name;
@@ -546,6 +547,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::string, std::vector<std::string>> branch_targets;
     std::unordered_map<std::string, std::size_t> entries;
     std::unordered_map<std::string, std::uint64_t> symbols;
+    std::unordered_map<std::uint64_t, std::string> opaque;
     std::uint64_t shared_next = 0;
     std::uint64_t local_next = 0;
     std::uint64_t const_next = 0;
@@ -656,6 +658,33 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 for (std::size_t i = 0; i < decl.init.size(); ++i)
                     store_bytes(memory, address + i * decl.width, decl.init[i], decl.width);
             }
+            return true;
+        }()) {
+        } else if ([&] {
+            std::string decl = line;
+            if (!decl.empty() && decl.back() == ';') decl.pop_back();
+            decl = trim(decl);
+            while (take_prefix(decl, ".visible") || take_prefix(decl, ".weak") || take_prefix(decl, ".common")) {
+            }
+            if (!take_prefix(decl, ".global")) return false;
+            std::istringstream in(decl);
+            std::string type, name;
+            if (!(in >> type >> name)) return false;
+            if (type != ".texref" && type != ".samplerref" && type != ".surfref") return false;
+            if (name.empty() || symbols.count(name)) throw std::runtime_error("invalid PTX opaque declaration");
+            std::uint64_t address = 0;
+            if (launch && launch->memory && launch->memory->symbol.count(path + "\n" + name)) {
+                address = launch->memory->symbol[path + "\n" + name];
+            } else {
+                auto& next = launch && launch->memory ? launch->memory->symbol_next : global_next;
+                if (!next) next = 0x10000;
+                next = align_up(next, 8);
+                address = next;
+                next += 8;
+                if (launch && launch->memory) launch->memory->symbol[path + "\n" + name] = address;
+            }
+            symbols[name] = address;
+            opaque[address] = type;
             return true;
         }()) {
         } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0 || line.rfind(".const", 0) == 0) {
@@ -1292,6 +1321,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "istypep.texref" || opcode == "istypep.samplerref" || opcode == "istypep.surfref") {
+                next(a); next(b);
+                const std::string want = opcode == "istypep.texref" ? ".texref" :
+                                         opcode == "istypep.samplerref" ? ".samplerref" : ".surfref";
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = operand(state[tid], b, tid, threads);
+                    auto found = opaque.find(address);
+                    state[tid].reg[a] = found != opaque.end() && found->second == want ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "isspacep.global" || opcode == "isspacep.shared" ||
                        opcode == "isspacep.local" || opcode == "isspacep.const") {
                 next(a); next(b);
