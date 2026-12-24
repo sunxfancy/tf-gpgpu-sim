@@ -39,7 +39,7 @@ target_compile_features(gpusim PRIVATE cxx_std_17)
 target_include_directories(gpusim PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api")
 target_link_libraries(gpusim PRIVATE "${TF_LIBRARY}" libzstd_static liblzma)
 target_compile_features(cuda_host PRIVATE cxx_std_17)
-target_include_directories(cuda_host PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api")
+target_include_directories(cuda_host PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api" "${zstd_SOURCE_DIR}/lib")
 target_link_libraries(cuda_host PRIVATE "${TF_LIBRARY}" libzstd_static liblzma)
 target_compile_definitions(cuda_host PRIVATE GPUSIM_NO_MAIN)
 

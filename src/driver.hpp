@@ -48,6 +48,7 @@ CUresult cuMemsetD8(CUdeviceptr device, unsigned char value, std::size_t bytes);
 CUresult cuMemsetD32(CUdeviceptr device, unsigned value, std::size_t count);
 CUresult cuModuleLoad(CUmodule* module, const char* path);
 CUresult cuModuleLoadData(CUmodule* module, const void* image);
+CUresult cuModuleLoadFatBinary(CUmodule* module, const void* fatbin);
 CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name);
 enum CUfunction_attribute {
     CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK = 0,

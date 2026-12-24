@@ -4,8 +4,11 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <algorithm>
 #include <iterator>
 #include <string>
+#include <vector>
+#include <zstd.h>
 
 namespace {
 void check(int result, const char* what) {
@@ -289,6 +292,101 @@ int main(int argc, char** argv) {
             active_blocks != 1 || min_grid != 2 || suggested != 1024 ||
             popped != primary) {
             std::cerr << "function attribute mismatch\n";
+            return 1;
+        }
+        std::ifstream fat_source(argv[1]);
+        std::string fat_ptx((std::istreambuf_iterator<char>(fat_source)), std::istreambuf_iterator<char>());
+        std::size_t padded = (fat_ptx.size() + 1 + 7) & ~std::size_t(7);
+        std::vector<unsigned char> fatbin_bytes(16 + 80 + padded, 0);
+        auto put16 = [&](std::size_t at, std::uint16_t value) {
+            fatbin_bytes[at] = static_cast<unsigned char>(value);
+            fatbin_bytes[at + 1] = static_cast<unsigned char>(value >> 8);
+        };
+        auto put32 = [&](std::size_t at, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) fatbin_bytes[at + i] = static_cast<unsigned char>(value >> (8 * i));
+        };
+        auto put64 = [&](std::size_t at, std::uint64_t value) {
+            put32(at, static_cast<std::uint32_t>(value));
+            put32(at + 4, static_cast<std::uint32_t>(value >> 32));
+        };
+        put32(0, 0xBA55ED50u);
+        put16(4, 1);
+        put16(6, 16);
+        put64(8, 80 + padded);
+        put16(16, 1);
+        put16(18, 0x0101);
+        put32(20, 80);
+        put64(24, padded);
+        put32(36, 64);
+        put32(80, 72);
+        std::copy(fat_ptx.begin(), fat_ptx.end(), fatbin_bytes.begin() + 96);
+        void** packed_fatbin = __cudaRegisterFatBinary(fatbin_bytes.data());
+        static char packed_host;
+        __cudaRegisterFunction(packed_fatbin, &packed_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* packed = nullptr;
+        check(cudaMalloc(&packed, 8), "cudaMalloc");
+        std::uint32_t packed_seed[2] = {1, 2};
+        check(cudaMemcpy(packed, packed_seed, sizeof(packed_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t packed_count = 2;
+        void* packed_params[2] = {&packed, &packed_count};
+        check(cudaLaunchKernel(&packed_host, dim3(1), dim3(2), packed_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t packed_words[2] = {};
+        check(cudaMemcpy(packed_words, packed, sizeof(packed_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(packed), "cudaFree");
+        __cudaUnregisterFatBinary(packed_fatbin);
+        if (packed_words[0] != 2 || packed_words[1] != 3) {
+            std::cerr << "fatbin launch mismatch\n";
+            return 1;
+        }
+        std::vector<unsigned char> zstd_bytes(16 + 80 + ZSTD_compressBound(fat_ptx.size()), 0);
+        std::size_t zstd_size = ZSTD_compress(zstd_bytes.data() + 96, zstd_bytes.size() - 96, fat_ptx.data(), fat_ptx.size(), 1);
+        if (ZSTD_isError(zstd_size)) {
+            std::cerr << "fatbin compress failed\n";
+            return 1;
+        }
+        zstd_bytes.resize(16 + 80 + zstd_size);
+        auto zput16 = [&](std::size_t at, std::uint16_t value) {
+            zstd_bytes[at] = static_cast<unsigned char>(value);
+            zstd_bytes[at + 1] = static_cast<unsigned char>(value >> 8);
+        };
+        auto zput32 = [&](std::size_t at, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) zstd_bytes[at + i] = static_cast<unsigned char>(value >> (8 * i));
+        };
+        auto zput64 = [&](std::size_t at, std::uint64_t value) {
+            zput32(at, static_cast<std::uint32_t>(value));
+            zput32(at + 4, static_cast<std::uint32_t>(value >> 32));
+        };
+        zput32(0, 0xBA55ED50u);
+        zput16(4, 1);
+        zput16(6, 16);
+        zput64(8, 80 + zstd_size);
+        zput16(16, 1);
+        zput16(18, 0x0101);
+        zput32(20, 80);
+        zput64(24, zstd_size);
+        zput32(32, static_cast<std::uint32_t>(zstd_size));
+        zput32(36, 64);
+        zput64(56, 0x8000u);
+        zput64(72, fat_ptx.size());
+        zput32(80, 72);
+        void** zstd_fatbin = __cudaRegisterFatBinary(zstd_bytes.data());
+        static char zstd_host;
+        __cudaRegisterFunction(zstd_fatbin, &zstd_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* zstd_pointer = nullptr;
+        check(cudaMalloc(&zstd_pointer, 8), "cudaMalloc");
+        std::uint32_t zstd_seed[2] = {4, 6};
+        check(cudaMemcpy(zstd_pointer, zstd_seed, sizeof(zstd_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t zstd_count = 2;
+        void* zstd_params[2] = {&zstd_pointer, &zstd_count};
+        check(cudaLaunchKernel(&zstd_host, dim3(1), dim3(2), zstd_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t zstd_words[2] = {};
+        check(cudaMemcpy(zstd_words, zstd_pointer, sizeof(zstd_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(zstd_pointer), "cudaFree");
+        __cudaUnregisterFatBinary(zstd_fatbin);
+        if (zstd_words[0] != 5 || zstd_words[1] != 7) {
+            std::cerr << "compressed fatbin launch mismatch\n";
             return 1;
         }
         check(cudaDeviceReset(), "cudaDeviceReset");

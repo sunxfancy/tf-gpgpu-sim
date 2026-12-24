@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <zstd.h>
 
 namespace {
 struct Param {
@@ -567,11 +568,62 @@ CUresult cuModuleLoad(CUmodule* module, const char* path) {
     }
 }
 
+std::uint16_t read_u16(const unsigned char* data) {
+    return static_cast<std::uint16_t>(data[0] | (data[1] << 8));
+}
+
+std::uint32_t read_u32(const unsigned char* data) {
+    return static_cast<std::uint32_t>(data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24));
+}
+
+std::uint64_t read_u64(const unsigned char* data) {
+    return static_cast<std::uint64_t>(read_u32(data)) | (static_cast<std::uint64_t>(read_u32(data + 4)) << 32);
+}
+
+bool fatbin_ptx(const void* image, std::string& ptx) {
+    const auto* data = static_cast<const unsigned char*>(image);
+    if (!data || read_u32(data) != 0xBA55ED50u) return false;
+    std::uint16_t header = read_u16(data + 6);
+    std::uint64_t size = read_u64(data + 8);
+    if (header < 16) return false;
+    std::size_t pos = header;
+    std::size_t end = header + static_cast<std::size_t>(size);
+    while (pos + 64 <= end) {
+        std::uint16_t kind = read_u16(data + pos);
+        std::uint32_t entry_header = read_u32(data + pos + 4);
+        std::uint64_t payload = read_u64(data + pos + 8);
+        std::uint32_t compressed = read_u32(data + pos + 16);
+        std::uint64_t flags = read_u64(data + pos + 40);
+        std::uint64_t unpacked = read_u64(data + pos + 56);
+        if (entry_header < 64 || pos + entry_header + payload > end) return false;
+        if (kind == 1) {
+            const unsigned char* body = data + pos + entry_header;
+            if (flags & 0x8000u) {
+                if (!compressed || !unpacked) return false;
+                ptx.assign(static_cast<std::size_t>(unpacked), '\0');
+                std::size_t wrote = ZSTD_decompress(ptx.data(), ptx.size(), body, compressed);
+                if (ZSTD_isError(wrote)) return false;
+                ptx.resize(wrote);
+            } else if (flags & 0x2000u) {
+                return false;
+            } else {
+                ptx.assign(reinterpret_cast<const char*>(body), static_cast<std::size_t>(payload));
+                while (!ptx.empty() && ptx.back() == '\0') ptx.pop_back();
+            }
+            return ptx.find(".version") != std::string::npos;
+        }
+        pos += entry_header + static_cast<std::size_t>(payload);
+    }
+    return false;
+}
+
 CUresult cuModuleLoadData(CUmodule* module, const void* image) {
     if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
     if (!module || !image) return CUDA_ERROR_INVALID_VALUE;
+    std::string extracted;
     const char* text = static_cast<const char*>(image);
-    if (std::string(text).find(".version") == std::string::npos) return CUDA_ERROR_INVALID_VALUE;
+    if (fatbin_ptx(image, extracted)) text = extracted.c_str();
+    else if (std::string(text).find(".version") == std::string::npos) return CUDA_ERROR_INVALID_VALUE;
     auto path = std::filesystem::temp_directory_path() /
                 ("tf-gpgpu-sim-" + std::to_string(next_handle) + ".ptx");
     {
@@ -588,6 +640,12 @@ CUresult cuModuleLoadData(CUmodule* module, const void* image) {
     modules[*module].path = path.string();
     modules[*module].owned_path = path.string();
     return CUDA_SUCCESS;
+}
+
+CUresult cuModuleLoadFatBinary(CUmodule* module, const void* fatbin) {
+    std::string ptx;
+    if (!fatbin_ptx(fatbin, ptx)) return CUDA_ERROR_INVALID_VALUE;
+    return cuModuleLoadData(module, ptx.c_str());
 }
 
 CUresult cuModuleGetGlobal(CUdeviceptr* device, std::size_t* bytes, CUmodule module, const char* name) {
@@ -1106,6 +1164,25 @@ struct RegisteredVar {
 };
 std::unordered_map<const void*, RegisteredVar> variables;
 std::unordered_map<std::string, CUmodule> loaded_modules;
+std::unordered_map<void**, std::string> owned_images;
+
+std::string materialize_image(void* image, std::string& owned) {
+    owned.clear();
+    if (!image) return "";
+    std::string ptx;
+    const char* text = static_cast<const char*>(image);
+    if (fatbin_ptx(image, ptx) || std::string(text).find(".version") != std::string::npos) {
+        if (ptx.empty()) ptx = text;
+        auto path = std::filesystem::temp_directory_path() /
+                    ("tf-gpgpu-sim-fatbin-" + std::to_string(reinterpret_cast<std::uintptr_t>(image)) + ".ptx");
+        std::ofstream file(path, std::ios::binary);
+        if (!file) return "";
+        file << ptx;
+        owned = path.string();
+        return owned;
+    }
+    return text;
+}
 
 CUmodule cached_module(const std::string& path) {
     auto found = loaded_modules.find(path);
@@ -1136,7 +1213,9 @@ CUresult symbol_range(const void* symbol, std::size_t offset, std::size_t bytes,
 void** __cudaRegisterFatBinary(void* fatCubin) {
     auto* handle = new void*;
     *handle = fatCubin;
-    fatbins[handle] = fatCubin ? static_cast<const char*>(fatCubin) : "";
+    std::string owned;
+    fatbins[handle] = materialize_image(fatCubin, owned);
+    if (!owned.empty()) owned_images[handle] = owned;
     return handle;
 }
 
@@ -1166,6 +1245,12 @@ void __cudaUnregisterFatBinary(void** fatCubinHandle) {
         }
     }
     fatbins.erase(fatCubinHandle);
+    auto owned = owned_images.find(fatCubinHandle);
+    if (owned != owned_images.end()) {
+        std::error_code error;
+        std::filesystem::remove(owned->second, error);
+        owned_images.erase(owned);
+    }
     delete fatCubinHandle;
 }
 
