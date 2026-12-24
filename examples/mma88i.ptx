@@ -1,0 +1,95 @@
+.version 6.4
+.target sm_75
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1800 16
+// gpusim.expect 0x1804 32
+// gpusim.expect 0x1808 32
+// gpusim.expect 0x180c 32
+// gpusim.expect 0x1810 64
+// gpusim.expect 0x1814 64
+// gpusim.expect 0x1818 0xfffffff0
+// gpusim.expect 0x181c 0xffffffe0
+
+.visible .entry integer_mma_m8()
+{
+    .reg .u32 %tid, %group, %value, %packed;
+    .reg .b32 %ra, %rb, %rd0, %rd1, %zero;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    mov.u32 %zero, 0;
+
+    // m8n8k16 u8: A row holds row+1, B column holds col+1.
+    add.u32 %value, %group, 1;
+    mul.lo.u32 %ra, %value, 0x01010101;
+    mul.lo.u32 %rb, %value, 0x01010101;
+    mma.sync.aligned.m8n8k16.row.col.s32.u8.u8.s32 {%rd0, %rd1}, {%ra}, {%rb}, {%zero, %zero};
+    setp.eq.u32 %p1, %tid, 0;
+    @%p1 bra STORE0;
+    setp.eq.u32 %p2, %tid, 4;
+    @%p2 bra STORE4;
+    bra K32;
+STORE0:
+    // Thread 0 row 0 col 0: 16 * 1 * 1 = 16.
+    // Thread 0 c1 is col 1: 16 * 1 * 2 = 32.
+    mov.u64 %rdst, 0x1800;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1804;
+    st.global.u32 [%rdst], %rd1;
+    bra K32;
+STORE4:
+    // Thread 4 row 1 col 0: 16 * 2 * 1 = 32.
+    mov.u64 %rdst, 0x1808;
+    st.global.u32 [%rdst], %rd0;
+
+K32:
+    // m8n8k32 u4 uses the same row and column values.
+    add.u32 %value, %group, 1;
+    mul.lo.u32 %ra, %value, 0x11111111;
+    mul.lo.u32 %rb, %value, 0x11111111;
+    mma.sync.aligned.m8n8k32.row.col.s32.u4.u4.s32 {%rd0, %rd1}, {%ra}, {%rb}, {%zero, %zero};
+    setp.eq.u32 %p1, %tid, 0;
+    @%p1 bra STORE0B;
+    setp.eq.u32 %p2, %tid, 4;
+    @%p2 bra STORE4B;
+    bra SIGNED;
+STORE0B:
+    // Thread 0: 32 * 1 * 1 = 32, and col 1 is 32 * 1 * 2 = 64.
+    mov.u64 %rdst, 0x180c;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1810;
+    st.global.u32 [%rdst], %rd1;
+    bra SIGNED;
+STORE4B:
+    // Thread 4: 32 * 2 * 1 = 64.
+    mov.u64 %rdst, 0x1814;
+    st.global.u32 [%rdst], %rd0;
+
+SIGNED:
+    // Signed m8n8k16: A row holds -(row+1), B column holds col+1.
+    add.u32 %value, %group, 1;
+    neg.s32 %packed, %value;
+    and.b32 %packed, %packed, 255;
+    mul.lo.u32 %ra, %packed, 0x01010101;
+    mul.lo.u32 %rb, %value, 0x01010101;
+    mma.sync.aligned.m8n8k16.row.col.satfinite.s32.s8.u8.s32 {%rd0, %rd1}, {%ra}, {%rb}, {%zero, %zero};
+    setp.eq.u32 %p1, %tid, 0;
+    @%p1 bra STORE0C;
+    setp.eq.u32 %p2, %tid, 4;
+    @%p2 bra STORE4C;
+    bra DONE;
+STORE0C:
+    // Thread 0: 16 * -1 * 1 = -16.
+    mov.u64 %rdst, 0x1818;
+    st.global.u32 [%rdst], %rd0;
+    bra DONE;
+STORE4C:
+    // Thread 4: 16 * -2 * 1 = -32.
+    mov.u64 %rdst, 0x181c;
+    st.global.u32 [%rdst], %rd0;
+DONE:
+    exit;
+}

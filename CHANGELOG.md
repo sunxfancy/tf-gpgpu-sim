@@ -154,6 +154,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accumulate `mma.sync` f16 fragments in f16.
 - Execute `mma.sync` for `.m8n8k4` with f16 inputs.
 - Execute integer `mma.sync` for `.m16n8k32` and `.m16n8k64` with `.s4` or `.u4` inputs.
+- Execute integer `mma.sync` for `.m8n8k16` with 8-bit inputs and `.m8n8k32` with 4-bit inputs.
 
 ### Added
 
