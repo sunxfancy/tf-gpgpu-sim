@@ -3,6 +3,7 @@
 #include "ptx.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,12 @@ std::string trim(std::string s) {
 }
 
 std::uint64_t number(const std::string& text) {
+    if (!text.empty() && text[0] == '-') {
+        std::size_t idx = 0;
+        auto value = std::stoll(text, &idx, 10);
+        if (idx != text.size()) throw std::runtime_error("invalid PTX number");
+        return static_cast<std::uint64_t>(value);
+    }
     std::size_t idx = 0;
     int base = text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X') ? 16 : 10;
     auto value = std::stoull(text, &idx, base);
@@ -429,7 +436,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32") {
+            } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32" ||
+                       opcode == "min.f32" || opcode == "max.f32") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -437,12 +445,62 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     auto rhs = float_operand(state[tid], c, tid, threads);
                     float value = opcode == "add.f32" ? lhs + rhs :
                                   opcode == "sub.f32" ? lhs - rhs :
-                                  opcode == "mul.f32" ? lhs * rhs : lhs / rhs;
+                                  opcode == "mul.f32" ? lhs * rhs :
+                                  opcode == "min.f32" ? std::min(lhs, rhs) :
+                                  opcode == "max.f32" ? std::max(lhs, rhs) : lhs / rhs;
                     state[tid].reg[a] = float_bits(value);
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "abs.f32" || opcode == "abs.s32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "abs.f32")
+                        state[tid].reg[a] = float_bits(std::fabs(float_operand(state[tid], b, tid, threads)));
+                    else {
+                        auto value = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
+                        state[tid].reg[a] = static_cast<std::uint32_t>(value < 0 ? -value : value);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "mad.f32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = float_operand(state[tid], b, tid, threads) * float_operand(state[tid], c, tid, threads) +
+                                 float_operand(state[tid], addend, tid, threads);
+                    state[tid].reg[a] = float_bits(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "mad.lo.u32" || opcode == "min.u32" || opcode == "max.u32" || opcode == "rem.u32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                if (opcode == "mad.lo.u32") next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
+                    if (opcode == "mad.lo.u32")
+                        state[tid].reg[a] = lhs * rhs + operand(state[tid], addend, tid, threads);
+                    else if (opcode == "min.u32") state[tid].reg[a] = std::min(lhs, rhs);
+                    else if (opcode == "max.u32") state[tid].reg[a] = std::max(lhs, rhs);
+                    else {
+                        if (!rhs) throw std::runtime_error("PTX remainder by zero");
+                        state[tid].reg[a] = lhs % rhs;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mul.wide.u32" || opcode == "mul.lo.u32" || opcode == "add.u64" ||
                        opcode == "add.u32" || opcode == "sub.u64" || opcode == "sub.u32" ||
                        opcode == "and.b32" || opcode == "xor.b32" || opcode == "shl.b32" ||

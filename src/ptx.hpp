@@ -9,6 +9,7 @@
 // Supported instructions: mov.u32, mov.u64, mov.f32, cvt.f32.u32, cvt.u32.f32,
 // cvta.to.global.u64, ld.param.u32, ld.param.u64, mul.wide.u32, mul.lo.u32,
 // add.u64, add.u32, sub.u64, sub.u32, add.f32, sub.f32, mul.f32, div.f32,
+// mad.lo.u32, mad.f32, min, max, abs, rem.u32,
 // and.b32, xor.b32, shl.b32, shr.u32, setp.ge.u32, setp.lt.u32, setp.eq.u32,
 // setp.ge.f32, setp.lt.f32, setp.eq.f32, bra, 32-bit and 64-bit loads and stores
 // in global, shared, local, and constant memory,

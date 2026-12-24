@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Support 2D and 3D thread and CTA indices.
 - Load and store 64-bit values in global, shared, local, and constant memory.
 - Execute PTX device-function calls and returns.
+- Execute mad, min, max, absolute value, and remainder.
 
 ### Added
 
