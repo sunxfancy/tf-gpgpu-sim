@@ -892,6 +892,67 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "bfind.u32" || opcode == "bfind.s32" || opcode == "bmsk.clamp.b32" ||
+                       opcode == "bmsk.wrap.b32" || opcode == "fns.b32") {
+                next(a); next(b);
+                std::string second, third;
+                if (opcode != "bfind.u32" && opcode != "bfind.s32") next(second);
+                if (opcode == "fns.b32") next(third);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "bfind.u32" || opcode == "bfind.s32") {
+                        auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                        if (opcode == "bfind.s32" && (value & 0x80000000u)) value = ~value;
+                        if (!value) state[tid].reg[a] = 0xffffffffu;
+                        else {
+                            unsigned position = 31;
+                            while ((value & 0x80000000u) == 0) {
+                                value <<= 1;
+                                --position;
+                            }
+                            state[tid].reg[a] = position;
+                        }
+                    } else if (opcode == "bmsk.clamp.b32" || opcode == "bmsk.wrap.b32") {
+                        unsigned position = static_cast<unsigned>(operand(state[tid], b, tid, threads));
+                        unsigned length = static_cast<unsigned>(operand(state[tid], second, tid, threads));
+                        if (opcode == "bmsk.wrap.b32") {
+                            position &= 31u;
+                            length &= 31u;
+                        } else {
+                            if (position > 32) position = 32;
+                            if (length > 32) length = 32;
+                        }
+                        std::uint32_t mask = 0;
+                        for (unsigned bit = 0; bit < length; ++bit) {
+                            unsigned at = position + bit;
+                            if (opcode == "bmsk.wrap.b32") at &= 31u;
+                            if (at < 32) mask |= 1u << at;
+                        }
+                        state[tid].reg[a] = mask;
+                    } else {
+                        auto mask = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                        int base_bit = static_cast<int>(static_cast<std::uint32_t>(operand(state[tid], second, tid, threads)));
+                        int offset = static_cast<int>(static_cast<std::uint32_t>(operand(state[tid], third, tid, threads)));
+                        int found = -1;
+                        int step = offset < 0 ? -1 : 1;
+                        int remaining = offset < 0 ? -offset : offset;
+                        if (remaining == 0) remaining = 1;
+                        for (int bit = base_bit; bit >= 0 && bit < 32; bit += step) {
+                            if ((mask >> bit) & 1u) {
+                                --remaining;
+                                if (remaining == 0) {
+                                    found = bit;
+                                    break;
+                                }
+                            }
+                        }
+                        state[tid].reg[a] = found < 0 ? 0xffffffffu : static_cast<unsigned>(found);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!second.empty() && second[0] == '%') inst.src.push_back(reg_id(second));
+                if (!third.empty() && third[0] == '%') inst.src.push_back(reg_id(third));
             } else if (opcode == "clz.b32" || opcode == "popc.b32" || opcode == "brev.b32" ||
                        opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
                        opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
@@ -1212,6 +1273,31 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!a.empty() && a[0] == '%') inst.dest.push_back(reg_id(a));
                 if (!pred_reg.empty()) inst.dest.push_back(reg_id(pred_reg));
                 if (!value_reg.empty() && value_reg[0] == '%') inst.src.push_back(reg_id(value_reg));
+            } else if (opcode == "redux.sync.add.u32" || opcode == "redux.sync.min.u32" || opcode == "redux.sync.max.u32" ||
+                       opcode == "redux.sync.and.b32" || opcode == "redux.sync.or.b32" || opcode == "redux.sync.xor.b32") {
+                next(a); next(b);
+                std::string mask_text;
+                next(mask_text);
+                auto members = static_cast<std::uint32_t>(operand(state[active.front()], mask_text, active.front(), threads));
+                bool started = false;
+                std::uint32_t reduced = 0;
+                for (unsigned tid : active) {
+                    unsigned lane = tid - base;
+                    if (((members >> lane) & 1u) == 0) continue;
+                    auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    if (!started) {
+                        reduced = value;
+                        started = true;
+                    } else if (opcode == "redux.sync.add.u32") reduced += value;
+                    else if (opcode == "redux.sync.min.u32") reduced = std::min(reduced, value);
+                    else if (opcode == "redux.sync.max.u32") reduced = std::max(reduced, value);
+                    else if (opcode == "redux.sync.and.b32") reduced &= value;
+                    else if (opcode == "redux.sync.or.b32") reduced |= value;
+                    else reduced ^= value;
+                }
+                for (unsigned tid : active) state[tid].reg[a] = reduced;
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "prefetch.global") {
                 std::string address_text;
                 next(address_text);
