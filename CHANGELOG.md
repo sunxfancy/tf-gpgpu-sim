@@ -133,6 +133,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `mul24`, `mad24`, and saturating signed 32-bit add, subtract, and multiply-add.
 - Execute unordered f32 and f64 compares, including `nan` and `num`.
 - Convert addresses with the remaining `cvta` forms, move predicates, and execute `cnot`.
+- Execute `vote.uni` and signed `redux.sync` add, min, and max.
 
 ### Added
 

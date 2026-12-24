@@ -2486,7 +2486,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred" ||
-                       opcode == "vote.sync.ballot.b32" || opcode == "vote.sync.any.pred" || opcode == "vote.sync.all.pred") {
+                       opcode == "vote.sync.ballot.b32" || opcode == "vote.sync.any.pred" || opcode == "vote.sync.all.pred" ||
+                       opcode == "vote.uni.ballot.b32" || opcode == "vote.uni.any.pred" || opcode == "vote.uni.all.pred") {
                 next(a); next(b);
                 std::string mask_text;
                 std::uint32_t members = 0xffffffffu;
@@ -2511,8 +2512,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                 }
                 for (unsigned tid : active) {
-                    if (opcode == "vote.ballot.b32" || opcode == "vote.sync.ballot.b32") state[tid].reg[a] = ballot;
-                    else if (opcode == "vote.any.pred" || opcode == "vote.sync.any.pred") state[tid].reg[a] = any ? 1 : 0;
+                    if (opcode == "vote.ballot.b32" || opcode == "vote.sync.ballot.b32" ||
+                        opcode == "vote.uni.ballot.b32") state[tid].reg[a] = ballot;
+                    else if (opcode == "vote.any.pred" || opcode == "vote.sync.any.pred" ||
+                             opcode == "vote.uni.any.pred") state[tid].reg[a] = any ? 1 : 0;
                     else state[tid].reg[a] = all ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};
@@ -2551,6 +2554,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!pred_reg.empty()) inst.dest.push_back(reg_id(pred_reg));
                 if (!value_reg.empty() && value_reg[0] == '%') inst.src.push_back(reg_id(value_reg));
             } else if (opcode == "redux.sync.add.u32" || opcode == "redux.sync.min.u32" || opcode == "redux.sync.max.u32" ||
+                       opcode == "redux.sync.add.s32" || opcode == "redux.sync.min.s32" || opcode == "redux.sync.max.s32" ||
                        opcode == "redux.sync.and.b32" || opcode == "redux.sync.or.b32" || opcode == "redux.sync.xor.b32") {
                 next(a); next(b);
                 std::string mask_text;
@@ -2565,9 +2569,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!started) {
                         reduced = value;
                         started = true;
-                    } else if (opcode == "redux.sync.add.u32") reduced += value;
+                    } else if (opcode == "redux.sync.add.u32" || opcode == "redux.sync.add.s32") reduced += value;
                     else if (opcode == "redux.sync.min.u32") reduced = std::min(reduced, value);
                     else if (opcode == "redux.sync.max.u32") reduced = std::max(reduced, value);
+                    else if (opcode == "redux.sync.min.s32")
+                        reduced = static_cast<std::uint32_t>(std::min(static_cast<std::int32_t>(reduced),
+                                                                      static_cast<std::int32_t>(value)));
+                    else if (opcode == "redux.sync.max.s32")
+                        reduced = static_cast<std::uint32_t>(std::max(static_cast<std::int32_t>(reduced),
+                                                                      static_cast<std::int32_t>(value)));
                     else if (opcode == "redux.sync.and.b32") reduced &= value;
                     else if (opcode == "redux.sync.or.b32") reduced |= value;
                     else reduced ^= value;

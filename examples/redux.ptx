@@ -1,0 +1,39 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x900 0xffffffff
+// gpusim.expect 0x904 1
+// gpusim.expect 0x908 1
+// gpusim.expect 0x90c 0xfffffff0
+// gpusim.expect 0x910 15
+// gpusim.expect 0x914 0xfffffff0
+// gpusim.expect 0x918 0xfffffff0
+
+.visible .entry warp_reduce()
+{
+    .reg .u32 %r<10>;
+    .reg .pred %p<4>;
+    mov.u32 %r1, %tid.x;
+    setp.eq.u32 %p1, %r1, %r1;
+    vote.uni.ballot.b32 %r2, %p1;
+    vote.uni.any.pred %p2, %p1;
+    vote.uni.all.pred %p3, %p1;
+    sub.s32 %r3, %r1, 16;
+    redux.sync.min.s32 %r4, %r3, 0xffffffff;
+    redux.sync.max.s32 %r5, %r3, 0xffffffff;
+    redux.sync.add.s32 %r6, %r3, 0xffffffff;
+    redux.sync.min.s32 %r7, %r3, 0x0000ffff;
+    setp.eq.u32 %p1, %r1, 0;
+    @%p1 st.global.u32 [0x900], %r2;
+    selp.u32 %r8, 1, 0, %p2;
+    @%p1 st.global.u32 [0x904], %r8;
+    selp.u32 %r8, 1, 0, %p3;
+    @%p1 st.global.u32 [0x908], %r8;
+    @%p1 st.global.u32 [0x90c], %r4;
+    @%p1 st.global.u32 [0x910], %r5;
+    @%p1 st.global.u32 [0x914], %r6;
+    @%p1 st.global.u32 [0x918], %r7;
+    exit;
+}
