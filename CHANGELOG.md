@@ -122,6 +122,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Convert `tf32` values and execute `tf32` `mma.sync` for `.m16n8k4` and `.m16n8k8`.
 - Report occupancy and the configured SM count from the CUDA runtime.
 - Load PTX from CUDA fatbinaries, including zstd-compressed PTX entries.
+- Decompress LZ4-compressed PTX entries in CUDA fatbinaries.
 
 ### Added
 

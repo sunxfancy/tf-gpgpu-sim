@@ -580,6 +580,45 @@ std::uint64_t read_u64(const unsigned char* data) {
     return static_cast<std::uint64_t>(read_u32(data)) | (static_cast<std::uint64_t>(read_u32(data + 4)) << 32);
 }
 
+bool lz4_block_decompress(const unsigned char* src, std::size_t src_bytes, std::string& dst, std::size_t dst_bytes) {
+    dst.assign(dst_bytes, '\0');
+    std::size_t in = 0;
+    std::size_t out = 0;
+    auto extend = [&](std::size_t& length) {
+        if (length != 15) return true;
+        unsigned extra = 0;
+        do {
+            if (in == src_bytes) return false;
+            extra = src[in++];
+            if (extra > dst_bytes - length) return false;
+            length += extra;
+        } while (extra == 255);
+        return true;
+    };
+    while (in < src_bytes) {
+        unsigned token = src[in++];
+        std::size_t length = token >> 4;
+        if (!extend(length) || length > src_bytes - in || length > dst_bytes - out) return false;
+        if (length) std::memcpy(dst.data() + out, src + in, length);
+        in += length;
+        out += length;
+        if (in == src_bytes) break;
+        if (src_bytes - in < 2) return false;
+        std::size_t distance = read_u16(src + in);
+        in += 2;
+        if (!distance || distance > out) return false;
+        length = token & 15u;
+        if (!extend(length)) return false;
+        length += 4;
+        if (length > dst_bytes - out) return false;
+        for (std::size_t i = 0; i < length; ++i) dst[out + i] = dst[out + i - distance];
+        out += length;
+    }
+    if (out != dst_bytes) return false;
+    while (!dst.empty() && dst.back() == '\0') dst.pop_back();
+    return true;
+}
+
 bool fatbin_ptx(const void* image, std::string& ptx) {
     const auto* data = static_cast<const unsigned char*>(image);
     if (!data || read_u32(data) != 0xBA55ED50u) return false;
@@ -604,8 +643,9 @@ bool fatbin_ptx(const void* image, std::string& ptx) {
                 std::size_t wrote = ZSTD_decompress(ptx.data(), ptx.size(), body, compressed);
                 if (ZSTD_isError(wrote)) return false;
                 ptx.resize(wrote);
-            } else if (flags & 0x2000u) {
-                return false;
+            } else if (flags & (0x2000u | 0x4000u)) {
+                if (!compressed || !unpacked) return false;
+                if (!lz4_block_decompress(body, compressed, ptx, static_cast<std::size_t>(unpacked))) return false;
             } else {
                 ptx.assign(reinterpret_cast<const char*>(body), static_cast<std::size_t>(payload));
                 while (!ptx.empty() && ptx.back() == '\0') ptx.pop_back();

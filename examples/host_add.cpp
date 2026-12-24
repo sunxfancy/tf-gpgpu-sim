@@ -389,6 +389,88 @@ int main(int argc, char** argv) {
             std::cerr << "compressed fatbin launch mismatch\n";
             return 1;
         }
+        std::vector<unsigned char> lz4;
+        auto write_length = [&](std::size_t length) {
+            while (length >= 255) {
+                lz4.push_back(255);
+                length -= 255;
+            }
+            lz4.push_back(static_cast<unsigned char>(length));
+        };
+        std::size_t match_at = std::string::npos;
+        std::size_t match_from = 0;
+        for (std::size_t i = 4; i + 16 < fat_ptx.size() && match_at == std::string::npos; ++i) {
+            for (std::size_t j = 0; j + 4 <= i; ++j) {
+                if (fat_ptx.compare(j, 4, fat_ptx, i, 4) == 0 && i - j <= 65535) {
+                    match_at = i;
+                    match_from = j;
+                    break;
+                }
+            }
+        }
+        if (match_at == std::string::npos) {
+            std::size_t literal = fat_ptx.size();
+            lz4.push_back(static_cast<unsigned char>((literal < 15 ? literal : 15) << 4));
+            if (literal >= 15) write_length(literal - 15);
+            lz4.insert(lz4.end(), fat_ptx.begin(), fat_ptx.end());
+        } else {
+            std::size_t literal = match_at;
+            lz4.push_back(static_cast<unsigned char>((literal < 15 ? literal : 15) << 4));
+            if (literal >= 15) write_length(literal - 15);
+            lz4.insert(lz4.end(), fat_ptx.begin(), fat_ptx.begin() + static_cast<std::ptrdiff_t>(match_at));
+            std::uint16_t distance = static_cast<std::uint16_t>(match_at - match_from);
+            lz4.push_back(static_cast<unsigned char>(distance));
+            lz4.push_back(static_cast<unsigned char>(distance >> 8));
+            std::size_t rest = fat_ptx.size() - (match_at + 4);
+            lz4.push_back(static_cast<unsigned char>((rest < 15 ? rest : 15) << 4));
+            if (rest >= 15) write_length(rest - 15);
+            lz4.insert(lz4.end(), fat_ptx.begin() + static_cast<std::ptrdiff_t>(match_at + 4), fat_ptx.end());
+        }
+        std::vector<unsigned char> lz4_bytes(16 + 80 + lz4.size(), 0);
+        auto lput16 = [&](std::size_t at, std::uint16_t value) {
+            lz4_bytes[at] = static_cast<unsigned char>(value);
+            lz4_bytes[at + 1] = static_cast<unsigned char>(value >> 8);
+        };
+        auto lput32 = [&](std::size_t at, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) lz4_bytes[at + i] = static_cast<unsigned char>(value >> (8 * i));
+        };
+        auto lput64 = [&](std::size_t at, std::uint64_t value) {
+            lput32(at, static_cast<std::uint32_t>(value));
+            lput32(at + 4, static_cast<std::uint32_t>(value >> 32));
+        };
+        lput32(0, 0xBA55ED50u);
+        lput16(4, 1);
+        lput16(6, 16);
+        lput64(8, 80 + lz4.size());
+        lput16(16, 1);
+        lput16(18, 0x0101);
+        lput32(20, 80);
+        lput64(24, lz4.size());
+        lput32(32, static_cast<std::uint32_t>(lz4.size()));
+        lput32(36, 64);
+        lput64(56, 0x2000u);
+        lput64(72, fat_ptx.size());
+        lput32(80, 72);
+        std::copy(lz4.begin(), lz4.end(), lz4_bytes.begin() + 96);
+        void** lz4_fatbin = __cudaRegisterFatBinary(lz4_bytes.data());
+        static char lz4_host;
+        __cudaRegisterFunction(lz4_fatbin, &lz4_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* lz4_pointer = nullptr;
+        check(cudaMalloc(&lz4_pointer, 8), "cudaMalloc");
+        std::uint32_t lz4_seed[2] = {8, 10};
+        check(cudaMemcpy(lz4_pointer, lz4_seed, sizeof(lz4_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t lz4_count = 2;
+        void* lz4_params[2] = {&lz4_pointer, &lz4_count};
+        check(cudaLaunchKernel(&lz4_host, dim3(1), dim3(2), lz4_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t lz4_words[2] = {};
+        check(cudaMemcpy(lz4_words, lz4_pointer, sizeof(lz4_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(lz4_pointer), "cudaFree");
+        __cudaUnregisterFatBinary(lz4_fatbin);
+        if (lz4_words[0] != 9 || lz4_words[1] != 11) {
+            std::cerr << "lz4 fatbin launch mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
