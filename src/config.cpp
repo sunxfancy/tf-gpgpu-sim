@@ -43,6 +43,7 @@ SimConfig load_config(const std::string& path) {
         else if (key == "dram_channels") config.dram_channels = integer(key, value, false);
         else if (key == "reg_banks") config.reg_banks = integer(key, value, false);
         else if (key == "icache_lines") config.icache_lines = integer(key, value, true);
+        else if (key == "icache_assoc") config.icache_assoc = integer(key, value, false);
         else if (key == "leakage") config.leakage = integer(key, value, true);
         else if (key == "scheduler") {
             if (value != "rr" && value != "gto")
