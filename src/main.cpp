@@ -4,8 +4,10 @@
 #include "dram.hpp"
 #include "graph.hpp"
 #include "model.hpp"
+#include "ptx.hpp"
 #include "trace.hpp"
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -53,7 +55,7 @@ int memory_latency(const Instruction& inst, const L1Cache& cache, const Dram& dr
 }
 
 int simulate(const char* path, bool verify, bool dump) {
-    const auto warps = load_trace(path);
+    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
     const auto trace = warp_kinds(warps);
     if (dump) dump_trace(warps);
     size_t total = 0;
