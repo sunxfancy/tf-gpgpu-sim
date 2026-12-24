@@ -2793,8 +2793,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!stride_text.empty() && stride_text.back() == ',') stride_text.pop_back();
                     }
                     const bool f32 = opcode.find(".f32") != std::string::npos;
+                    const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos ||
+                                         opcode.find(".s32") != std::string::npos;
                     const bool matrix_c = opcode.find(".c.") != std::string::npos || opcode.find(".d.") != std::string::npos;
-                    const unsigned expect_regs = matrix_c ? (f32 ? 8u : 4u) : 8u;
+                    unsigned expect_regs = matrix_c ? (f32 || integer ? 8u : 4u) : 8u;
+                    if (integer && !matrix_c) {
+                        const bool matrix_a_regs = opcode.find(".a.") != std::string::npos;
+                        if (shape_m == 8) expect_regs = matrix_a_regs ? 1u : 4u;
+                        else if (shape_m == 32) expect_regs = matrix_a_regs ? 4u : 1u;
+                        else expect_regs = 2u;
+                    }
                     if (regs.size() != expect_regs) throw std::runtime_error("invalid wmma fragment");
                     const bool row = opcode.find(".row") != std::string::npos;
                     const bool matrix_a = opcode.find(".a.") != std::string::npos;
@@ -2806,7 +2814,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     unsigned stride = stride_text.empty() ? default_stride : static_cast<unsigned>(number(stride_text));
                     auto address = address_value(base, address_text);
                     inst.kind = shared_space || !global_space ? 'S' : 'M';
-                    inst.width = f32 ? 4 : 2;
+                    inst.width = (f32 || (integer && matrix_c)) ? 4 : integer ? 1 : 2;
                     inst.addresses.push_back(address);
                     for (const auto& reg : regs) {
                         if (load) inst.dest.push_back(reg_id(reg));
@@ -2815,20 +2823,28 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned lane = 0; lane < 32; ++lane) {
                         unsigned tid = base + lane;
                         unsigned count = matrix_c ? 8u : 16u;
+                        if (integer) count = matrix_c ? 8u : static_cast<unsigned>(regs.size()) * 4u;
                         const unsigned rows = matrix_a ? shape_m : matrix_b ? shape_k : shape_m;
                         const unsigned cols = matrix_a ? shape_k : shape_n;
                         const unsigned elements = rows * cols;
+                        const unsigned elem_bytes = (f32 || (integer && matrix_c)) ? 4u : integer ? 1u : 2u;
+                        const unsigned pack = integer && !matrix_c ? 4u : 2u;
                         for (unsigned i = 0; i < count; ++i) {
                             unsigned linear = (lane * count + i) % elements;
                             unsigned row_index = linear / cols;
                             unsigned col_index = linear % cols;
                             unsigned lead = row ? row_index : col_index;
                             unsigned follow = row ? col_index : row_index;
-                            auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * (f32 ? 4u : 2u);
+                            auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * elem_bytes;
                             if (load) {
-                                if (f32) {
+                                if (f32 || (integer && matrix_c)) {
                                     auto bits = load_bytes(space, at, 4, false, "PTX load from uninitialized address");
                                     state[tid].reg[regs[i]] = bits;
+                                } else if (integer) {
+                                    auto bits = load_bytes(space, at, 1, false, "PTX load from uninitialized address");
+                                    auto& slot = state[tid].reg[regs[i / pack]];
+                                    if (i % pack == 0) slot = 0;
+                                    slot |= (bits & 0xffu) << (8u * (i % pack));
                                 } else {
                                     auto bits = load_bytes(space, at, 2, false, "PTX load from uninitialized address");
                                     auto& slot = state[tid].reg[regs[i / 2]];
@@ -2836,8 +2852,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                     else slot |= bits << 16;
                                 }
                             } else if (lane * count + i < elements) {
-                                if (f32) {
+                                if (f32 || (integer && matrix_c)) {
                                     store_bytes(space, at, state[tid].reg[regs[i]], 4);
+                                } else if (integer) {
+                                    auto bits = state[tid].reg[regs[i / pack]];
+                                    store_bytes(space, at, (bits >> (8u * (i % pack))) & 0xffu, 1);
                                 } else {
                                     auto bits = state[tid].reg[regs[i / 2]];
                                     store_bytes(space, at, (i & 1) ? bits >> 16 : bits, 2);
@@ -2848,10 +2867,65 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 } else {
                     std::vector<std::string> dest, af, bf, cf;
                     parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                    const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos;
+                    const bool signed_int = opcode.find(".s8") != std::string::npos;
+                    const bool satfinite = opcode.find(".satfinite") != std::string::npos;
                     const bool f32 = opcode.find(".f32.f32") != std::string::npos || opcode.rfind(".f32") == opcode.size() - 4;
-                    if (dest.size() != (f32 ? 8u : 4u) || cf.size() != dest.size() || af.size() != 8 || bf.size() != 8)
+                    unsigned a_regs = 8, b_regs = 8;
+                    if (integer) {
+                        if (shape_m == 8) {
+                            a_regs = 1;
+                            b_regs = 4;
+                        } else if (shape_m == 32) {
+                            a_regs = 4;
+                            b_regs = 1;
+                        } else {
+                            a_regs = 2;
+                            b_regs = 2;
+                        }
+                    }
+                    if (dest.size() != (f32 || integer ? 8u : 4u) || cf.size() != dest.size() ||
+                        af.size() != a_regs || bf.size() != b_regs)
                         throw std::runtime_error("invalid wmma fragment");
                     inst.kind = 'A';
+                    if (integer) {
+                        int a[32][16] = {};
+                        int b[16][32] = {};
+                        const unsigned a_count = a_regs * 4u;
+                        const unsigned b_count = b_regs * 4u;
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            for (unsigned i = 0; i < a_count; ++i) {
+                                unsigned linear = (lane * a_count + i) % (shape_m * shape_k);
+                                auto bits = static_cast<std::uint32_t>(state[base + lane].reg[af[i / 4]]);
+                                int value = static_cast<int>((bits >> (8u * (i % 4))) & 0xffu);
+                                if (signed_int && value >= 128) value -= 256;
+                                a[linear / shape_k][linear % shape_k] = value;
+                            }
+                            for (unsigned i = 0; i < b_count; ++i) {
+                                unsigned linear = (lane * b_count + i) % (shape_k * shape_n);
+                                auto bits = static_cast<std::uint32_t>(state[base + lane].reg[bf[i / 4]]);
+                                int value = static_cast<int>((bits >> (8u * (i % 4))) & 0xffu);
+                                if (signed_int && value >= 128) value -= 256;
+                                b[linear / shape_n][linear % shape_n] = value;
+                            }
+                        }
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            for (unsigned i = 0; i < 8; ++i) {
+                                unsigned linear = lane * 8 + i;
+                                unsigned row = linear / shape_n;
+                                unsigned col = linear % shape_n;
+                                std::int64_t sum = static_cast<std::int32_t>(state[base + lane].reg[cf[i]]);
+                                for (unsigned k = 0; k < shape_k; ++k) sum += a[row][k] * b[k][col];
+                                if (satfinite) {
+                                    if (sum > std::numeric_limits<std::int32_t>::max())
+                                        sum = std::numeric_limits<std::int32_t>::max();
+                                    if (sum < std::numeric_limits<std::int32_t>::min())
+                                        sum = std::numeric_limits<std::int32_t>::min();
+                                }
+                                state[base + lane].reg[dest[i]] = static_cast<std::uint32_t>(static_cast<std::int32_t>(sum));
+                            }
+                        }
+                    } else {
                     float a[32][16] = {};
                     float b[16][32] = {};
                     for (unsigned lane = 0; lane < 32; ++lane) {
@@ -2886,6 +2960,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 else slot |= static_cast<std::uint32_t>(half) << 16;
                             }
                         }
+                    }
                     }
                 }
             } else if (opcode.rfind("cp.async.mbarrier.arrive", 0) == 0) {

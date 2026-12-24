@@ -1,0 +1,117 @@
+.version 6.3
+.target sm_75
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1400 16
+// gpusim.expect 0x1404 0xfffffff0
+// gpusim.expect 0x1408 64
+// gpusim.expect 0x140c 64
+
+.shared .align 16 .b8 tile[2048];
+
+.visible .entry wmma_integer()
+{
+    .reg .b32 %r<16>;
+    .reg .u32 %tid;
+    .reg .u64 %rd<6>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r12, 0;
+    mov.u32 %r15, 1;
+FILL:
+    mad.lo.u32 %r13, %tid, 8, %r12;
+    st.shared.u8 [%r13], %r15;
+    add.u32 %r14, %r13, 256;
+    st.shared.u8 [%r14], %r15;
+    mul.wide.u32 %rd1, %r13, 4;
+    add.u64 %rd1, %rd1, 512;
+    mov.u32 %r15, 0;
+    st.shared.u32 [%rd1], %r15;
+    mov.u32 %r15, 1;
+    add.u32 %r12, %r12, 1;
+    setp.lt.u32 %p1, %r12, 8;
+    @%p1 bra FILL;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m16n16k16.shared.s8 {%r0, %r1}, [0];
+    wmma.load.b.sync.aligned.row.m16n16k16.shared.s8 {%r2, %r3}, [256];
+    wmma.load.c.sync.aligned.row.m16n16k16.shared.s32 {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11}, [512];
+    wmma.mma.sync.aligned.row.col.m16n16k16.s32.s8.s8.s32 {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11}, {%r0, %r1}, {%r2, %r3}, {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11};
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.s32 [512], {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SIGNED;
+    ld.shared.s32 %r15, [512];
+    st.global.u32 [0x1400], %r15;
+SIGNED:
+    bar.sync 0;
+    mov.u32 %r12, 0;
+    mov.u32 %r15, 0xff;
+FILLNEG:
+    mad.lo.u32 %r13, %tid, 8, %r12;
+    st.shared.u8 [%r13], %r15;
+    add.u32 %r12, %r12, 1;
+    setp.lt.u32 %p1, %r12, 8;
+    @%p1 bra FILLNEG;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m16n16k16.shared.s8 {%r0, %r1}, [0];
+    wmma.load.b.sync.aligned.row.m16n16k16.shared.s8 {%r2, %r3}, [256];
+    wmma.load.c.sync.aligned.row.m16n16k16.shared.s32 {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11}, [512];
+    mov.u32 %r4, 0;
+    mov.u32 %r5, 0;
+    mov.u32 %r6, 0;
+    mov.u32 %r7, 0;
+    mov.u32 %r8, 0;
+    mov.u32 %r9, 0;
+    mov.u32 %r10, 0;
+    mov.u32 %r11, 0;
+    wmma.mma.sync.aligned.row.col.m16n16k16.s32.s8.s8.s32 {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11}, {%r0, %r1}, {%r2, %r3}, {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11};
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.s32 [512], {%r4, %r5, %r6, %r7, %r8, %r9, %r10, %r11};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra UNSIGN;
+    ld.shared.s32 %r15, [512];
+    st.global.u32 [0x1404], %r15;
+UNSIGN:
+    bar.sync 0;
+    mov.u32 %r12, 0;
+    mov.u32 %r15, 2;
+FILLU:
+    mad.lo.u32 %r13, %tid, 16, %r12;
+    st.shared.u8 [%r13], %r15;
+    add.u32 %r14, %r13, 512;
+    setp.lt.u32 %p1, %r13, 128;
+    @%p1 st.shared.u8 [%r14], %r15;
+    mul.wide.u32 %rd1, %r13, 4;
+    add.u64 %rd1, %rd1, 1024;
+    setp.lt.u32 %p1, %r13, 256;
+    mov.u32 %r15, 0;
+    @%p1 st.shared.u32 [%rd1], %r15;
+    mov.u32 %r15, 2;
+    add.u32 %r12, %r12, 1;
+    setp.lt.u32 %p1, %r12, 16;
+    @%p1 bra FILLU;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m32n8k16.shared.u8 {%r0, %r1, %r2, %r3}, [0];
+    wmma.load.b.sync.aligned.row.m32n8k16.shared.u8 {%r4}, [512];
+    wmma.load.c.sync.aligned.row.m32n8k16.shared.s32 {%r5, %r6, %r7, %r8, %r9, %r10, %r11, %r12}, [1024];
+    mov.u32 %r5, 0;
+    mov.u32 %r6, 0;
+    mov.u32 %r7, 0;
+    mov.u32 %r8, 0;
+    mov.u32 %r9, 0;
+    mov.u32 %r10, 0;
+    mov.u32 %r11, 0;
+    mov.u32 %r12, 0;
+    wmma.mma.sync.aligned.row.col.m32n8k16.s32.u8.u8.s32 {%r5, %r6, %r7, %r8, %r9, %r10, %r11, %r12}, {%r0, %r1, %r2, %r3}, {%r4}, {%r5, %r6, %r7, %r8, %r9, %r10, %r11, %r12};
+    wmma.store.d.sync.aligned.row.m32n8k16.shared.s32 [1024], {%r5, %r6, %r7, %r8, %r9, %r10, %r11, %r12};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    ld.shared.s32 %r15, [1024];
+    st.global.u32 [0x1408], %r15;
+    ld.shared.s32 %r15, [2044];
+    st.global.u32 [0x140c], %r15;
+DONE:
+    exit;
+}
