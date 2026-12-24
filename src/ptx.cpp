@@ -1064,7 +1064,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
 
             std::istringstream in(program[pc]);
-            std::string opcode, a, b, c, pred;
+            std::string opcode, a, b, c, pred, pred_flag;
             bool pred_neg = false;
             in >> opcode;
             if (!opcode.empty() && opcode[0] == '@') {
@@ -1072,6 +1072,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!pred.empty() && pred[0] == '!') {
                     pred_neg = true;
                     pred.erase(pred.begin());
+                }
+                for (const char* flag : {".cf", ".sf", ".zf", ".of", ".nsf"}) {
+                    if (pred.size() > std::strlen(flag) &&
+                        pred.compare(pred.size() - std::strlen(flag), std::strlen(flag), flag) == 0) {
+                        pred_flag = flag;
+                        pred.resize(pred.size() - std::strlen(flag));
+                        break;
+                    }
                 }
                 if (pred.empty() || pred[0] != '%') throw std::runtime_error("invalid PTX predicate");
                 if (!(in >> opcode)) throw std::runtime_error("missing PTX opcode");
@@ -1097,8 +1105,33 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             };
             auto enabled = [&](unsigned tid) {
                 if (pred.empty()) return true;
-                bool value = read_reg(state[tid], pred) != 0;
+                auto bits = read_reg(state[tid], pred);
+                bool value = bits != 0;
+                if (pred_flag == ".cf") value = (bits & 4u) != 0;
+                else if (pred_flag == ".sf") value = (bits & 2u) != 0;
+                else if (pred_flag == ".zf") value = (bits & 1u) != 0;
+                else if (pred_flag == ".of") value = (bits & 8u) != 0;
+                else if (pred_flag == ".nsf") value = (bits & 2u) == 0;
                 return pred_neg ? !value : value;
+            };
+            auto split_flag_dest = [&](std::string& dest) {
+                auto bar = dest.find('|');
+                if (bar == std::string::npos) return std::string();
+                std::string flag = dest.substr(0, bar);
+                dest = dest.substr(bar + 1);
+                if (flag.empty() || flag[0] != '%' || dest.empty() || dest[0] != '%')
+                    throw std::runtime_error("invalid PTX condition-code destination");
+                return flag;
+            };
+            auto write_flags = [&](unsigned tid, const std::string& flag, std::uint32_t result,
+                                   bool carry, bool overflow) {
+                if (flag.empty()) return;
+                std::uint32_t bits = 0;
+                if (result == 0) bits |= 1u;
+                if (result & 0x80000000u) bits |= 2u;
+                if (carry) bits |= 4u;
+                if (overflow) bits |= 8u;
+                state[tid].reg[flag] = bits;
             };
             auto address_base = [&](const std::string& text) {
                 std::string inner = address_reg(text);
@@ -1145,6 +1178,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "mul.rn.f32") opcode = "mul.f32";
             else if (opcode == "mad.rn.f32") opcode = "mad.f32";
             if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
+            if (opcode.rfind("surst.", 0) == 0) opcode.replace(0, 5, "sust");
             Instruction inst;
             inst.grouped = true;
             inst.pc = pc;
@@ -3280,6 +3314,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "mad.lo.u64" || opcode == "mad.lo.s64" || opcode == "mad.hi.u64" ||
                        opcode == "mad.hi.s64") {
                 next(a); next(b); next(c);
+                std::string flag_pred = split_flag_dest(a);
                 std::string addend;
                 if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "mad.hi.u32" ||
                     opcode == "mad.hi.s32" || opcode == "mad.lo.u64" || opcode == "mad.lo.s64" ||
@@ -3341,8 +3376,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!rhs) throw std::runtime_error("PTX remainder by zero");
                         state[tid].reg[a] = lhs % rhs;
                     }
+                    if (!flag_pred.empty() && (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" ||
+                                               opcode == "mad.hi.u32" || opcode == "mad.hi.s32")) {
+                        auto result = static_cast<std::uint32_t>(state[tid].reg[a]);
+                        auto add = static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                        bool carry = false;
+                        bool overflow = false;
+                        if (opcode == "mad.lo.u32" || opcode == "mad.hi.u32") {
+                            auto wide = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) *
+                                            static_cast<std::uint32_t>(rhs) + add;
+                            carry = wide > 0xffffffffull;
+                        } else {
+                            auto wide = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
+                                            static_cast<std::int32_t>(rhs) + static_cast<std::int32_t>(add);
+                            carry = static_cast<std::uint64_t>(wide) > 0xffffffffull;
+                            overflow = wide > 2147483647ll || wide < -2147483648ll;
+                        }
+                        write_flags(tid, flag_pred, result, carry, overflow);
+                    }
                 }
                 inst.dest = {reg_id(a)};
+                if (!flag_pred.empty()) inst.dest.push_back(reg_id(flag_pred));
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
@@ -3419,6 +3473,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "mul.hi.u32" || opcode == "mul.hi.s32" ||
                        opcode == "mul.hi.u64" || opcode == "mul.hi.s64") {
                 next(a); next(b); next(c);
+                std::string flag_pred = split_flag_dest(a);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto lhs = operand(state[tid], b, tid, threads);
@@ -3468,8 +3523,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         state[tid].reg[a] = static_cast<std::uint32_t>(product >> 32);
                     }
                     else state[tid].reg[a] = lhs + rhs;
+                    if (!flag_pred.empty() && (opcode == "add.u32" || opcode == "add.s32" ||
+                                               opcode == "sub.u32" || opcode == "sub.s32")) {
+                        auto left = static_cast<std::uint32_t>(lhs);
+                        auto right = static_cast<std::uint32_t>(rhs);
+                        auto result = static_cast<std::uint32_t>(state[tid].reg[a]);
+                        bool subtract = opcode.rfind("sub.", 0) == 0;
+                        bool carry = subtract ? left < right : static_cast<std::uint64_t>(left) + right > 0xffffffffull;
+                        bool overflow = false;
+                        if (opcode == "add.s32" || opcode == "sub.s32") {
+                            auto sl = static_cast<std::int32_t>(left);
+                            auto sr = static_cast<std::int32_t>(right);
+                            auto wide = subtract ? static_cast<std::int64_t>(sl) - sr
+                                                 : static_cast<std::int64_t>(sl) + sr;
+                            overflow = wide > 2147483647ll || wide < -2147483648ll;
+                        }
+                        write_flags(tid, flag_pred, result, carry, overflow);
+                    }
                 }
                 inst.dest = {reg_id(a)};
+                if (!flag_pred.empty()) inst.dest.push_back(reg_id(flag_pred));
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "andn.b32" || opcode == "orn.b32" || opcode == "nandn.b32" || opcode == "norn.b32" ||
@@ -6091,6 +6164,50 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!a.empty() && a[0] == '%') state[tid].reg[a] = complete ? 1 : 0;
                     }
                 }
+            } else if (opcode == "addp.u32" || opcode == "addp.s32" ||
+                       opcode == "madp.lo.u32" || opcode == "madp.hi.u32" || opcode == "madp.wide.u32") {
+                next(a); next(b); next(c);
+                std::string flag_pred = split_flag_dest(a);
+                std::string addend, carry_pred;
+                if (opcode.rfind("madp.", 0) == 0) next(addend);
+                next(carry_pred);
+                const bool wide = opcode == "madp.wide.u32";
+                const bool high = opcode == "madp.hi.u32";
+                const bool mad = opcode.rfind("madp.", 0) == 0;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto carry_bits = operand(state[tid], carry_pred, tid, threads);
+                    std::uint64_t carry_in = ((carry_bits & 4u) != 0 || carry_bits == 1u) ? 1u : 0u;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    std::uint64_t wide_result = 0;
+                    if (mad) {
+                        auto add = static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                        wide_result = static_cast<std::uint64_t>(lhs) * rhs + add + carry_in;
+                    } else {
+                        wide_result = static_cast<std::uint64_t>(lhs) + rhs + carry_in;
+                    }
+                    if (wide) state[tid].reg[a] = wide_result;
+                    else state[tid].reg[a] = high ? static_cast<std::uint32_t>(wide_result >> 32)
+                                                  : static_cast<std::uint32_t>(wide_result);
+                    if (!flag_pred.empty()) {
+                        auto result = static_cast<std::uint32_t>(state[tid].reg[a]);
+                        bool carry = wide_result > 0xffffffffull;
+                        bool overflow = false;
+                        if (opcode == "addp.s32") {
+                            auto wide_signed = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) +
+                                               static_cast<std::int32_t>(rhs) + static_cast<std::int64_t>(carry_in);
+                            overflow = wide_signed > 2147483647ll || wide_signed < -2147483648ll;
+                        }
+                        write_flags(tid, flag_pred, result, carry, overflow);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!flag_pred.empty()) inst.dest.push_back(reg_id(flag_pred));
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+                if (!carry_pred.empty() && carry_pred[0] == '%') inst.src.push_back(reg_id(carry_pred));
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys" ||
                        opcode == "fence.sc.cta" || opcode == "fence.sc.gpu" || opcode == "fence.sc.sys" ||
                        opcode == "fence.acq_rel.cta" || opcode == "fence.acq_rel.gpu" ||
