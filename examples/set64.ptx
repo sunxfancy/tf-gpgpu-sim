@@ -1,0 +1,32 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xc80 0xffffffff
+// gpusim.expect 0xc84 0
+// gpusim.expect 0xc88 0xffffffff
+// gpusim.expect 0xc90 11
+// gpusim.expect 0xc98 0xffffffffffffffff
+
+.visible .entry set64()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    set.lt.u32.s64 %r1, -1, 1;
+    set.gt.u32.u64 %r2, 5, 9;
+    set.lt.u32.f64 %r3, 1.5, 2.5;
+    sad.u64 %rd1, 10, 3, 4;
+    bfe.s64 %rd2, 0xf0, 4, 4;
+    mov.u64 %rd3, 0xc80;
+    st.global.u32 [%rd3], %r1;
+    mov.u64 %rd3, 0xc84;
+    st.global.u32 [%rd3], %r2;
+    mov.u64 %rd3, 0xc88;
+    st.global.u32 [%rd3], %r3;
+    mov.u64 %rd3, 0xc90;
+    st.global.u64 [%rd3], %rd1;
+    mov.u64 %rd3, 0xc98;
+    st.global.u64 [%rd3], %rd2;
+    exit;
+}

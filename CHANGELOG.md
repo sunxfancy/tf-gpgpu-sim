@@ -92,6 +92,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 64-bit signed arithmetic, division, `mul.hi`, and compares.
 - Execute 64-bit multiply-add, `bfi.b64`, `selp` for 64-bit values, and f64 compares.
 - Convert between f64 and 32-bit or 64-bit integers.
+- Execute 64-bit `set` compares, `sad`, and signed `bfe`.
 
 ### Added
 

@@ -720,18 +720,47 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].reg[a] = found->second;
                 inst.dest = {reg_id(a)};
-            } else if (opcode == "set.eq.u32.u32" || opcode == "set.ne.u32.u32" || opcode == "set.lt.u32.u32" ||
-                       opcode == "set.le.u32.u32" || opcode == "set.gt.u32.u32" || opcode == "set.ge.u32.u32" ||
-                       opcode == "set.eq.u32.s32" || opcode == "set.ne.u32.s32" || opcode == "set.lt.u32.s32" ||
-                       opcode == "set.le.u32.s32" || opcode == "set.gt.u32.s32" || opcode == "set.ge.u32.s32") {
+            } else if (opcode.rfind("set.", 0) == 0 && opcode.find(".u32.") != std::string::npos &&
+                       (opcode.find(".eq.") != std::string::npos || opcode.find(".ne.") != std::string::npos ||
+                        opcode.find(".lt.") != std::string::npos || opcode.find(".le.") != std::string::npos ||
+                        opcode.find(".gt.") != std::string::npos || opcode.find(".ge.") != std::string::npos) &&
+                       (opcode.size() >= 4 && (opcode.compare(opcode.size() - 4, 4, ".u32") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".s32") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".u64") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".s64") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".f32") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".f64") == 0))) {
                 next(a); next(b); next(c);
-                const bool signed_cmp = opcode.find(".s32") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     bool value = false;
-                    if (signed_cmp) {
+                    if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
+                        auto lhs = float_operand(state[tid], b, tid, threads);
+                        auto rhs = float_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f64") == 0) {
+                        auto lhs = double_operand(state[tid], b, tid, threads);
+                        auto rhs = double_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".s32") == 0) {
                         auto lhs = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
                         auto rhs = static_cast<std::int32_t>(operand(state[tid], c, tid, threads));
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".s64") == 0) {
+                        auto lhs = static_cast<std::int64_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int64_t>(operand(state[tid], c, tid, threads));
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -740,6 +769,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     } else {
                         auto lhs = operand(state[tid], b, tid, threads);
                         auto rhs = operand(state[tid], c, tid, threads);
+                        if (opcode.compare(opcode.size() - 4, 4, ".u32") == 0) {
+                            lhs = static_cast<std::uint32_t>(lhs);
+                            rhs = static_cast<std::uint32_t>(rhs);
+                        }
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -797,23 +830,35 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 for (unsigned tid : active) mask |= 1u << (tid - base);
                 for (unsigned tid : active) state[tid].reg[a] = mask;
                 inst.dest = {reg_id(a)};
-            } else if (opcode == "sad.u32" || opcode == "sad.s32") {
+            } else if (opcode == "sad.u32" || opcode == "sad.s32" || opcode == "sad.u64" || opcode == "sad.s64") {
                 next(a); next(b); next(c);
                 std::string addend;
                 next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
+                    auto add = operand(state[tid], addend, tid, threads);
                     if (opcode == "sad.s32") {
                         auto lhs = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
                         auto rhs = static_cast<std::int32_t>(operand(state[tid], c, tid, threads));
                         auto diff = lhs > rhs ? lhs - rhs : rhs - lhs;
-                        state[tid].reg[a] = static_cast<std::uint32_t>(diff) +
-                                            static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                        state[tid].reg[a] = static_cast<std::uint32_t>(diff) + static_cast<std::uint32_t>(add);
+                    } else if (opcode == "sad.s64") {
+                        auto lhs = static_cast<std::int64_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int64_t>(operand(state[tid], c, tid, threads));
+                        auto unsigned_lhs = static_cast<std::uint64_t>(lhs);
+                        auto unsigned_rhs = static_cast<std::uint64_t>(rhs);
+                        auto diff = lhs > rhs ? unsigned_lhs - unsigned_rhs : unsigned_rhs - unsigned_lhs;
+                        state[tid].reg[a] = diff + add;
+                    } else if (opcode == "sad.u64") {
+                        auto lhs = operand(state[tid], b, tid, threads);
+                        auto rhs = operand(state[tid], c, tid, threads);
+                        auto diff = lhs > rhs ? lhs - rhs : rhs - lhs;
+                        state[tid].reg[a] = diff + add;
                     } else {
                         auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
                         auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
                         auto diff = lhs > rhs ? lhs - rhs : rhs - lhs;
-                        state[tid].reg[a] = diff + static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                        state[tid].reg[a] = diff + static_cast<std::uint32_t>(add);
                     }
                 }
                 inst.dest = {reg_id(a)};
@@ -1258,23 +1303,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
-            } else if (opcode == "bfe.u64" || opcode == "szext.clamp.u32" || opcode == "szext.wrap.u32" ||
+            } else if (opcode == "bfe.u64" || opcode == "bfe.s64" || opcode == "szext.clamp.u32" || opcode == "szext.wrap.u32" ||
                        opcode == "szext.clamp.s32" || opcode == "szext.wrap.s32") {
                 next(a); next(b); next(c);
                 std::string length_text;
-                if (opcode == "bfe.u64") next(length_text);
+                if (opcode == "bfe.u64" || opcode == "bfe.s64") next(length_text);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto value = operand(state[tid], b, tid, threads);
                     unsigned width = static_cast<unsigned>(operand(state[tid], c, tid, threads));
-                    if (opcode == "bfe.u64") {
+                    if (opcode == "bfe.u64" || opcode == "bfe.s64") {
                         unsigned start = width;
                         unsigned len = static_cast<unsigned>(operand(state[tid], length_text, tid, threads));
                         if (!len || start >= 64) state[tid].reg[a] = 0;
                         else {
                             unsigned take = std::min(len, 64u - start);
                             std::uint64_t mask = take == 64 ? ~0ull : ((1ull << take) - 1ull);
-                            state[tid].reg[a] = (value >> start) & mask;
+                            std::uint64_t bits = (value >> start) & mask;
+                            if (opcode == "bfe.s64" && take < 64 && (bits & (1ull << (take - 1))))
+                                bits |= ~mask;
+                            state[tid].reg[a] = bits;
                         }
                     } else {
                         if (opcode.find(".wrap.") != std::string::npos) width &= 31u;
