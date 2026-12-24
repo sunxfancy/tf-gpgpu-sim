@@ -266,6 +266,7 @@ std::string operand_register(std::string text) {
 const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
 bool ftz_active = false;
 bool sat_active = false;
+bool nan_minmax = false;
 int round_mode = FE_TONEAREST;
 
 struct RoundScope {
@@ -963,6 +964,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             if (!(in >> x >> y >> value)) throw std::runtime_error("invalid gpusim.tex2 line");
             if (!tex_width) throw std::runtime_error("gpusim.tex2 needs gpusim.texwidth");
             texture[number(y) * tex_width + number(x)] = number(value);
+        } else if (line.rfind("// gpusim.tex3 ", 0) == 0) {
+            std::istringstream in(line.substr(15));
+            std::string x, y, z, value;
+            if (!(in >> x >> y >> z >> value)) throw std::runtime_error("invalid gpusim.tex3 line");
+            if (!tex_width || !tex_height) throw std::runtime_error("gpusim.tex3 needs gpusim.texwidth and gpusim.texheight");
+            texture[(number(z) * tex_height + number(y)) * tex_width + number(x)] = number(value);
         } else if (line.rfind("// gpusim.surfwidth ", 0) == 0) {
             surf_width = static_cast<unsigned>(number(trim(line.substr(20))));
         } else if (line.rfind("// gpusim.surfheight ", 0) == 0) {
@@ -1646,6 +1653,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
             if (opcode == "ret.uni") opcode = "ret";
             round_mode = FE_TONEAREST;
+            nan_minmax = false;
+            if (opcode == "min.NaN.f32" || opcode == "max.NaN.f32" ||
+                opcode == "min.NaN.f64" || opcode == "max.NaN.f64") {
+                nan_minmax = true;
+                opcode.erase(opcode.find(".NaN"), 4);
+            }
             bool_op.clear();
             {
                 const bool rounded =
@@ -3034,8 +3047,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     auto lhs = double_operand(state[tid], b, tid, threads);
                     auto rhs = double_operand(state[tid], c, tid, threads);
                     RoundScope rounding(round_mode);
-                    double value = opcode == "min.f64" ? std::min(lhs, rhs) :
-                                   opcode == "max.f64" ? std::max(lhs, rhs) :
+                    double value = opcode == "min.f64" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<double>::quiet_NaN() : std::min(lhs, rhs)) :
+                                   opcode == "max.f64" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<double>::quiet_NaN() : std::max(lhs, rhs)) :
                                    lhs * rhs + double_operand(state[tid], addend, tid, threads);
                     state[tid].reg[a] = double_bits(value);
                 }
@@ -3768,13 +3781,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
             } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32" ||
                        opcode.rfind("tex.1d.v4.", 0) == 0 || opcode.rfind("tex.2d.v4.", 0) == 0 ||
-                       opcode.rfind("tex.1d.v2.", 0) == 0 || opcode.rfind("tex.2d.v2.", 0) == 0) {
+                       opcode.rfind("tex.1d.v2.", 0) == 0 || opcode.rfind("tex.2d.v2.", 0) == 0 ||
+                       opcode == "tex.3d.u32" || opcode.rfind("tex.3d.v4.", 0) == 0 ||
+                       opcode.rfind("tex.3d.v2.", 0) == 0) {
                 const bool vector_tex = opcode.find(".v4.") != std::string::npos || opcode.find(".v2.") != std::string::npos;
                 const bool two_d = opcode.find(".2d.") != std::string::npos;
+                const bool three_d = opcode.find(".3d.") != std::string::npos;
                 const bool float_tex = opcode.find(".f32.") != std::string::npos ||
                                        (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0);
                 std::vector<std::string> dests, coords;
-                std::string y_text;
+                std::string y_text, z_text;
                 if (vector_tex) {
                     parse_list(dests);
                     next(b);
@@ -3782,22 +3798,30 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (dests.empty() || coords.empty()) throw std::runtime_error("invalid PTX texture operand");
                     a = dests.front();
                     b = coords.front();
-                    if (two_d && coords.size() > 1) y_text = coords[1];
+                    if ((two_d || three_d) && coords.size() > 1) y_text = coords[1];
+                    if (three_d && coords.size() > 2) z_text = coords[2];
                 } else {
                     next(a); next(b);
-                    if (two_d) next(y_text);
+                    if (two_d || three_d) next(y_text);
+                    if (three_d) next(z_text);
                 }
                 inst.kind = 'T';
                 inst.width = 4;
                 if (!a.empty() && a != "_" && a[0] == '%') inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
+                if (!z_text.empty() && z_text[0] == '%') inst.src.push_back(reg_id(z_text));
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto index = operand(state[tid], b, tid, threads);
                     if (two_d) {
                         if (!tex_width) throw std::runtime_error("tex.2d needs gpusim.texwidth");
                         index = operand(state[tid], y_text, tid, threads) * tex_width + index;
+                    } else if (three_d) {
+                        if (!tex_width || !tex_height) throw std::runtime_error("tex.3d needs gpusim.texwidth and gpusim.texheight");
+                        auto y = operand(state[tid], y_text, tid, threads);
+                        auto z = operand(state[tid], z_text, tid, threads);
+                        index = (z * tex_height + y) * tex_width + index;
                     }
                     inst.addresses.push_back(index * 4);
                     auto found = texture.find(index);
@@ -3966,6 +3990,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "cvt.rzi.s8.f32" || opcode == "cvt.rni.s8.f32" ||
+                       opcode == "cvt.rmi.s8.f32" || opcode == "cvt.rpi.s8.f32" ||
+                       opcode == "cvt.rzi.u8.f32" || opcode == "cvt.rni.u8.f32" ||
+                       opcode == "cvt.rmi.u8.f32" || opcode == "cvt.rpi.u8.f32" ||
+                       opcode == "cvt.s8.f32" || opcode == "cvt.u8.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    double value = float_operand(state[tid], b, tid, threads);
+                    if (opcode.find(".rni.") != std::string::npos) value = nearest_even(value);
+                    else if (opcode.find(".rmi.") != std::string::npos) value = std::floor(value);
+                    else if (opcode.find(".rpi.") != std::string::npos) value = std::ceil(value);
+                    else value = std::trunc(value);
+                    if (opcode.find(".s8.") != std::string::npos) {
+                        auto converted = trunc_to_s32(value);
+                        if (converted > 127) converted = 127;
+                        if (converted < -128) converted = -128;
+                        state[tid].reg[a] = static_cast<std::uint32_t>(converted);
+                    } else {
+                        auto converted = trunc_to_u32(value);
+                        if (converted > 255u) converted = 255u;
+                        state[tid].reg[a] = converted;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.rzi.s16.f32" || opcode == "cvt.rni.s16.f32" ||
                        opcode == "cvt.rmi.s16.f32" || opcode == "cvt.rpi.s16.f32" ||
                        opcode == "cvt.rzi.u16.f32" || opcode == "cvt.rni.u16.f32" ||
@@ -4237,8 +4287,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                   opcode == "sub.f32" ? lhs - rhs :
                                   opcode == "mul.f32" ? lhs * rhs :
                                   opcode == "div.f32" || opcode == "div.rn.f32" || opcode == "div.approx.f32" ? lhs / rhs :
-                                  opcode == "min.f32" ? std::min(lhs, rhs) :
-                                  opcode == "max.f32" ? std::max(lhs, rhs) : lhs / rhs;
+                                  opcode == "min.f32" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<float>::quiet_NaN() : std::min(lhs, rhs)) :
+                                  opcode == "max.f32" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<float>::quiet_NaN() : std::max(lhs, rhs)) : lhs / rhs;
                     if (sat_active) value = saturate_f32(value);
                     state[tid].reg[a] = float_bits(value);
                 }

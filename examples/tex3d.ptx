@@ -1,0 +1,46 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.texheight 2
+// gpusim.tex3 0 0 0 11
+// gpusim.tex3 1 0 0 13
+// gpusim.tex3 0 1 0 17
+// gpusim.tex3 1 1 0 19
+// gpusim.tex3 0 0 1 23
+// gpusim.expect 0x4100 19
+// gpusim.expect 0x4104 23
+// gpusim.expect 0x4108 0x7fc00000
+// gpusim.expect 0x410c 0x3f800000
+// gpusim.expect 0x4110 0xffffffff
+// gpusim.expect 0x4114 255
+
+.visible .entry texture_volume()
+{
+    .reg .u32 %r<8>;
+    .reg .f32 %f<5>;
+    mov.u32 %r1, 1;
+    mov.u32 %r2, 1;
+    mov.u32 %r3, 0;
+    tex.3d.u32 %r4, %r1, %r2, %r3;
+    mov.u32 %r1, 0;
+    mov.u32 %r3, 1;
+    tex.3d.v2.u32.s32 {%r5, %r6}, tex, {%r1, %r1, %r3};
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f7FC00000;
+    min.NaN.f32 %f3, %f1, %f2;
+    min.f32 %f4, %f1, %f2;
+    mov.f32 %f1, 0fBFF33333;
+    cvt.rzi.s8.f32 %r7, %f1;
+    mov.f32 %f1, 0f43960000;
+    cvt.sat.u8.f32 %r1, %f1;
+    st.global.u32 [0x4100], %r4;
+    st.global.u32 [0x4104], %r5;
+    st.global.u32 [0x4108], %f3;
+    st.global.u32 [0x410c], %f4;
+    st.global.u32 [0x4110], %r7;
+    st.global.u32 [0x4114], %r1;
+    exit;
+}
