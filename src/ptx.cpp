@@ -282,6 +282,36 @@ float fp8_to_float(std::uint8_t bits, bool e5m2) {
     return sign ? -value : value;
 }
 
+float narrow_float(std::uint8_t container, const std::string& type) {
+    if (type == "e4m3" || type == "e5m2") return fp8_to_float(container, type == "e5m2");
+    unsigned bits = container;
+    unsigned exp_bits = 0, mant_bits = 0;
+    int bias = 0;
+    if (type == "e2m1") {
+        bits = (container >> 2) & 0xfu;
+        exp_bits = 2;
+        mant_bits = 1;
+        bias = 1;
+    } else if (type == "e3m2" || type == "e2m3") {
+        bits = container & 0x3fu;
+        exp_bits = type == "e3m2" ? 3u : 2u;
+        mant_bits = type == "e3m2" ? 2u : 3u;
+        bias = type == "e3m2" ? 3 : 1;
+    } else {
+        throw std::runtime_error("unsupported narrow float type " + type);
+    }
+    const unsigned sign = bits >> (exp_bits + mant_bits);
+    const unsigned exp = (bits >> mant_bits) & ((1u << exp_bits) - 1u);
+    const unsigned mant = bits & ((1u << mant_bits) - 1u);
+    float value = 0;
+    if (exp == 0)
+        value = std::ldexp(static_cast<float>(mant) / static_cast<float>(1u << mant_bits), 1 - bias);
+    else
+        value = std::ldexp(1.0f + static_cast<float>(mant) / static_cast<float>(1u << mant_bits),
+                           static_cast<int>(exp) - bias);
+    return sign ? -value : value;
+}
+
 float half_to_float(std::uint16_t half) {
     std::uint32_t sign = (half >> 15) & 1u;
     std::uint32_t exp = (half >> 10) & 0x1fu;
@@ -4795,8 +4825,83 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         state[base + lane].reg[dest[i]] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(sum)));
                     }
                 }
+            } else if (opcode.rfind("mma.sync.aligned.m16n8k32.row.col.kind::f8f6f4.", 0) == 0 &&
+                       opcode.find(".block_scale") == std::string::npos &&
+                       opcode.size() >= 4 &&
+                       (opcode.compare(opcode.size() - 4, 4, ".f32") == 0 || opcode.compare(opcode.size() - 4, 4, ".f16") == 0)) {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool half_accum = opcode.compare(opcode.size() - 4, 4, ".f16") == 0;
+                std::string stem = opcode.substr(0, opcode.size() - 4);
+                auto bdot = stem.rfind('.');
+                std::string btype = bdot == std::string::npos ? "" : stem.substr(bdot + 1);
+                stem.resize(bdot == std::string::npos ? 0 : bdot);
+                auto adot = stem.rfind('.');
+                std::string atype = adot == std::string::npos ? "" : stem.substr(adot + 1);
+                stem.resize(adot == std::string::npos ? 0 : adot);
+                auto ddot = stem.rfind('.');
+                std::string dtype = ddot == std::string::npos ? "" : stem.substr(ddot + 1);
+                auto known = [](const std::string& type) {
+                    return type == "e4m3" || type == "e5m2" || type == "e3m2" || type == "e2m3" || type == "e2m1";
+                };
+                if (!known(atype) || !known(btype) || dtype != (half_accum ? "f16" : "f32"))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                const unsigned accum_regs = half_accum ? 2u : 4u;
+                if (dest.size() != accum_regs || cf.size() != accum_regs || af.size() != 4 || bf.size() != 2)
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                auto element = [&](unsigned lane, const std::string& reg, unsigned index, const std::string& type) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return narrow_float(static_cast<std::uint8_t>((bits >> (8 * index)) & 0xffu), type);
+                };
+                float a[16][32] = {};
+                float b[32][8] = {};
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 16; ++i) {
+                        unsigned row = (i < 4 || (i >= 8 && i < 12)) ? group : group + 8;
+                        unsigned col = tidg * 4 + (i & 3) + (i >= 8 ? 16u : 0u);
+                        a[row][col] = element(lane, af[i / 4], i & 3, atype);
+                    }
+                    for (unsigned i = 0; i < 8; ++i) {
+                        unsigned row = tidg * 4 + (i & 3) + (i >= 4 ? 16u : 0u);
+                        b[row][group] = element(lane, bf[i / 4], i & 3, btype);
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = 0;
+                        if (half_accum) {
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
+                            sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                        } else {
+                            sum = bits_float(state[base + lane].reg[cf[i]]);
+                        }
+                        for (unsigned k = 0; k < 32; ++k) sum = std::fma(a[row][k], b[k][col], sum);
+                        if (half_accum) {
+                            auto& slot = state[base + lane].reg[dest[i / 2]];
+                            auto narrowed = float_to_half(sum);
+                            if ((i & 1) == 0) slot = narrowed;
+                            else slot |= static_cast<std::uint32_t>(narrowed) << 16;
+                        } else {
+                            state[base + lane].reg[dest[i]] = float_bits(sum);
+                        }
+                    }
+                }
             } else if (opcode.rfind("mma.sync.aligned.m16n8k", 0) == 0 &&
                        opcode.find(".row.col.") != std::string::npos &&
+                       opcode.find(".kind") == std::string::npos &&
                        (opcode.find(".e4m3.") != std::string::npos || opcode.find(".e5m2.") != std::string::npos) &&
                        opcode.size() >= 4 &&
                        (opcode.compare(opcode.size() - 4, 4, ".f32") == 0 || opcode.compare(opcode.size() - 4, 4, ".f16") == 0)) {
