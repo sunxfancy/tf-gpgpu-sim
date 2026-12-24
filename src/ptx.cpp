@@ -248,6 +248,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::unordered_map<std::string, std::uint64_t> symbols;
     std::uint64_t shared_next = 0;
     std::uint64_t local_next = 0;
+    std::uint64_t const_next = 0;
     std::string pending_entry;
     std::string kernel_name;
     for (std::string line; std::getline(file, line);) {
@@ -306,8 +307,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
             expect.push_back({number(address), number(value)});
-        } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0) {
+        } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0 || line.rfind(".const", 0) == 0) {
             const bool shared_decl = line.rfind(".shared", 0) == 0;
+            const bool const_decl = line.rfind(".const", 0) == 0;
             auto bracket = line.find('[');
             auto close = line.find(']');
             if (bracket == std::string::npos || close == std::string::npos || close < bracket)
@@ -326,7 +328,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 align = static_cast<unsigned>(number(align_text));
             }
             if (!align || name.empty() || symbols.count(name)) throw std::runtime_error("invalid PTX memory declaration");
-            auto& next = shared_decl ? shared_next : local_next;
+            auto& next = shared_decl ? shared_next : const_decl ? const_next : local_next;
             next = (next + align - 1) / align * align;
             symbols[name] = next;
             next += bytes;
@@ -510,6 +512,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 bool value = read_reg(state[tid], pred) != 0;
                 return pred_neg ? !value : value;
             };
+            auto address_base = [&](const std::string& text) {
+                std::string inner = address_reg(text);
+                auto split = inner.find_first_of("+-");
+                if (split != std::string::npos) inner.resize(split);
+                return inner;
+            };
+            auto address_value = [&](unsigned tid, const std::string& text) {
+                std::string inner = address_reg(text);
+                std::int64_t offset = 0;
+                auto split = inner.find_first_of("+-");
+                if (split != std::string::npos) {
+                    offset = static_cast<std::int64_t>(number(inner.substr(split + 1)));
+                    if (inner[split] == '-') offset = -offset;
+                    inner.resize(split);
+                }
+                std::uint64_t base_address = 0;
+                if (!inner.empty() && inner[0] == '%') base_address = read_reg(state[tid], inner);
+                else if (symbol_address && symbol_address->count(inner)) base_address = symbol_address->at(inner);
+                else base_address = number(inner);
+                return static_cast<std::uint64_t>(static_cast<std::int64_t>(base_address) + offset);
+            };
 
             Instruction inst;
             inst.grouped = true;
@@ -590,7 +613,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "ld.param.u32" || opcode == "ld.param.u64") {
+            } else if (opcode.rfind("ld.param.", 0) == 0) {
                 next(a); next(b);
                 auto found = params.find(param_name(b));
                 if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + param_name(b));
@@ -945,7 +968,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (regs.size() != lanes_in_access) throw std::runtime_error("invalid PTX vector operand");
                 inst.kind = shared_space ? 'S' : const_space ? 'C' : 'M';
                 inst.width = elem * lanes_in_access;
-                inst.src.push_back(reg_id(address_reg(address_text)));
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
                 for (const auto& reg : regs) {
                     if (load) inst.dest.push_back(reg_id(reg));
                     else inst.src.push_back(reg_id(reg));
@@ -953,7 +977,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 auto& space = local_space ? local : shared_space ? shared : const_space ? constant : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(address_text));
+                    auto address = address_value(tid, address_text);
                     auto key = local_space ? ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address) : address;
                     if (shared_space) {
                         for (unsigned off = 0; off < inst.width; off += 4) inst.addresses.push_back(address + off);
@@ -1003,14 +1027,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 const bool signed_minmax = opcode.find(".s32") != std::string::npos || opcode.find(".s64") != std::string::npos;
                 inst.kind = local_atom ? 'S' : 'M';
                 inst.width = wide ? 8 : 4;
-                inst.src.push_back(reg_id(address_reg(address_text)));
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
                 if (cas) inst.src.push_back(reg_id(compare_text));
                 inst.src.push_back(reg_id(value_text));
                 if (!dest.empty()) inst.dest = {reg_id(dest)};
                 auto& space = local_atom ? shared : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto address = read_reg(state[tid], address_reg(address_text));
+                    auto address = address_value(tid, address_text);
                     inst.addresses.push_back(address);
                     const unsigned width = wide ? 8 : 4;
                     auto old = load_bytes(space, address, width, false, "PTX atomic on uninitialized address");
