@@ -2238,19 +2238,38 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     frames[tid].back()[param_name(a)] = operand(state[tid], b, tid, threads);
                 }
             } else if (opcode.rfind("ld.param.", 0) == 0) {
-                next(a); next(b);
+                const unsigned lanes_in_param = opcode.find(".v4.") != std::string::npos ? 4u :
+                                                opcode.find(".v2.") != std::string::npos ? 2u : 1u;
+                const unsigned param_width = opcode.find(".u64") != std::string::npos || opcode.find(".s64") != std::string::npos ||
+                                             opcode.find(".b64") != std::string::npos || opcode.find(".f64") != std::string::npos ? 8u : 4u;
+                std::vector<std::string> dests;
+                if (lanes_in_param > 1) parse_list(dests);
+                else {
+                    next(a);
+                    dests.push_back(a);
+                }
+                next(b);
                 std::string pname = param_name(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
+                    std::uint64_t packed = 0;
                     auto local = frames[tid].back().find(pname);
-                    if (local != frames[tid].back().end() && pname != "__funcname") state[tid].reg[a] = local->second;
+                    if (local != frames[tid].back().end() && pname != "__funcname") packed = local->second;
                     else {
                         auto found = params.find(pname);
                         if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + pname);
-                        state[tid].reg[a] = found->second;
+                        packed = found->second;
                     }
+                    for (unsigned lane = 0; lane < lanes_in_param; ++lane) {
+                        std::uint64_t piece = param_width == 8 ? packed : ((packed >> (lane * param_width * 8u)) & 0xffffffffu);
+                        if (param_width == 8 && lanes_in_param > 1)
+                            throw std::runtime_error("vector ld.param wider than 64 bits is unsupported");
+                        state[tid].reg[dests[lane]] = piece;
+                        if (param_width == 8) break;
+                    }
+                    if (lanes_in_param == 1) state[tid].reg[dests[0]] = packed;
                 }
-                inst.dest = {reg_id(a)};
+                for (const auto& dest : dests) inst.dest.push_back(reg_id(dest));
             } else if (opcode.rfind("set.", 0) == 0 &&
                        (opcode.find(".u32.") != std::string::npos || opcode.find(".s32.") != std::string::npos) &&
                        (opcode.find(".eq.") != std::string::npos || opcode.find(".ne.") != std::string::npos ||
@@ -2833,6 +2852,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" ||
                        opcode == "sust.1d.u32" || opcode == "sust.2d.u32" ||
+                       opcode.rfind("suld.b.", 0) == 0 || opcode.rfind("sust.b.", 0) == 0 ||
                        opcode.rfind("sured.", 0) == 0) {
                 const bool reduce = opcode.rfind("sured.", 0) == 0;
                 const bool load = opcode.rfind("suld.", 0) == 0;
@@ -2877,10 +2897,48 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         next(value_text);
                     }
                 } else {
-                    if (load) next(a);
+                    if (load) {
+                        next(a);
+                        if (!a.empty() && a.front() == '{') {
+                            std::string joined = a;
+                            while (joined.find('}') == std::string::npos) {
+                                std::string more;
+                                next(more);
+                                joined += more;
+                            }
+                            if (joined.front() == '{') joined.erase(joined.begin());
+                            if (!joined.empty() && joined.back() == '}') joined.pop_back();
+                            auto comma = joined.find(',');
+                            a = comma == std::string::npos ? joined : joined.substr(0, comma);
+                        }
+                    }
                     next(index_text);
-                    if (two_d) next(y_text);
+                    if (!index_text.empty() && index_text.front() == '[') {
+                        std::string coord = index_text;
+                        while (coord.find(']') == std::string::npos) {
+                            std::string more;
+                            next(more);
+                            coord += "," + more;
+                        }
+                        if (coord.back() == ']') coord.pop_back();
+                        coord.erase(coord.begin());
+                        auto comma = coord.find(',');
+                        if (comma != std::string::npos) coord = coord.substr(comma + 1);
+                        if (!coord.empty() && coord.front() == '{') coord.erase(coord.begin());
+                        if (!coord.empty() && coord.back() == '}') coord.pop_back();
+                        auto split = coord.find(',');
+                        index_text = split == std::string::npos ? coord : coord.substr(0, split);
+                        if (two_d && split != std::string::npos) y_text = coord.substr(split + 1);
+                    } else if (two_d) {
+                        next(y_text);
+                    }
                     if (!load) next(value_text);
+                    if (!value_text.empty() && value_text.front() == '{') {
+                        if (value_text.back() == '}') value_text.pop_back();
+                        value_text.erase(value_text.begin());
+                        auto comma = value_text.find(',');
+                        if (comma != std::string::npos) value_text.resize(comma);
+                    }
                 }
                 inst.kind = 'T';
                 inst.width = 4;
@@ -2891,9 +2949,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto index = operand(state[tid], index_text, tid, threads);
+                    std::uint64_t y_index = 0;
+                    if (two_d) y_index = operand(state[tid], y_text, tid, threads);
+                    if (opcode.find(".b.") != std::string::npos) {
+                        const unsigned elem = opcode.find(".b8") != std::string::npos ? 1u :
+                                              opcode.find(".b16") != std::string::npos ? 2u : 4u;
+                        index /= elem;
+                        y_index /= elem;
+                    }
                     if (two_d) {
                         if (!surf_width) throw std::runtime_error("surface 2d needs gpusim.surfwidth");
-                        index = operand(state[tid], y_text, tid, threads) * surf_width + index;
+                        index = y_index * surf_width + index;
                     }
                     if (reduce) {
                         unsigned width = surf_width;
