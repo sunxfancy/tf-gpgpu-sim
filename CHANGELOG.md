@@ -138,6 +138,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `elect.sync` and 64-bit `match.sync`.
 - Transpose an `m8n8` `b16` fragment with `movmatrix`, and accept `prefetchu`.
 - Execute CTA `mbarrier` init, arrive, drop, wait, and pending-count operations.
+- Track `mbarrier` transaction counts, and arrive on an `mbarrier` when `cp.async` copies finish.
 
 ### Added
 

@@ -726,6 +726,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         std::uint32_t expected = 0;
         std::uint32_t pending = 0;
         std::uint32_t phase = 0;
+        std::int32_t tx = 0;
     };
     std::unordered_map<std::uint64_t, Mbarrier> barriers;
     std::vector<Thread> state(threads);
@@ -2815,6 +2816,42 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
+            } else if (opcode.rfind("cp.async.mbarrier.arrive", 0) == 0) {
+                for (const char* qualifier : {".shared::cta", ".shared"}) {
+                    auto at = opcode.find(qualifier);
+                    if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
+                }
+                if (opcode != "cp.async.mbarrier.arrive.b64" &&
+                    opcode != "cp.async.mbarrier.arrive.noinc.b64")
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool noinc = opcode.find(".noinc.") != std::string::npos;
+                std::string address_text;
+                next(address_text);
+                inst.kind = 'S';
+                inst.width = 8;
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = address_value(tid, address_text);
+                    inst.addresses.push_back(address);
+                    auto found = barriers.find(address);
+                    if (found == barriers.end() || !found->second.valid)
+                        throw std::runtime_error("mbarrier is not initialized");
+                    auto& barrier = found->second;
+                    if (!noinc) {
+                        if (barrier.pending + 1 >= (1u << 20))
+                            throw std::runtime_error("invalid mbarrier arrival count");
+                        barrier.pending += 1;
+                    }
+                    if (barrier.pending == 0)
+                        throw std::runtime_error("invalid mbarrier arrive count");
+                    barrier.pending -= 1;
+                    if (barrier.pending == 0 && barrier.tx == 0) {
+                        barrier.phase += 1;
+                        barrier.pending = barrier.expected;
+                    }
+                }
             } else if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
                        opcode == "cp.async.wait_all") {
                 if (opcode == "cp.async.wait_group") {
@@ -3292,13 +3329,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 const bool init = opcode == "mbarrier.init.b64";
                 const bool inval = opcode == "mbarrier.inval.b64";
-                const bool arrive = opcode == "mbarrier.arrive.b64" || opcode == "mbarrier.arrive.noComplete.b64";
-                const bool drop = opcode == "mbarrier.arrive_drop.b64";
+                const bool arrive = opcode == "mbarrier.arrive.b64" || opcode == "mbarrier.arrive.noComplete.b64" ||
+                                    opcode == "mbarrier.arrive.expect_tx.b64";
+                const bool drop = opcode == "mbarrier.arrive_drop.b64" ||
+                                  opcode == "mbarrier.arrive_drop.expect_tx.b64";
                 const bool wait = opcode == "mbarrier.test_wait.b64" || opcode == "mbarrier.try_wait.b64" ||
                                   opcode == "mbarrier.test_wait.parity.b64" || opcode == "mbarrier.try_wait.parity.b64";
                 const bool pending = opcode == "mbarrier.pending_count.b64";
-                if (!init && !inval && !arrive && !drop && !wait && !pending)
+                const bool expect_tx = opcode == "mbarrier.expect_tx.b64";
+                const bool complete_tx = opcode == "mbarrier.complete_tx.b64";
+                if (!init && !inval && !arrive && !drop && !wait && !pending && !expect_tx && !complete_tx)
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool expect_arrive = opcode.find(".expect_tx.") != std::string::npos;
                 const bool parity = opcode.find(".parity.") != std::string::npos;
                 const bool no_complete = opcode.find(".noComplete.") != std::string::npos;
                 auto barrier_at = [&](std::uint64_t address) -> Mbarrier& {
@@ -3308,10 +3350,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     return found->second;
                 };
                 auto complete_phase = [](Mbarrier& barrier) {
-                    if (barrier.pending == 0) {
+                    if (barrier.pending == 0 && barrier.tx == 0) {
                         barrier.phase += 1;
                         barrier.pending = barrier.expected;
                     }
+                };
+                auto add_tx = [](Mbarrier& barrier, std::int32_t delta) {
+                    barrier.tx += delta;
+                    if (barrier.tx > ((1 << 20) - 1) || barrier.tx < -((1 << 20) - 1))
+                        throw std::runtime_error("invalid mbarrier transaction count");
                 };
                 if (pending) {
                     next(a); next(b);
@@ -3340,7 +3387,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         auto count = static_cast<std::uint32_t>(operand(state[tid], count_text, tid, threads));
                         if (count == 0 || count >= (1u << 20))
                             throw std::runtime_error("invalid mbarrier arrival count");
-                        barriers[address] = Mbarrier{true, count, count, 0};
+                        barriers[address] = Mbarrier{true, count, count, 0, 0};
+                    }
+                } else if (expect_tx || complete_tx) {
+                    std::string address_text, count_text;
+                    next(address_text); next(count_text);
+                    inst.kind = 'S';
+                    inst.width = 8;
+                    if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(address_text)));
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, address_text);
+                        inst.addresses.push_back(address);
+                        auto& barrier = barrier_at(address);
+                        auto count = static_cast<std::int32_t>(operand(state[tid], count_text, tid, threads));
+                        if (count <= 0) throw std::runtime_error("invalid mbarrier transaction count");
+                        add_tx(barrier, complete_tx ? -count : count);
+                        if (complete_tx) complete_phase(barrier);
                     }
                 } else if (arrive || drop) {
                     std::string address_text, count_text;
@@ -3359,8 +3423,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         inst.addresses.push_back(address);
                         auto& barrier = barrier_at(address);
                         std::uint32_t count = 1;
-                        if (!count_text.empty())
+                        if (!count_text.empty() && !expect_arrive)
                             count = static_cast<std::uint32_t>(operand(state[tid], count_text, tid, threads));
+                        if (expect_arrive) {
+                            if (count_text.empty()) throw std::runtime_error("missing mbarrier transaction count");
+                            auto tx_count = static_cast<std::int32_t>(operand(state[tid], count_text, tid, threads));
+                            if (tx_count <= 0) throw std::runtime_error("invalid mbarrier transaction count");
+                            add_tx(barrier, tx_count);
+                        }
                         if (count == 0 || count > barrier.pending)
                             throw std::runtime_error("invalid mbarrier arrive count");
                         std::uint32_t phase_before = barrier.phase;
@@ -3371,7 +3441,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             barrier.expected -= count;
                         }
                         barrier.pending -= count;
-                        if (no_complete && barrier.pending == 0)
+                        if (no_complete && barrier.pending == 0 && barrier.tx == 0)
                             throw std::runtime_error("mbarrier.arrive.noComplete completed the phase");
                         complete_phase(barrier);
                         if (!a.empty() && a[0] == '%')
