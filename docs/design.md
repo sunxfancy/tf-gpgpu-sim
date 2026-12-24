@@ -8,7 +8,7 @@
 
 | 模块 | 当前职责 |
 |---|---|
-| [trace.cpp](../src/trace.cpp) | 统一读取 `.trace` 与 `.traceg`，每个 warp 输出一条按动态顺序排列的 A/M 指令序列。[traceg.cpp](../src/traceg.cpp) 继续解析分组文本。 |
+| [trace.cpp](../src/trace.cpp) | 统一读取 `.trace` 与 `.traceg`。分组记录保留 PC、掩码、寄存器、访存宽度和展开后的逐 lane 地址；时序仍使用由这些记录投影出的 A/M 序列。[traceg.cpp](../src/traceg.cpp) 继续解析分组文本。 |
 | [model.cpp](../src/model.cpp) | 保存周期规则的标量实现。`--verify` 用它对照计算图的逐周期输出。 |
 | [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
 | [main.cpp](../src/main.cpp) | 解析参数，维护各 warp 的指令游标、当前周期与完成条件，并打印结果。 |
@@ -25,7 +25,7 @@
 
 ## Trace 兼容范围
 
-简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别；地址、寄存器等字段在读入后丢弃。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供 `--dump` 核对动态指令顺序；缓存、合并访存和记分牌尚未使用这些字段。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
 
 当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
 

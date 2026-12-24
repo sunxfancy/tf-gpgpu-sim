@@ -4,14 +4,40 @@
 #include "model.hpp"
 #include "trace.hpp"
 #include <algorithm>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
-int simulate(const char* path, bool verify) {
-    const auto trace = load_warps(path);
+void dump_trace(const std::vector<WarpTrace>& warps) {
+    size_t total = 0;
+    for (const auto& warp : warps) total += warp.insts.size();
+    std::cout << "warps=" << warps.size() << " insts=" << total << '\n';
+    for (size_t i = 0; i < warps.size(); ++i) {
+        const auto& warp = warps[i];
+        std::cout << "warp=" << i << " block=" << warp.block_x << ',' << warp.block_y << ','
+                  << warp.block_z << " id=" << warp.warp << " order=";
+        for (const auto& inst : warp.insts) std::cout << inst.kind;
+        std::cout << '\n';
+        if (warp.insts.empty() || !warp.insts.front().grouped) continue;
+        for (const auto& inst : warp.insts) {
+            std::cout << "  pc=" << std::hex << inst.pc << " mask=" << inst.mask << std::dec
+                      << " op=" << inst.opcode << " width=" << inst.width << " addr=";
+            for (size_t a = 0; a < inst.addresses.size(); ++a) {
+                if (a) std::cout << ',';
+                std::cout << std::hex << inst.addresses[a] << std::dec;
+            }
+            std::cout << '\n';
+        }
+    }
+}
+
+int simulate(const char* path, bool verify, bool dump) {
+    const auto warps = load_trace(path);
+    const auto trace = warp_kinds(warps);
+    if (dump) dump_trace(warps);
     size_t total = 0;
     for (const auto& warp : trace) total += warp.size();
     const int n = static_cast<int>(trace.size());
@@ -23,7 +49,7 @@ int simulate(const char* path, bool verify) {
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
             if (static_cast<size_t>(pc[i]) < trace[i].size())
-                opcode[i] = trace[i][pc[i]] == 'A' ? 1 : 2;
+                opcode[i] = opcode_from_kind(trace[i][pc[i]]);
         }
         auto step = graph.run(cycle, opcode, ready, free);
         if (verify) {
@@ -47,10 +73,20 @@ int simulate(const char* path, bool verify) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3 || (argc == 3 && std::string(argv[2]) != "--verify")) {
-        std::cerr << "Usage: gpusim TRACE [--verify]\n";
+    if (argc < 2) {
+        std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
         return 2;
     }
-    try { return simulate(argv[1], argc == 3); }
+    bool verify = false, dump = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        if (flag == "--verify") verify = true;
+        else if (flag == "--dump") dump = true;
+        else {
+            std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
+            return 2;
+        }
+    }
+    try { return simulate(argv[1], verify, dump); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

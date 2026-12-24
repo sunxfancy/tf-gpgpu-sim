@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
+- Keep grouped-trace instruction fields and print them with `--dump`.
 
 ### Added
 

@@ -25,7 +25,7 @@ ctest --test-dir build --output-on-failure
 ./build/gpusim examples/contention.trace --verify
 ```
 
-The sample prints `cycles=9 issued=5 warps=2`. With --verify, the simulator checks each cycle's issue mask, readiness times and memory slot release time against an independent scalar implementation.
+The sample prints `cycles=9 issued=5 warps=2`. With --verify, the simulator checks each cycle's issue mask, readiness times and memory slot release time against an independent scalar implementation. With `--dump`, it prints each warp's dynamic instruction order. A `.traceg` dump also prints the PC, mask, opcode, width and expanded addresses.
 
 ## Implementation scope
 

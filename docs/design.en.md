@@ -8,7 +8,7 @@ C++17 reads dynamic warp instruction streams. TensorFlow expresses readiness and
 
 | Module | Current responsibility |
 |---|---|
-| [trace.cpp](../src/trace.cpp) | Reads `.trace` and `.traceg` and emits one dynamic A/M sequence per warp. [traceg.cpp](../src/traceg.cpp) still parses the grouped text. |
+| [trace.cpp](../src/trace.cpp) | Reads `.trace` and `.traceg`. Grouped records keep the PC, mask, registers, memory width and expanded per-lane addresses. Timing still uses the A/M sequence projected from those records. [traceg.cpp](../src/traceg.cpp) still parses the grouped text. |
 | [model.cpp](../src/model.cpp) | Holds the scalar cycle rules. `--verify` compares the graph output against this reference every cycle. |
 | [graph.cpp](../src/graph.cpp) | Uses the TensorFlow C ABI from C++ to build a graph and session for a fixed warp count and reuse them each cycle. |
 | [main.cpp](../src/main.cpp) | Parses arguments, owns instruction cursors, cycle progression and termination, and prints the result. |
@@ -25,7 +25,7 @@ If two warps request memory at cycle 0, the winner occupies the slot until cycle
 
 ## Trace compatibility
 
-Plain text uses A/M for compute and memory. A file ending in `.traceg` selects the grouped reader for a single decompressed kernel, accepting tracer versions 3–5. It reads optional source lines, PCs, active masks, registers, SASS mnemonics and memory fields. It consumes list, base-stride and base-delta encodings using the mask where required. Only the zero/nonzero memory-width distinction feeds timing; addresses, registers and other metadata are discarded after parsing. The format reference is the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc).
+Plain text uses A/M for compute and memory. A file ending in `.traceg` selects the grouped reader for a single decompressed kernel, accepting tracer versions 3–5. It reads optional source lines, PCs, active masks, registers, SASS mnemonics and memory fields. It consumes list, base-stride and base-delta encodings using the mask where required. Only the zero/nonzero memory-width distinction feeds timing. Addresses, registers, PCs and masks are retained so `--dump` can check dynamic instruction order. Caches, coalescing and scoreboards do not consume those fields yet. The format reference is the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc).
 
 The entry point accepts one file. Decompress compressed inputs first. Multi-kernel command lists, binary tracez and v6 extensions remain outside the reader. Cache, coalescing or register-scoreboard models will require a richer parser output retaining per-lane addresses, widths and register dependencies.
 
