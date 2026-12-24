@@ -110,6 +110,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Run Accel-Sim command lists with `MemcpyHtoD` and multiple kernel traces.
 - Read tracer version 6 grouped traces and zstd `.tracez` kernels.
 - Decompress `.traceg.xz` kernels, including those named by a command list.
+- Execute `ldmatrix` and `mma.sync` for f16 fragments with f32 accumulation.
 
 ### Added
 

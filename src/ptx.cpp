@@ -2184,6 +2184,98 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (!enabled(tid)) continue;
                     inst.addresses.push_back(address_value(tid, address_text));
                 }
+            } else if (opcode.rfind("ldmatrix.sync.aligned.m8n8.", 0) == 0 &&
+                       opcode.find(".b16") != std::string::npos) {
+                unsigned matrices = opcode.find(".x4") != std::string::npos ? 4 :
+                                    opcode.find(".x2") != std::string::npos ? 2 :
+                                    opcode.find(".x1") != std::string::npos ? 1 : 0;
+                if (!matrices || (opcode.find(".shared") == std::string::npos && opcode.find(".b16") == std::string::npos))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (active.size() != 32 || threads % 32 != 0)
+                    throw std::runtime_error("ldmatrix requires a full warp");
+                std::vector<std::string> regs;
+                std::string address_text;
+                parse_list(regs);
+                next(address_text);
+                if (regs.size() != matrices) throw std::runtime_error("invalid ldmatrix destination");
+                const bool transpose = opcode.find(".trans") != std::string::npos;
+                inst.kind = 'S';
+                inst.width = 16;
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
+                for (const auto& reg : regs) inst.dest.push_back(reg_id(reg));
+                std::vector<std::uint64_t> row_address(matrices * 8);
+                for (unsigned row = 0; row < matrices * 8; ++row) {
+                    unsigned provider = active.front() - (active.front() % 32) + row;
+                    row_address[row] = address_value(provider, address_text);
+                    for (unsigned col = 0; col < 8; col += 4)
+                        inst.addresses.push_back(row_address[row] + col * 2);
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned tid = active.front() - (active.front() % 32) + lane;
+                    for (unsigned matrix = 0; matrix < matrices; ++matrix) {
+                        unsigned row = lane / 4;
+                        unsigned col = 2 * (lane % 4);
+                        std::uint32_t packed = 0;
+                        for (unsigned half = 0; half < 2; ++half) {
+                            unsigned src_row = transpose ? col + half : row;
+                            unsigned src_col = transpose ? row : col + half;
+                            auto address = row_address[matrix * 8 + src_row] + src_col * 2;
+                            auto bits = static_cast<std::uint32_t>(load_bytes(shared, address, 2, false,
+                                                                              "PTX load from uninitialized address"));
+                            packed |= bits << (16 * half);
+                        }
+                        state[tid].reg[regs[matrix]] = packed;
+                    }
+                }
+            } else if (opcode == "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" ||
+                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32") {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool wide = opcode.find(".k16.") != std::string::npos;
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                if (dest.size() != 4 || cf.size() != 4 || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                auto half = [&](unsigned lane, const std::string& reg, unsigned index) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return half_to_float(static_cast<std::uint16_t>(bits >> (16 * index)));
+                };
+                float a[16][16] = {};
+                float b[16][8] = {};
+                const unsigned kdim = wide ? 16u : 8u;
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    unsigned acount = wide ? 8u : 4u;
+                    for (unsigned i = 0; i < acount; ++i) {
+                        unsigned row = (i < 2 || (i >= 4 && i < 6)) ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1) + (i >= 4 ? 8 : 0);
+                        a[row][col] = half(lane, af[i / 2], i & 1);
+                    }
+                    unsigned bcount = wide ? 4u : 2u;
+                    for (unsigned i = 0; i < bcount; ++i) {
+                        unsigned row = tidg * 2 + (i & 1) + (i >= 2 ? 8 : 0);
+                        unsigned col = group;
+                        b[row][col] = half(lane, bf[i / 2], i & 1);
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        for (unsigned k = 0; k < kdim; ++k) sum += a[row][k] * b[k][col];
+                        state[base + lane].reg[dest[i]] = float_bits(sum);
+                    }
+                }
             } else if (opcode.rfind("ld.local.", 0) == 0 || opcode.rfind("st.local.", 0) == 0 ||
                        opcode.rfind("ld.global.", 0) == 0 || opcode.rfind("st.global.", 0) == 0 ||
                        opcode.rfind("ld.shared.", 0) == 0 || opcode.rfind("st.shared.", 0) == 0 ||
