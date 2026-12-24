@@ -1165,21 +1165,28 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "exit") {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].done = true;
-            } else if (opcode == "ret") {
+            } else if (opcode == "ret" || opcode == "retp") {
                 for (unsigned tid : active) {
-                    if (!enabled(tid)) continue;
+                    if (!enabled(tid)) {
+                        tpc[tid] = pc + 1;
+                        continue;
+                    }
                     if (returns[tid].empty()) state[tid].done = true;
                     else {
                         tpc[tid] = returns[tid].back();
                         returns[tid].pop_back();
                     }
                 }
-            } else if (opcode == "call" || opcode == "call.uni") {
+            } else if (opcode == "call" || opcode == "call.uni" || opcode == "callp" || opcode == "callp.uni") {
                 next(a);
+                if (!a.empty() && a.back() == ';') a.pop_back();
                 auto found = entries.find(a);
                 if (found == entries.end()) throw std::runtime_error("unknown PTX function " + a);
                 for (unsigned tid : active) {
-                    if (!enabled(tid)) continue;
+                    if (!enabled(tid)) {
+                        tpc[tid] = pc + 1;
+                        continue;
+                    }
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
                 }
@@ -6116,7 +6123,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
             }
             if (opcode != "bra" && opcode != "bra.uni" && opcode != "brx.idx" && opcode != "brx.idx.uni" &&
-                opcode != "call" && opcode != "call.uni" && opcode != "ret") {
+                opcode != "call" && opcode != "call.uni" && opcode != "callp" && opcode != "callp.uni" &&
+                opcode != "ret" && opcode != "retp") {
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }
