@@ -723,6 +723,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!third.empty() && third[0] == '%') inst.src.push_back(reg_id(third));
+            } else if (opcode == "isspacep.global" || opcode == "isspacep.shared" ||
+                       opcode == "isspacep.local" || opcode == "isspacep.const") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = operand(state[tid], b, tid, threads);
+                    bool inside = opcode == "isspacep.shared" ? address < shared_next :
+                                  opcode == "isspacep.const" ? address < const_next :
+                                  opcode == "isspacep.local" ? address < local_next :
+                                  address >= shared_next && address >= const_next && address >= local_next;
+                    state[tid].reg[a] = inside ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "bar.warp.sync") {
+                std::string mask_text;
+                next(mask_text);
+                inst.kind = 'A';
+                if (!mask_text.empty() && mask_text[0] == '%') inst.src.push_back(reg_id(mask_text));
             } else if (opcode == "activemask.b32") {
                 next(a);
                 std::uint32_t mask = 0;
