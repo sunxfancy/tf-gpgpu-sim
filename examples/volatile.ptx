@@ -1,0 +1,31 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 64
+// gpusim.mem 0x600 0x3f800000
+// gpusim.expect 0x600 0x42820000
+// gpusim.expect 0x604 7
+// gpusim.expect 0x608 1
+
+.visible .entry volatile_ops()
+{
+    .reg .u32 %r<3>;
+    .reg .f32 %f<3>;
+    .reg .pred %p<3>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, %tid.x;
+    mov.u64 %rd1, 0x604;
+    mov.u32 %r2, 7;
+    st.volatile.global.u32 [%rd1], %r2;
+    setp.lt.u32 %p1, %r1, 64;
+    bar.red.and.pred %p2, 0, %p1;
+    mov.u32 %r2, 0;
+    @%p2 mov.u32 %r2, 1;
+    mov.u64 %rd1, 0x608;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0x600;
+    mov.f32 %f1, 0f3f800000;
+    atom.relaxed.global.add.f32 %f2, [%rd1], %f1;
+    exit;
+}

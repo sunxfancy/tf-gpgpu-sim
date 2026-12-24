@@ -451,7 +451,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             if (!ready) continue;
             released = true;
             unsigned popc = 0;
-            for (unsigned other = 0; other < warps.size(); ++other) popc += red_count[other];
+            bool red_and = true, red_or = false, saw_red = false;
+            for (unsigned other = 0; other < warps.size(); ++other) {
+                if (!at_barrier[other] || barrier_id[other] != barrier_id[w] || red_dest[other].empty()) continue;
+                saw_red = true;
+                popc += red_count[other];
+                if (!red_count[other]) red_and = false;
+                if (red_count[other]) red_or = true;
+            }
+            if (saw_red && warps[w].insts.back().opcode == "bar.red.and.pred") popc = red_and ? 1u : 0u;
+            if (saw_red && warps[w].insts.back().opcode == "bar.red.or.pred") popc = red_or ? 1u : 0u;
             for (unsigned other = 0; other < warps.size(); ++other) {
                 if (warp_done[other]) continue;
                 if (signaled_barrier[other] && signaled_id[other] == barrier_id[w]) signaled_barrier[other] = 0;
@@ -552,6 +561,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 return static_cast<std::uint64_t>(static_cast<std::int64_t>(base_address) + offset);
             };
 
+            for (const char* qualifier : {".volatile", ".relaxed", ".acquire", ".release", ".mmio"}) {
+                auto at = opcode.find(qualifier);
+                if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
+            }
             Instruction inst;
             inst.grouped = true;
             inst.pc = pc;
@@ -1281,6 +1294,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         auto compare = read_reg(state[tid], compare_text);
                         if (!wide) compare = static_cast<std::uint32_t>(compare);
                         if (old == compare) updated = value;
+                    } else if (opcode.find(".add.") != std::string::npos && opcode.find(".f32") != std::string::npos) {
+                        updated = float_bits(bits_float(old) + bits_float(value));
+                    } else if (opcode.find(".add.") != std::string::npos && opcode.find(".f64") != std::string::npos) {
+                        updated = double_bits(bits_double(old) + bits_double(value));
                     } else if (opcode.find(".add.") != std::string::npos) updated = old + value;
                     else if (opcode.find(".exch.") != std::string::npos) updated = value;
                     else if (opcode.find(".min.") != std::string::npos) {
@@ -1305,9 +1322,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
                 inst.kind = 'A';
-            } else if (opcode == "bar.sync" || opcode == "bar.arrive" || opcode == "bar.red.popc.u32") {
+            } else if (opcode == "bar.sync" || opcode == "bar.arrive" || opcode == "bar.red.popc.u32" ||
+                       opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
                 std::string dest, pred, barrier_text;
-                if (opcode == "bar.red.popc.u32") {
+                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
                     next(dest); next(barrier_text); next(pred);
                 } else {
                     next(barrier_text);
@@ -1328,11 +1346,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     continue;
                 }
                 inst.kind = 'B';
-                if (opcode == "bar.red.popc.u32") {
+                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
                     unsigned count = 0;
-                    for (unsigned tid : active)
-                        if (read_reg(state[tid], pred)) ++count;
-                    red_count[w] = count;
+                    bool all = true, any = false;
+                    for (unsigned tid : active) {
+                        if (read_reg(state[tid], pred)) {
+                            ++count;
+                            any = true;
+                        } else {
+                            all = false;
+                        }
+                    }
+                    if (opcode == "bar.red.and.pred") red_count[w] = all ? 1u : 0u;
+                    else if (opcode == "bar.red.or.pred") red_count[w] = any ? 1u : 0u;
+                    else red_count[w] = count;
                     red_dest[w] = dest;
                     inst.dest = {reg_id(dest)};
                     inst.src.push_back(reg_id(pred));
