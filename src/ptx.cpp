@@ -1649,6 +1649,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (opcode == "cvt.rn.f32.f64") opcode = "cvt.f32.f64";
                 else if (opcode == "cvt.rn.f64.f32") opcode = "cvt.f64.f32";
             }
+            if (opcode == "div.full.f32") opcode = "div.rn.f32";
             if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
             if (opcode.rfind("surst.", 0) == 0) opcode.replace(0, 5, "sust");
             Instruction inst;
@@ -2096,7 +2097,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     tpc[tid] = found->second;
                 }
                 if (!a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
-            } else if (opcode == "mov.u32" || opcode == "mov.s32" || opcode == "mov.u64" || opcode == "mov.f32") {
+            } else if (opcode == "mov.u32" || opcode == "mov.s32" || opcode == "mov.u64" || opcode == "mov.b64" ||
+                       opcode == "mov.s64" || opcode == "mov.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -3829,17 +3831,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "bfind.u32" || opcode == "bfind.s32" || opcode == "bmsk.clamp.b32" ||
+            } else if (opcode == "bfind.u32" || opcode == "bfind.s32" ||
+                       opcode == "bfind.shiftamt.u32" || opcode == "bfind.shiftamt.s32" ||
+                       opcode == "bmsk.clamp.b32" ||
                        opcode == "bmsk.wrap.b32" || opcode == "fns.b32") {
                 next(a); next(b);
                 std::string second, third;
-                if (opcode != "bfind.u32" && opcode != "bfind.s32") next(second);
+                const bool find32 = opcode.rfind("bfind.", 0) == 0;
+                if (!find32) next(second);
                 if (opcode == "fns.b32") next(third);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    if (opcode == "bfind.u32" || opcode == "bfind.s32") {
+                    if (find32) {
                         auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                        if (opcode == "bfind.s32" && (value & 0x80000000u)) value = ~value;
+                        if (opcode.find(".s32") != std::string::npos && (value & 0x80000000u)) value = ~value;
                         if (!value) state[tid].reg[a] = 0xffffffffu;
                         else {
                             unsigned position = 31;
@@ -3847,7 +3852,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 value <<= 1;
                                 --position;
                             }
-                            state[tid].reg[a] = position;
+                            state[tid].reg[a] = opcode.find(".shiftamt.") != std::string::npos ? 31u - position : position;
                         }
                     } else if (opcode == "bmsk.clamp.b32" || opcode == "bmsk.wrap.b32") {
                         unsigned position = static_cast<unsigned>(operand(state[tid], b, tid, threads));
@@ -3916,12 +3921,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
-            } else if (opcode == "bfind.u64" || opcode == "bfind.s64") {
+            } else if (opcode == "bfind.u64" || opcode == "bfind.s64" ||
+                       opcode == "bfind.shiftamt.u64" || opcode == "bfind.shiftamt.s64") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto value = operand(state[tid], b, tid, threads);
-                    if (opcode == "bfind.s64" && (value & 0x8000000000000000ull)) value = ~value;
+                    if (opcode.find(".s64") != std::string::npos && (value & 0x8000000000000000ull)) value = ~value;
                     if (!value) state[tid].reg[a] = 0xffffffffu;
                     else {
                         unsigned position = 63;
@@ -3929,7 +3935,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             value <<= 1;
                             --position;
                         }
-                        state[tid].reg[a] = position;
+                        state[tid].reg[a] = opcode.find(".shiftamt.") != std::string::npos ? 63u - position : position;
                     }
                 }
                 inst.dest = {reg_id(a)};
