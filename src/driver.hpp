@@ -23,6 +23,9 @@ constexpr CUresult CUDA_ERROR_NOT_FOUND = 500;
 CUresult cuInit(unsigned flags);
 CUresult cuDeviceGetCount(int* count);
 CUresult cuDeviceGet(CUdevice* device, int ordinal);
+CUresult cuDeviceGetName(char* name, int length, CUdevice device);
+CUresult cuDeviceTotalMem(std::size_t* bytes, CUdevice device);
+CUresult cuDeviceGetAttribute(int* value, int attribute, CUdevice device);
 CUresult cuCtxCreate(CUcontext* context, unsigned flags, CUdevice device);
 CUresult cuCtxSynchronize();
 CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes);
@@ -70,6 +73,22 @@ cudaError_t cudaGetDeviceCount(int* count);
 cudaError_t cudaSetDevice(int device);
 cudaError_t cudaGetDevice(int* device);
 cudaError_t cudaGetLastError();
+enum cudaDeviceAttr {
+    cudaDevAttrMaxThreadsPerBlock = 1,
+    cudaDevAttrWarpSize = 10,
+    cudaDevAttrClockRate = 13,
+    cudaDevAttrMultiProcessorCount = 16
+};
+struct cudaDeviceProp {
+    char name[256];
+    std::size_t totalGlobalMem;
+    int warpSize;
+    int maxThreadsPerBlock;
+    int clockRate;
+    int multiProcessorCount;
+};
+cudaError_t cudaGetDeviceProperties(cudaDeviceProp* properties, int device);
+cudaError_t cudaDeviceGetAttribute(int* value, cudaDeviceAttr attribute, int device);
 using cudaStream_t = void*;
 using cudaEvent_t = void*;
 cudaError_t cudaStreamCreate(cudaStream_t* stream);

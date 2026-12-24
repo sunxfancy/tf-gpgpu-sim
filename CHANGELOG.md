@@ -95,6 +95,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 64-bit `set` compares, `sad`, and signed `bfe`.
 - Make instruction-cache associativity configurable.
 - Add a two-level warp scheduler.
+- Report simulated CUDA device properties and attributes.
 
 ### Added
 

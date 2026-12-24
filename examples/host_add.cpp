@@ -3,6 +3,7 @@
 #include "driver.hpp"
 #include <cstdint>
 #include <iostream>
+#include <string>
 
 namespace {
 void check(int result, const char* what) {
@@ -43,6 +44,24 @@ int main(int argc, char** argv) {
         check(cudaGetLastError(), "cudaGetLastError");
         if (devices != 1 || current != 0 || filled[0] != 0x2a || filled[1] != 0x2a) {
             std::cerr << "device query mismatch\n";
+            return 1;
+        }
+        cudaDeviceProp properties{};
+        int warp = 0;
+        int sms = 0;
+        char name[32] = {};
+        std::size_t total = 0;
+        check(cudaGetDeviceProperties(&properties, 0), "cudaGetDeviceProperties");
+        check(cudaDeviceGetAttribute(&warp, cudaDevAttrWarpSize, 0), "cudaDeviceGetAttribute");
+        check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0), "cudaDeviceGetAttribute");
+        check(cuDeviceGetName(name, sizeof(name), 0), "cuDeviceGetName");
+        check(cuDeviceTotalMem(&total, 0), "cuDeviceTotalMem");
+        if (properties.warpSize != 32 || properties.multiProcessorCount != 2 ||
+            properties.clockRate != 1000000 || properties.maxThreadsPerBlock != 1024 ||
+            properties.totalGlobalMem != (1ull << 30) || warp != 32 || sms != 2 ||
+            total != (1ull << 30) || std::string(name) != "tf-gpgpu-sim" ||
+            std::string(properties.name) != "tf-gpgpu-sim") {
+            std::cerr << "device property mismatch\n";
             return 1;
         }
         cudaStream_t stream = nullptr;

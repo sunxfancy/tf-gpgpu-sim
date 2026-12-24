@@ -116,6 +116,40 @@ CUresult cuDeviceGet(CUdevice* device, int ordinal) {
     return CUDA_SUCCESS;
 }
 
+constexpr std::size_t kDeviceMemory = 1ull << 30;
+constexpr int kWarpSize = 32;
+constexpr int kMaxThreadsPerBlock = 1024;
+constexpr int kClockRateKHz = 1000000;
+constexpr int kMultiProcessorCount = 2;
+constexpr char kDeviceName[] = "tf-gpgpu-sim";
+
+CUresult cuDeviceGetName(char* name, int length, CUdevice device) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!name || length <= 0 || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    int i = 0;
+    for (; i + 1 < length && kDeviceName[i]; ++i) name[i] = kDeviceName[i];
+    name[i] = '\0';
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDeviceTotalMem(std::size_t* bytes, CUdevice device) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!bytes || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    *bytes = kDeviceMemory;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDeviceGetAttribute(int* value, int attribute, CUdevice device) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!value || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    if (attribute == 1) *value = kMaxThreadsPerBlock;
+    else if (attribute == 10) *value = kWarpSize;
+    else if (attribute == 13) *value = kClockRateKHz;
+    else if (attribute == 16) *value = kMultiProcessorCount;
+    else return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
 CUresult cuCtxCreate(CUcontext* context, unsigned, CUdevice device) {
     if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
     if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
@@ -437,6 +471,27 @@ cudaError_t cudaGetLastError() {
     cudaError_t error = last_error;
     last_error = cudaSuccess;
     return error;
+}
+
+cudaError_t cudaDeviceGetAttribute(int* value, cudaDeviceAttr attribute, int device) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuDeviceGetAttribute(value, static_cast<int>(attribute), device) == CUDA_SUCCESS
+                        ? cudaSuccess
+                        : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGetDeviceProperties(cudaDeviceProp* properties, int device) {
+    if (!properties || ensure_runtime() != cudaSuccess || device != 0)
+        return remember(cudaErrorInvalidValue);
+    *properties = {};
+    if (cuDeviceGetName(properties->name, static_cast<int>(sizeof(properties->name)), device) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    properties->totalGlobalMem = kDeviceMemory;
+    properties->warpSize = kWarpSize;
+    properties->maxThreadsPerBlock = kMaxThreadsPerBlock;
+    properties->clockRate = kClockRateKHz;
+    properties->multiProcessorCount = kMultiProcessorCount;
+    return cudaSuccess;
 }
 
 cudaError_t cudaStreamCreate(cudaStream_t* stream) {
