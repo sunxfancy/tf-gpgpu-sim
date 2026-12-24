@@ -28,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute per-thread local memory and warp vote instructions.
 - Execute warp shuffle instructions, including the sync forms.
 - Execute exchange, compare-and-swap, min, max, and bitwise atomics.
+- Report activity energy from the issued instruction mix.
 
 ### Added
 

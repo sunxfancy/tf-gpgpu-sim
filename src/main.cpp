@@ -53,6 +53,14 @@ int register_ready(const Instruction& inst, const std::unordered_map<unsigned, i
     return ready;
 }
 
+int instruction_energy(char kind) {
+    if (kind == 'A' || kind == 'B') return 1;
+    if (kind == 'S') return 4;
+    if (kind == 'C') return 3;
+    if (kind == 'M') return 8;
+    throw std::runtime_error("invalid instruction kind");
+}
+
 int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,
                    const L2Cache& l2, const Dram& dram) {
     if (inst.kind == 'S') return shared_latency(inst);
@@ -133,6 +141,7 @@ int simulate(const char* path, bool verify, bool dump) {
     std::vector<char> finished(ctas.size(), 0);
     int cycle = 0;
     size_t issued = 0;
+    int energy = 0;
     auto admit = [&]() {
         if (!grouped) return;
         for (size_t c = 0; c < ctas.size(); ++c) {
@@ -218,6 +227,7 @@ int simulate(const char* path, bool verify, bool dump) {
                 for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
             pc[i] += 1;
             issued += 1;
+            energy += instruction_energy(inst.kind);
         }
         if (!grouped) ready = step.ready;
         for (int i = 0; i < n; ++i)
@@ -228,7 +238,7 @@ int simulate(const char* path, bool verify, bool dump) {
     const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
                           warps.front().insts.front().grouped) ? done : ready;
     std::cout << "cycles=" << *std::max_element(finish.begin(), finish.end())
-              << " issued=" << issued << " warps=" << n << '\n';
+              << " issued=" << issued << " warps=" << n << " energy=" << energy << '\n';
     return 0;
 }
 }
