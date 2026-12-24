@@ -620,7 +620,16 @@ bool lz4_block_decompress(const unsigned char* src, std::size_t src_bytes, std::
     return true;
 }
 
+const void* fatbin_blob(const void* image) {
+    const auto* data = static_cast<const unsigned char*>(image);
+    if (!data || read_u32(data) != 0x466243B1u) return image;
+    const void* blob = nullptr;
+    std::memcpy(&blob, data + 8, sizeof(blob));
+    return blob;
+}
+
 bool fatbin_ptx(const void* image, std::string& ptx) {
+    image = fatbin_blob(image);
     const auto* data = static_cast<const unsigned char*>(image);
     if (!data || read_u32(data) != 0xBA55ED50u) return false;
     std::uint16_t header = read_u16(data + 6);

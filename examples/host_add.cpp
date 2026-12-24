@@ -525,6 +525,31 @@ int main(int argc, char** argv) {
             std::cerr << "zlib fatbin launch mismatch\n";
             return 1;
         }
+        struct FatbinWrapper {
+            std::uint32_t magic;
+            std::uint32_t version;
+            const void* data;
+            const void* unused;
+        } wrapper{0x466243B1u, 1, fatbin_bytes.data(), nullptr};
+        void** wrapped_fatbin = __cudaRegisterFatBinary(&wrapper);
+        static char wrapped_host;
+        __cudaRegisterFunction(wrapped_fatbin, &wrapped_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* wrapped_pointer = nullptr;
+        check(cudaMalloc(&wrapped_pointer, 8), "cudaMalloc");
+        std::uint32_t wrapped_seed[2] = {16, 18};
+        check(cudaMemcpy(wrapped_pointer, wrapped_seed, sizeof(wrapped_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t wrapped_count = 2;
+        void* wrapped_params[2] = {&wrapped_pointer, &wrapped_count};
+        check(cudaLaunchKernel(&wrapped_host, dim3(1), dim3(2), wrapped_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t wrapped_words[2] = {};
+        check(cudaMemcpy(wrapped_words, wrapped_pointer, sizeof(wrapped_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(wrapped_pointer), "cudaFree");
+        __cudaUnregisterFatBinary(wrapped_fatbin);
+        if (wrapped_words[0] != 17 || wrapped_words[1] != 19) {
+            std::cerr << "fatbin wrapper launch mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
