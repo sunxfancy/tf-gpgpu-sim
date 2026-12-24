@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Serialize divergent PTX branches within a warp and reconverge when the paths meet.
 - Issue at most one ready warp per cycle on grouped traces and PTX.
 - Place grouped CTAs on two SMs, each with its own L1, memory slot, and one-CTA capacity.
+- Load PTX kernel parameters and execute address conversion plus more integer arithmetic.
 
 ### Added
 

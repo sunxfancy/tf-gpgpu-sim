@@ -37,10 +37,23 @@ std::uint64_t read_reg(const Thread& thread, std::string name) {
     return it->second;
 }
 
-std::uint64_t operand(const Thread& thread, std::string text, unsigned tid) {
+bool special_reg(const std::string& text) {
+    return text == "%tid.x" || text == "%ntid.x" || text == "%ctaid.x" || text == "%nctaid.x";
+}
+
+std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
     if (text == "%tid.x") return tid;
+    if (text == "%ntid.x") return threads;
+    if (text == "%ctaid.x") return 0;
+    if (text == "%nctaid.x") return 1;
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
     return number(text);
+}
+
+std::string param_name(std::string text) {
+    if (text.size() < 3 || text.front() != '[' || text.back() != ']')
+        throw std::runtime_error("expected PTX parameter operand");
+    return text.substr(1, text.size() - 2);
 }
 
 std::string address_reg(std::string text) {
@@ -68,6 +81,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     unsigned threads = 0;
     std::unordered_map<std::uint64_t, std::uint32_t> memory;
     std::unordered_map<std::uint64_t, std::uint32_t> shared;
+    std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect_shared;
     std::vector<std::string> program;
@@ -75,6 +89,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) threads = static_cast<unsigned>(number(trim(line.substr(18))));
+        else if (line.rfind("// gpusim.param ", 0) == 0) {
+            std::istringstream in(line.substr(16));
+            std::string name, value;
+            if (!(in >> name >> value)) throw std::runtime_error("invalid gpusim.param line");
+            params[name] = number(value);
+        }
         else if (line.rfind("// gpusim.mem ", 0) == 0) {
             std::istringstream in(line.substr(14));
             std::string address, value;
@@ -95,7 +115,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
             expect.push_back({number(address), static_cast<std::uint32_t>(number(value))});
-        } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}") {
+        } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
+                   line != "(" && line != ")" && line != ");") {
             std::string name, rest;
             if (label_line(line, name, rest)) {
                 if (labels.count(name)) throw std::runtime_error("duplicate PTX label " + name);
@@ -216,18 +237,31 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
                 for (unsigned tid : active)
                     tpc[tid] = enabled(tid) ? found->second : pc + 1;
-            } else if (opcode == "mov.u32") {
+            } else if (opcode == "mov.u32" || opcode == "mov.u64") {
                 next(a); next(b);
                 for (unsigned tid : active)
-                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid);
+                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
                 inst.dest = {reg_id(a)};
-                if (!b.empty() && b[0] == '%' && b != "%tid.x") inst.src.push_back(reg_id(b));
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvta.to.global.u64") {
+                next(a); next(b);
+                for (unsigned tid : active)
+                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "ld.param.u32" || opcode == "ld.param.u64") {
+                next(a); next(b);
+                auto found = params.find(param_name(b));
+                if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + param_name(b));
+                for (unsigned tid : active)
+                    if (enabled(tid)) state[tid].reg[a] = found->second;
+                inst.dest = {reg_id(a)};
             } else if (opcode == "setp.ge.u32" || opcode == "setp.lt.u32" || opcode == "setp.eq.u32") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto lhs = operand(state[tid], b, tid);
-                    auto rhs = operand(state[tid], c, tid);
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
                     bool value = opcode == "setp.ge.u32" ? lhs >= rhs :
                                  opcode == "setp.lt.u32" ? lhs < rhs : lhs == rhs;
                     state[tid].reg[a] = value ? 1 : 0;
@@ -235,17 +269,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "mul.wide.u32" || opcode == "add.u64" || opcode == "add.u32" ||
-                       opcode == "sub.u64" || opcode == "and.b32" || opcode == "xor.b32") {
+            } else if (opcode == "mul.wide.u32" || opcode == "mul.lo.u32" || opcode == "add.u64" ||
+                       opcode == "add.u32" || opcode == "sub.u64" || opcode == "sub.u32" ||
+                       opcode == "and.b32" || opcode == "xor.b32" || opcode == "shl.b32" ||
+                       opcode == "shr.u32") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto lhs = operand(state[tid], b, tid);
-                    auto rhs = operand(state[tid], c, tid);
-                    if (opcode == "mul.wide.u32") state[tid].reg[a] = lhs * rhs;
-                    else if (opcode == "sub.u64") state[tid].reg[a] = lhs - rhs;
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
+                    if (opcode == "mul.wide.u32" || opcode == "mul.lo.u32") state[tid].reg[a] = lhs * rhs;
+                    else if (opcode == "sub.u64" || opcode == "sub.u32") state[tid].reg[a] = lhs - rhs;
                     else if (opcode == "and.b32") state[tid].reg[a] = lhs & rhs;
                     else if (opcode == "xor.b32") state[tid].reg[a] = lhs ^ rhs;
+                    else if (opcode == "shl.b32") state[tid].reg[a] = lhs << rhs;
+                    else if (opcode == "shr.u32") state[tid].reg[a] = lhs >> rhs;
                     else state[tid].reg[a] = lhs + rhs;
                 }
                 inst.dest = {reg_id(a)};
