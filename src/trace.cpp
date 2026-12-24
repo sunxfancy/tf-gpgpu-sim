@@ -7,12 +7,12 @@
 #include <limits>
 #include <stdexcept>
 
-std::vector<std::string> load_warps(const std::string& path) {
+std::vector<WarpTrace> load_trace(const std::string& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
-    std::vector<std::string> trace;
+    std::vector<WarpTrace> warps;
     if (std::filesystem::path(path).extension() == ".traceg") {
-        trace = read_traceg(file);
+        warps = read_traceg(file);
     } else {
         size_t total = 0;
         for (std::string line; std::getline(file, line);) {
@@ -23,9 +23,33 @@ std::vector<std::string> load_warps(const std::string& path) {
             total += line.size();
             if (total > (std::numeric_limits<int>::max()-3)/3)
                 throw std::runtime_error("Trace exceeds supported cycle range");
-            trace.push_back(line);
+            WarpTrace warp;
+            warp.warp = static_cast<unsigned>(warps.size());
+            warp.insts.reserve(line.size());
+            for (char kind : line) {
+                Instruction inst;
+                inst.kind = kind;
+                warp.insts.push_back(inst);
+            }
+            warps.push_back(std::move(warp));
         }
     }
-    if (trace.empty()) throw std::runtime_error("Empty trace");
-    return trace;
+    if (warps.empty()) throw std::runtime_error("Empty trace");
+    return warps;
+}
+
+std::vector<std::string> warp_kinds(const std::vector<WarpTrace>& warps) {
+    std::vector<std::string> kinds;
+    kinds.reserve(warps.size());
+    for (const auto& warp : warps) {
+        std::string line;
+        line.reserve(warp.insts.size());
+        for (const auto& inst : warp.insts) line.push_back(inst.kind);
+        kinds.push_back(std::move(line));
+    }
+    return kinds;
+}
+
+std::vector<std::string> load_warps(const std::string& path) {
+    return warp_kinds(load_trace(path));
 }
