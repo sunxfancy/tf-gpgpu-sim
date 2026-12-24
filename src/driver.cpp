@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
+#include "config.hpp"
 #include "driver.hpp"
 #include "ptx.hpp"
 #include "sim.hpp"
@@ -211,8 +212,14 @@ constexpr std::size_t kDeviceMemory = 1ull << 30;
 constexpr int kWarpSize = 32;
 constexpr int kMaxThreadsPerBlock = 1024;
 constexpr int kClockRateKHz = 1000000;
-constexpr int kMultiProcessorCount = 2;
+constexpr int kSharedMemPerBlock = 48 * 1024;
 constexpr char kDeviceName[] = "tf-gpgpu-sim";
+
+SimConfig device_config() {
+    const char* path = std::getenv("GPUSIM_CONFIG");
+    if (!path || !path[0]) return {};
+    return load_config(path);
+}
 
 CUresult cuDeviceGetName(char* name, int length, CUdevice device) {
     if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
@@ -236,7 +243,13 @@ CUresult cuDeviceGetAttribute(int* value, int attribute, CUdevice device) {
     if (attribute == 1) *value = kMaxThreadsPerBlock;
     else if (attribute == 10) *value = kWarpSize;
     else if (attribute == 13) *value = kClockRateKHz;
-    else if (attribute == 16) *value = kMultiProcessorCount;
+    else if (attribute == 16) {
+        try {
+            *value = device_config().sms;
+        } catch (const std::exception&) {
+            return CUDA_ERROR_INVALID_VALUE;
+        }
+    }
     else return CUDA_ERROR_INVALID_VALUE;
     return CUDA_SUCCESS;
 }
@@ -625,6 +638,23 @@ CUresult cuFuncGetAttribute(int* value, CUfunction_attribute attribute, CUfuncti
     }
 }
 
+CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, CUfunction function, int block_size, std::size_t dynamic_smem) {
+    if (!num_blocks || block_size <= 0 || block_size > kMaxThreadsPerBlock) return CUDA_ERROR_INVALID_VALUE;
+    int shared = 0;
+    if (cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, function) != CUDA_SUCCESS)
+        return CUDA_ERROR_INVALID_HANDLE;
+    if (static_cast<std::size_t>(shared) + dynamic_smem > static_cast<std::size_t>(kSharedMemPerBlock)) {
+        *num_blocks = 0;
+        return CUDA_SUCCESS;
+    }
+    try {
+        *num_blocks = device_config().ctas_per_sm;
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_SUCCESS;
+}
+
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
                         unsigned block_x, unsigned block_y, unsigned block_z,
@@ -664,7 +694,7 @@ CUresult cuLaunchKernel(CUfunction function,
                 memory.global[item.second.device + i] = source[i];
         }
         auto warps = run_ptx(found->second.module->path, &launch);
-        simulated_cycles += simulate_warps(warps, true, false, SimConfig{});
+        simulated_cycles += simulate_warps(warps, true, false, device_config());
         memory.global = std::move(launch.memory->global);
         for (const auto& item : managed_by_host) {
             auto* dest = static_cast<std::uint8_t*>(item.second.host);
@@ -995,7 +1025,11 @@ cudaError_t cudaGetDeviceProperties(cudaDeviceProp* properties, int device) {
     properties->warpSize = kWarpSize;
     properties->maxThreadsPerBlock = kMaxThreadsPerBlock;
     properties->clockRate = kClockRateKHz;
-    properties->multiProcessorCount = kMultiProcessorCount;
+    try {
+        properties->multiProcessorCount = device_config().sms;
+    } catch (const std::exception&) {
+        return remember(cudaErrorInvalidValue);
+    }
     return cudaSuccess;
 }
 
@@ -1197,6 +1231,45 @@ cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attributes, const void* fu
     attributes->localSizeBytes = static_cast<std::size_t>(local);
     attributes->maxThreadsPerBlock = threads;
     attributes->numRegs = regs;
+    return cudaSuccess;
+}
+
+cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, const void* function, int block_size, std::size_t dynamic_smem) {
+    auto found = kernels.find(function);
+    if (!num_blocks || found == kernels.end() || ensure_runtime() != cudaSuccess)
+        return remember(cudaErrorInvalidValue);
+    CUmodule module = cached_module(found->second.path);
+    if (!module) return remember(cudaErrorInvalidValue);
+    CUfunction entry = nullptr;
+    if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    return remember(cuOccupancyMaxActiveBlocksPerMultiprocessor(num_blocks, entry, block_size, dynamic_smem) == CUDA_SUCCESS
+                        ? cudaSuccess
+                        : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit) {
+    if (!min_grid_size || !block_size) return remember(cudaErrorInvalidValue);
+    int limit = block_size_limit > 0 ? block_size_limit : kMaxThreadsPerBlock;
+    if (limit > kMaxThreadsPerBlock) limit = kMaxThreadsPerBlock;
+    int best_blocks = -1;
+    int best_size = 0;
+    for (int size = (limit / kWarpSize) * kWarpSize; size >= kWarpSize; size -= kWarpSize) {
+        int blocks = 0;
+        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, function, size, dynamic_smem) != cudaSuccess)
+            return remember(cudaErrorInvalidValue);
+        if (blocks > best_blocks) {
+            best_blocks = blocks;
+            best_size = size;
+        }
+    }
+    if (best_blocks <= 0 || best_size == 0) return remember(cudaErrorInvalidValue);
+    try {
+        *min_grid_size = device_config().sms * best_blocks;
+    } catch (const std::exception&) {
+        return remember(cudaErrorInvalidValue);
+    }
+    *block_size = best_size;
     return cudaSuccess;
 }
 

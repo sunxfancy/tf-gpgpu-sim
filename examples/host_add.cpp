@@ -272,6 +272,11 @@ int main(int argc, char** argv) {
                                -1, nullptr, nullptr, nullptr, nullptr, nullptr);
         cudaFuncAttributes attributes{};
         check(cudaFuncGetAttributes(&attributes, &attr_host), "cudaFuncGetAttributes");
+        int active_blocks = 0;
+        int min_grid = 0;
+        int suggested = 0;
+        check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active_blocks, &attr_host, 32, 0), "cudaOccupancyMaxActiveBlocksPerMultiprocessor");
+        check(cudaOccupancyMaxPotentialBlockSize(&min_grid, &suggested, &attr_host, 0, 0), "cudaOccupancyMaxPotentialBlockSize");
         __cudaUnregisterFatBinary(attr_fatbin);
         CUcontext primary = nullptr;
         check(cuDevicePrimaryCtxRetain(&primary, 0), "cuDevicePrimaryCtxRetain");
@@ -281,6 +286,7 @@ int main(int argc, char** argv) {
         check(cuDevicePrimaryCtxRelease(0), "cuDevicePrimaryCtxRelease");
         if (regs != 11 || max_threads != 1024 || shared != 0 || loaded_words[0] != 5 || loaded_words[1] != 9 ||
             attributes.numRegs != 11 || attributes.maxThreadsPerBlock != 1024 || attributes.sharedSizeBytes != 0 ||
+            active_blocks != 1 || min_grid != 2 || suggested != 1024 ||
             popped != primary) {
             std::cerr << "function attribute mismatch\n";
             return 1;
