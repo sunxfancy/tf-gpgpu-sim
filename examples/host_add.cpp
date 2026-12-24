@@ -550,6 +550,45 @@ int main(int argc, char** argv) {
             std::cerr << "fatbin wrapper launch mismatch\n";
             return 1;
         }
+        std::vector<unsigned char> cubin_bytes(16 + 64 + 8, 0);
+        auto cput16 = [&](std::size_t at, std::uint16_t value) {
+            cubin_bytes[at] = static_cast<unsigned char>(value);
+            cubin_bytes[at + 1] = static_cast<unsigned char>(value >> 8);
+        };
+        auto cput32 = [&](std::size_t at, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) cubin_bytes[at + i] = static_cast<unsigned char>(value >> (8 * i));
+        };
+        auto cput64 = [&](std::size_t at, std::uint64_t value) {
+            cput32(at, static_cast<std::uint32_t>(value));
+            cput32(at + 4, static_cast<std::uint32_t>(value >> 32));
+        };
+        cput32(0, 0xBA55ED50u);
+        cput16(4, 1);
+        cput16(6, 16);
+        cput64(8, 64 + 8);
+        cput16(16, 2);
+        cput32(20, 64);
+        cput64(24, 8);
+        cubin_bytes.insert(cubin_bytes.end(), zlib_bytes.begin(), zlib_bytes.end());
+        void** joined_fatbin = __cudaRegisterFatBinary(cubin_bytes.data());
+        static char joined_host;
+        __cudaRegisterFunction(joined_fatbin, &joined_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* joined_pointer = nullptr;
+        check(cudaMalloc(&joined_pointer, 8), "cudaMalloc");
+        std::uint32_t joined_seed[2] = {20, 22};
+        check(cudaMemcpy(joined_pointer, joined_seed, sizeof(joined_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t joined_count = 2;
+        void* joined_params[2] = {&joined_pointer, &joined_count};
+        check(cudaLaunchKernel(&joined_host, dim3(1), dim3(2), joined_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t joined_words[2] = {};
+        check(cudaMemcpy(joined_words, joined_pointer, sizeof(joined_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(joined_pointer), "cudaFree");
+        __cudaUnregisterFatBinary(joined_fatbin);
+        if (joined_words[0] != 21 || joined_words[1] != 23) {
+            std::cerr << "concatenated fatbin launch mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

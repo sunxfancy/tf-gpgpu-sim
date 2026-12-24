@@ -125,6 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Decompress LZ4-compressed PTX entries in CUDA fatbinaries.
 - Decompress zlib-compressed PTX entries in CUDA fatbinaries.
 - Accept the CUDA fatbinary wrapper that nvcc passes to `__cudaRegisterFatBinary`.
+- Load PTX from a later fatbinary when earlier concatenated fatbinaries contain only cubin.
 
 ### Added
 

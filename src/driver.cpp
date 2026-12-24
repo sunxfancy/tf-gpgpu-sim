@@ -628,15 +628,15 @@ const void* fatbin_blob(const void* image) {
     return blob;
 }
 
-bool fatbin_ptx(const void* image, std::string& ptx) {
-    image = fatbin_blob(image);
-    const auto* data = static_cast<const unsigned char*>(image);
+bool fatbin_ptx_one(const unsigned char* data, std::string& ptx, std::size_t& consumed) {
+    consumed = 0;
     if (!data || read_u32(data) != 0xBA55ED50u) return false;
     std::uint16_t header = read_u16(data + 6);
     std::uint64_t size = read_u64(data + 8);
     if (header < 16) return false;
+    consumed = header + static_cast<std::size_t>(size);
     std::size_t pos = header;
-    std::size_t end = header + static_cast<std::size_t>(size);
+    std::size_t end = consumed;
     while (pos + 64 <= end) {
         std::uint16_t kind = read_u16(data + pos);
         std::uint32_t entry_header = read_u32(data + pos + 4);
@@ -670,6 +670,18 @@ bool fatbin_ptx(const void* image, std::string& ptx) {
             return ptx.find(".version") != std::string::npos;
         }
         pos += entry_header + static_cast<std::size_t>(payload);
+    }
+    return false;
+}
+
+bool fatbin_ptx(const void* image, std::string& ptx) {
+    image = fatbin_blob(image);
+    const auto* data = static_cast<const unsigned char*>(image);
+    while (data && read_u32(data) == 0xBA55ED50u) {
+        std::size_t consumed = 0;
+        if (fatbin_ptx_one(data, ptx, consumed)) return true;
+        if (!consumed) return false;
+        data += consumed;
     }
     return false;
 }
