@@ -338,6 +338,80 @@ bool label_line(const std::string& line, std::string& name, std::string& rest) {
     rest = trim(line.substr(colon + 1));
     return true;
 }
+
+unsigned global_width(const std::string& type) {
+    if (type == ".b8" || type == ".u8" || type == ".s8") return 1;
+    if (type == ".b16" || type == ".u16" || type == ".s16" || type == ".f16") return 2;
+    if (type == ".b32" || type == ".u32" || type == ".s32" || type == ".f32") return 4;
+    if (type == ".b64" || type == ".u64" || type == ".s64" || type == ".f64") return 8;
+    return 0;
+}
+
+bool take_prefix(std::string& line, const char* prefix) {
+    std::string text(prefix);
+    if (line.rfind(text, 0) != 0) return false;
+    if (line.size() > text.size() && line[text.size()] != ' ' && line[text.size()] != '\t') return false;
+    line = trim(line.substr(text.size()));
+    return true;
+}
+
+bool parse_global_decl(std::string line, PtxGlobal& out, bool& external) {
+    external = false;
+    if (!line.empty() && line.back() == ';') line.pop_back();
+    line = trim(line);
+    while (take_prefix(line, ".visible") || take_prefix(line, ".weak") || take_prefix(line, ".common")) {
+    }
+    if (take_prefix(line, ".extern")) external = true;
+    if (!take_prefix(line, ".global")) return false;
+    out = PtxGlobal{};
+    if (take_prefix(line, ".align")) {
+        std::istringstream align_in(line);
+        std::string align_text;
+        if (!(align_in >> align_text)) throw std::runtime_error("invalid PTX global alignment");
+        out.align = static_cast<unsigned>(number(align_text));
+        std::getline(align_in, line);
+        line = trim(line);
+    }
+    std::istringstream in(line);
+    std::string type;
+    if (!(in >> type)) throw std::runtime_error("invalid PTX global declaration");
+    out.width = global_width(type);
+    if (!out.align || !out.width) throw std::runtime_error("invalid PTX global declaration");
+    std::string name;
+    if (!(in >> name)) throw std::runtime_error("invalid PTX global declaration");
+    std::uint64_t count = 1;
+    auto bracket = name.find('[');
+    if (bracket != std::string::npos) {
+        auto close = name.find(']', bracket);
+        if (close == std::string::npos || close + 1 != name.size())
+            throw std::runtime_error("invalid PTX global declaration");
+        count = number(name.substr(bracket + 1, close - bracket - 1));
+        name = name.substr(0, bracket);
+    }
+    if (name.empty() || !count || count > (1u << 20)) throw std::runtime_error("invalid PTX global declaration");
+    out.name = name;
+    out.bytes = static_cast<std::size_t>(count) * out.width;
+    std::string rest;
+    std::getline(in, rest);
+    rest = trim(rest);
+    if (rest.empty()) return true;
+    if (rest[0] != '=') throw std::runtime_error("invalid PTX global initializer");
+    rest = trim(rest.substr(1));
+    if (!rest.empty() && rest.front() == '{') {
+        if (rest.back() != '}') throw std::runtime_error("invalid PTX global initializer");
+        rest = rest.substr(1, rest.size() - 2);
+        for (char& ch : rest) if (ch == ',') ch = ' ';
+    }
+    std::istringstream values(rest);
+    std::string item;
+    while (values >> item) out.init.push_back(number(item));
+    if (out.init.empty() || out.init.size() > count) throw std::runtime_error("invalid PTX global initializer");
+    return true;
+}
+
+std::uint64_t align_up(std::uint64_t address, std::uint64_t align) {
+    return (address + align - 1) / align * align;
+}
 }
 
 std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
@@ -364,6 +438,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::uint64_t shared_next = 0;
     std::uint64_t local_next = 0;
     std::uint64_t const_next = 0;
+    std::uint64_t global_next = 0x10000;
     std::string pending_entry;
     std::string kernel_name;
     if (launch && !launch->entry.empty()) kernel_name = launch->entry;
@@ -436,6 +511,37 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
             expect.push_back({number(address), number(value)});
+        } else if ([&] {
+            PtxGlobal decl;
+            bool external = false;
+            if (!parse_global_decl(line, decl, external)) return false;
+            if (external) return true;
+            if (symbols.count(decl.name)) throw std::runtime_error("invalid PTX global declaration");
+            std::uint64_t address = 0;
+            if (launch && launch->globals.count(decl.name)) {
+                address = launch->globals[decl.name];
+            } else if (launch && launch->memory && launch->memory->symbol.count(path + "\n" + decl.name)) {
+                address = launch->memory->symbol[path + "\n" + decl.name];
+            } else {
+                auto& next = launch && launch->memory ? launch->memory->symbol_next : global_next;
+                if (!next) next = 0x10000;
+                next = align_up(next, decl.align);
+                address = next;
+                next += decl.bytes;
+                if (launch && launch->memory) launch->memory->symbol[path + "\n" + decl.name] = address;
+            }
+            symbols[decl.name] = address;
+            bool fresh = true;
+            for (std::size_t i = 0; i < decl.bytes; ++i) {
+                if (memory.count(address + i)) fresh = false;
+            }
+            if (fresh) {
+                for (std::size_t i = 0; i < decl.bytes; ++i) memory[address + i] = 0;
+                for (std::size_t i = 0; i < decl.init.size(); ++i)
+                    store_bytes(memory, address + i * decl.width, decl.init[i], decl.width);
+            }
+            return true;
+        }()) {
         } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0 || line.rfind(".const", 0) == 0) {
             const bool shared_decl = line.rfind(".shared", 0) == 0;
             const bool const_decl = line.rfind(".const", 0) == 0;
@@ -2294,4 +2400,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     }
     if (launch && launch->memory) launch->memory->global = std::move(memory);
     return launched;
+}
+
+std::vector<PtxGlobal> ptx_module_globals(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("Cannot open PTX module");
+    std::vector<PtxGlobal> globals;
+    for (std::string line; std::getline(file, line);) {
+        line = trim(line);
+        PtxGlobal decl;
+        bool external = false;
+        if (!parse_global_decl(line, decl, external) || external) continue;
+        globals.push_back(std::move(decl));
+    }
+    return globals;
 }

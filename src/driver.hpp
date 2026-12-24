@@ -39,6 +39,8 @@ CUresult cuMemsetD8(CUdeviceptr device, unsigned char value, std::size_t bytes);
 CUresult cuMemsetD32(CUdeviceptr device, unsigned value, std::size_t count);
 CUresult cuModuleLoad(CUmodule* module, const char* path);
 CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name);
+CUresult cuModuleGetGlobal(CUdeviceptr* device, std::size_t* bytes, CUmodule module, const char* name);
+CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes);
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
                         unsigned block_x, unsigned block_y, unsigned block_z,
@@ -124,6 +126,13 @@ void** __cudaRegisterFatBinary(void* fatCubin);
 void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* deviceFun,
                             const char* deviceName, int threadLimit, void* tid, void* bid,
                             void* blockDim, void* gridDim, int* warpSize);
+void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char* deviceAddress, const char* deviceName,
+                       int ext, std::size_t size, int constant, int global);
 void __cudaUnregisterFatBinary(void** fatCubinHandle);
 cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
                              void** args, std::size_t shared_bytes, cudaStream_t stream);
+cudaError_t cudaGetSymbolAddress(void** device, const void* symbol);
+cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
+                               std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
+cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
+                                 std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyDeviceToHost);

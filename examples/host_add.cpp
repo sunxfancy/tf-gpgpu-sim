@@ -15,8 +15,8 @@ void check(int result, const char* what) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "Usage: cuda_host KERNEL.ptx\n";
+    if (argc < 3) {
+        std::cerr << "Usage: cuda_host KERNEL.ptx GLOBAL.ptx\n";
         return 2;
     }
     try {
@@ -137,6 +137,51 @@ int main(int argc, char** argv) {
         __cudaUnregisterFatBinary(fatbin);
         if (output[0] != 8 || output[1] != 10 || elapsed <= 0.0f) {
             std::cerr << "host result mismatch\n";
+            return 1;
+        }
+        CUmodule global_module = nullptr;
+        CUfunction bump = nullptr;
+        check(cuModuleLoad(&global_module, argv[2]), "cuModuleLoad");
+        check(cuModuleGetFunction(&bump, global_module, "bump"), "cuModuleGetFunction");
+        CUdeviceptr counter = 0;
+        std::size_t counter_bytes = 0;
+        check(cuModuleGetGlobal(&counter, &counter_bytes, global_module, "counter"), "cuModuleGetGlobal");
+        if (cuModuleGetGlobal(&counter, &counter_bytes, global_module, "missing") != CUDA_ERROR_NOT_FOUND) {
+            std::cerr << "missing global lookup mismatch\n";
+            return 1;
+        }
+        std::uint32_t start_value = 4;
+        check(cuMemcpyHtoD(counter, &start_value, sizeof(start_value)), "cuMemcpyHtoD");
+        check(cuLaunchKernel(bump, 1, 1, 1, 1, 1, 1, 0, nullptr, nullptr, nullptr), "cuLaunchKernel");
+        std::uint32_t bumped = 0;
+        check(cuMemcpyDtoH(&bumped, counter, sizeof(bumped)), "cuMemcpyDtoH");
+        CUdeviceptr copied = 0;
+        check(cuMemAlloc(&copied, 4), "cuMemAlloc");
+        check(cuMemcpyDtoD(copied, counter, 4), "cuMemcpyDtoD");
+        std::uint32_t copied_value = 0;
+        check(cuMemcpyDtoH(&copied_value, copied, sizeof(copied_value)), "cuMemcpyDtoH");
+        check(cuMemFree(copied), "cuMemFree");
+        check(cuModuleUnload(global_module), "cuModuleUnload");
+        if (counter_bytes != 4 || bumped != 7 || copied_value != 7) {
+            std::cerr << "module global mismatch\n";
+            return 1;
+        }
+        void** global_fatbin = __cudaRegisterFatBinary(argv[2]);
+        static char bump_host;
+        static char counter_host;
+        __cudaRegisterFunction(global_fatbin, &bump_host, const_cast<char*>("bump"), "bump",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        __cudaRegisterVar(global_fatbin, &counter_host, &counter_host, "counter", 0, 4, 0, 1);
+        std::uint32_t symbol_value = 4;
+        check(cudaMemcpyToSymbol(&counter_host, &symbol_value, sizeof(symbol_value)), "cudaMemcpyToSymbol");
+        void* symbol_address = nullptr;
+        check(cudaGetSymbolAddress(&symbol_address, &counter_host), "cudaGetSymbolAddress");
+        check(cudaLaunchKernel(&bump_host, dim3(1), dim3(1), nullptr, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t symbol_result = 0;
+        check(cudaMemcpyFromSymbol(&symbol_result, &counter_host, sizeof(symbol_result)), "cudaMemcpyFromSymbol");
+        __cudaUnregisterFatBinary(global_fatbin);
+        if (!symbol_address || symbol_result != 7) {
+            std::cerr << "symbol copy mismatch\n";
             return 1;
         }
         std::cout << "host_ok\n";

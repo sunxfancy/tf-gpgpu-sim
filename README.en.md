@@ -25,7 +25,7 @@ ctest --test-dir build --output-on-failure
 ./build/gpusim examples/contention.trace --verify
 ./build/gpusim examples/contention.traceg --verify --config examples/one-sm.config
 ./build/gpusim examples/add.launch --verify
-./build/cuda_host examples/runtime_add.ptx
+./build/cuda_host examples/runtime_add.ptx examples/module_global.ptx
 ```
 
 `examples/contention.trace` prints `cycles=9 issued=5 warps=2 energy=26 leakage=18 total_energy=44 l1_hit=0 l1_miss=0 l2_hit=0 dram=0`. `examples/contention.traceg` goes through coalescing, the L1 cache, the L2 cache, the interconnect, and DRAM and prints `cycles=61 issued=5 warps=2 energy=43 leakage=244 total_energy=287 l1_hit=1 l1_miss=2 l2_hit=1 dram=1`. With --verify, the simulator checks each cycle's issue mask, readiness times and memory slot release time against an independent scalar implementation. With `--dump`, it prints each warp's dynamic instruction order. A `.traceg` dump also prints the PC, mask, opcode, width and expanded addresses.

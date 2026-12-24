@@ -2,14 +2,26 @@
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
 #include "trace.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+// One module-scope `.global` declaration.
+struct PtxGlobal {
+    std::string name;
+    unsigned align = 1;
+    std::size_t bytes = 0;
+    unsigned width = 4;
+    std::vector<std::uint64_t> init;
+};
+
 // Device memory that survives across kernel launches.
 struct PtxMemory {
     std::unordered_map<std::uint64_t, std::uint8_t> global;
+    std::unordered_map<std::string, std::uint64_t> symbol;
+    std::uint64_t symbol_next = 0;
 };
 
 // Optional launch overrides. A missing field keeps the value from the PTX file.
@@ -21,6 +33,7 @@ struct PtxLaunch {
     std::unordered_map<std::string, std::uint64_t> params;
     PtxMemory* memory = nullptr;
     std::string entry;
+    std::unordered_map<std::string, std::uint64_t> globals;
 };
 
 // Execute the documented PTX subset and return the dynamic warp trace.
@@ -46,3 +59,5 @@ struct PtxLaunch {
 // Special registers: %tid, %ntid, %ctaid, %nctaid, %laneid, %warpid, %nwarpid.
 // Integer conversions: cvt.u64.u32, cvt.s64.s32, cvt.u32.u64, cvt.s32.s64.
 std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch = nullptr);
+// Read module-scope `.global` declarations from a PTX file.
+std::vector<PtxGlobal> ptx_module_globals(const std::string& path);

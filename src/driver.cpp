@@ -20,8 +20,14 @@ struct Param {
     unsigned bytes = 0;
 };
 
+struct GlobalVar {
+    CUdeviceptr address = 0;
+    std::size_t bytes = 0;
+};
+
 struct Module {
     std::string path;
+    std::unordered_map<std::string, GlobalVar> globals;
 };
 
 struct Function {
@@ -226,6 +232,24 @@ CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes) {
     }
 }
 
+CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) {
+    try {
+        if (!bytes) return CUDA_ERROR_INVALID_VALUE;
+        require_range(dst, bytes);
+        require_range(src, bytes);
+        std::vector<std::uint8_t> copy(bytes);
+        for (std::size_t i = 0; i < bytes; ++i) {
+            auto found = memory.global.find(src + i);
+            if (found == memory.global.end()) throw std::runtime_error("CUDA copy from uninitialized device memory");
+            copy[i] = found->second;
+        }
+        for (std::size_t i = 0; i < bytes; ++i) memory.global[dst + i] = copy[i];
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
 CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes) {
     try {
         if (!host) return CUDA_ERROR_INVALID_VALUE;
@@ -274,9 +298,39 @@ CUresult cuModuleLoad(CUmodule* module, const char* path) {
     if (!module || !path) return CUDA_ERROR_INVALID_VALUE;
     std::ifstream file(path);
     if (!file) return CUDA_ERROR_NOT_FOUND;
-    auto handle = reinterpret_cast<CUmodule>(next_handle++);
-    modules[handle] = Module{path};
-    *module = handle;
+    try {
+        Module loaded;
+        loaded.path = path;
+        for (const auto& decl : ptx_module_globals(path)) {
+            if (decl.bytes > kDeviceMemory - allocated_bytes()) return CUDA_ERROR_INVALID_VALUE;
+            next_address = (next_address + decl.align - 1) / decl.align * decl.align;
+            GlobalVar var{next_address, decl.bytes};
+            allocations[var.address] = var.bytes;
+            next_address += (decl.bytes + 255) & ~CUdeviceptr(255);
+            for (std::size_t i = 0; i < decl.bytes; ++i) memory.global[var.address + i] = 0;
+            for (std::size_t i = 0; i < decl.init.size(); ++i) {
+                auto value = decl.init[i];
+                for (unsigned byte = 0; byte < decl.width; ++byte)
+                    memory.global[var.address + i * decl.width + byte] = static_cast<std::uint8_t>(value >> (8 * byte));
+            }
+            loaded.globals[decl.name] = var;
+        }
+        auto handle = reinterpret_cast<CUmodule>(next_handle++);
+        modules[handle] = std::move(loaded);
+        *module = handle;
+        return CUDA_SUCCESS;
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+}
+
+CUresult cuModuleGetGlobal(CUdeviceptr* device, std::size_t* bytes, CUmodule module, const char* name) {
+    auto found = modules.find(module);
+    if (found == modules.end() || !name || (!device && !bytes)) return CUDA_ERROR_INVALID_VALUE;
+    auto symbol = found->second.globals.find(name);
+    if (symbol == found->second.globals.end()) return CUDA_ERROR_NOT_FOUND;
+    if (device) *device = symbol->second.address;
+    if (bytes) *bytes = symbol->second.bytes;
     return CUDA_SUCCESS;
 }
 
@@ -311,6 +365,8 @@ CUresult cuLaunchKernel(CUfunction function,
         PtxLaunch launch;
         launch.memory = &memory;
         launch.entry = found->second.name;
+        for (const auto& symbol : found->second.module->globals)
+            launch.globals[symbol.first] = symbol.second.address;
         launch.set_threads = true;
         launch.set_grid = true;
         launch.grid[0] = grid_x;
@@ -339,7 +395,13 @@ CUresult cuLaunchKernel(CUfunction function,
 }
 
 CUresult cuModuleUnload(CUmodule module) {
-    if (!modules.erase(module)) return CUDA_ERROR_INVALID_HANDLE;
+    auto found = modules.find(module);
+    if (found == modules.end()) return CUDA_ERROR_INVALID_HANDLE;
+    for (const auto& symbol : found->second.globals) {
+        for (std::size_t i = 0; i < symbol.second.bytes; ++i) memory.global.erase(symbol.second.address + i);
+        allocations.erase(symbol.second.address);
+    }
+    modules.erase(found);
     return CUDA_SUCCESS;
 }
 
@@ -629,6 +691,38 @@ struct Registered {
 };
 std::unordered_map<void**, std::string> fatbins;
 std::unordered_map<const void*, Registered> kernels;
+struct RegisteredVar {
+    std::string path;
+    std::string name;
+    std::size_t bytes = 0;
+};
+std::unordered_map<const void*, RegisteredVar> variables;
+std::unordered_map<std::string, CUmodule> loaded_modules;
+
+CUmodule cached_module(const std::string& path) {
+    auto found = loaded_modules.find(path);
+    if (found != loaded_modules.end()) return found->second;
+    CUmodule module = nullptr;
+    if (cuModuleLoad(&module, path.c_str()) != CUDA_SUCCESS) return nullptr;
+    loaded_modules[path] = module;
+    return module;
+}
+
+CUresult symbol_range(const void* symbol, std::size_t offset, std::size_t bytes, CUdeviceptr& address) {
+    auto found = variables.find(symbol);
+    if (found == variables.end() || !bytes || offset > found->second.bytes || bytes > found->second.bytes - offset)
+        return CUDA_ERROR_INVALID_VALUE;
+    if (ensure_runtime() != cudaSuccess) return CUDA_ERROR_INVALID_VALUE;
+    CUmodule module = cached_module(found->second.path);
+    if (!module) return CUDA_ERROR_NOT_FOUND;
+    CUdeviceptr base = 0;
+    std::size_t size = 0;
+    CUresult got = cuModuleGetGlobal(&base, &size, module, found->second.name.c_str());
+    if (got != CUDA_SUCCESS) return got;
+    if (offset > size || bytes > size - offset) return CUDA_ERROR_INVALID_VALUE;
+    address = base + offset;
+    return CUDA_SUCCESS;
+}
 }
 
 void** __cudaRegisterFatBinary(void* fatCubin) {
@@ -647,7 +741,22 @@ void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* de
     kernels[hostFun] = Registered{found->second, entry};
 }
 
+void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char*, const char* deviceName,
+                       int, std::size_t size, int, int global) {
+    auto found = fatbins.find(fatCubinHandle);
+    if (found == fatbins.end() || !hostVar || !deviceName || !global || !size) return;
+    variables[hostVar] = RegisteredVar{found->second, deviceName, size};
+}
+
 void __cudaUnregisterFatBinary(void** fatCubinHandle) {
+    auto found = fatbins.find(fatCubinHandle);
+    if (found != fatbins.end()) {
+        auto module = loaded_modules.find(found->second);
+        if (module != loaded_modules.end()) {
+            cuModuleUnload(module->second);
+            loaded_modules.erase(module);
+        }
+    }
     fatbins.erase(fatCubinHandle);
     delete fatCubinHandle;
 }
@@ -656,15 +765,39 @@ cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
                              void** args, std::size_t, cudaStream_t stream) {
     auto found = kernels.find(function);
     if (found == kernels.end() || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
-    CUmodule module = nullptr;
+    CUmodule module = cached_module(found->second.path);
+    if (!module) return cudaErrorInvalidValue;
     CUfunction entry = nullptr;
-    if (cuModuleLoad(&module, found->second.path.c_str()) != CUDA_SUCCESS) return cudaErrorInvalidValue;
-    if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS) {
-        cuModuleUnload(module);
+    if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS)
         return cudaErrorInvalidValue;
-    }
     CUresult launched = cuLaunchKernel(entry, grid.x, grid.y, grid.z, block.x, block.y, block.z,
                                        0, stream, args, nullptr);
-    cuModuleUnload(module);
     return launched == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaGetSymbolAddress(void** device, const void* symbol) {
+    if (!device) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    auto found = variables.find(symbol);
+    if (found == variables.end()) return remember(cudaErrorInvalidValue);
+    if (symbol_range(symbol, 0, found->second.bytes, address) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    *device = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
+                               std::size_t offset, cudaMemcpyKind kind) {
+    if (!src || kind != cudaMemcpyHostToDevice) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    if (symbol_range(symbol, offset, bytes, address) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
+    return remember(cuMemcpyHtoD(address, src, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
+                                 std::size_t offset, cudaMemcpyKind kind) {
+    if (!dst || kind != cudaMemcpyDeviceToHost) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    if (symbol_range(symbol, offset, bytes, address) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
+    return remember(cuMemcpyDtoH(dst, address, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }

@@ -143,6 +143,7 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
             if (kernel_path.is_relative()) kernel_path = base / kernel_path;
             PtxLaunch launch;
             launch.memory = &memory;
+            if (memory.symbol_next < next_address) memory.symbol_next = next_address;
             std::string key;
             while (in >> key) {
                 if (key == "threads") {
@@ -161,6 +162,8 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
                 }
             }
             kernels.push_back(run_ptx(kernel_path.string(), &launch));
+            if (memory.symbol_next > next_address)
+                next_address = (memory.symbol_next + 255) & ~std::uint64_t(255);
         } else if (op == "expect") {
             std::string name, offset_text, value_text;
             if (!(in >> name >> offset_text >> value_text)) throw std::runtime_error("invalid expect");
