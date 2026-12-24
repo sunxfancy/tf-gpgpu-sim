@@ -29,7 +29,7 @@ ctest --test-dir build --output-on-failure
 
 ## 实现边界
 
-src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责 trace 读取、程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。未实现 PTX/SASS 解码、缓存、DRAM、片上网络和独立寄存器记分牌。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
+src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。未实现 PTX/SASS 解码、缓存、DRAM、片上网络和独立寄存器记分牌。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
 
 
 ## Accel-Sim 输入

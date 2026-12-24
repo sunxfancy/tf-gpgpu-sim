@@ -8,9 +8,10 @@ C++17 reads dynamic warp instruction streams. TensorFlow expresses readiness and
 
 | Module | Current responsibility |
 |---|---|
-| [traceg.cpp](../src/traceg.cpp) | Reads grouped text and emits one dynamic instruction sequence per warp in encounter order. |
-| [main.cpp](../src/main.cpp) | Selects the input format, owns instruction cursors, cycle progression and termination, and implements the scalar reference transition. |
+| [trace.cpp](../src/trace.cpp) | Reads `.trace` and `.traceg` and emits one dynamic A/M sequence per warp. [traceg.cpp](../src/traceg.cpp) still parses the grouped text. |
+| [model.cpp](../src/model.cpp) | Holds the scalar cycle rules. `--verify` compares the graph output against this reference every cycle. |
 | [graph.cpp](../src/graph.cpp) | Uses the TensorFlow C ABI from C++ to build a graph and session for a fixed warp count and reuse them each cycle. |
+| [main.cpp](../src/main.cpp) | Parses arguments, owns instruction cursors, cycle progression and termination, and prints the result. |
 
 ## Cycle semantics
 

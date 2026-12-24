@@ -29,7 +29,7 @@ The sample prints `cycles=9 issued=5 warps=2`. With --verify, the simulator chec
 
 ## Implementation scope
 
-src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles trace input, program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. PTX/SASS decoding, caches, DRAM, interconnects and per-register scoreboarding are outside the current model. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
+src/trace.cpp reads both `.trace` and `.traceg`. src/model.cpp provides the scalar cycle reference. src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. Local verification uses the TensorFlow 2.10 CPU SDK. PTX/SASS decoding, caches, DRAM, interconnects and per-register scoreboarding are outside the current model. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
 
 
 ## Accel-Sim input

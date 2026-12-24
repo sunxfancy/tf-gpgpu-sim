@@ -8,9 +8,10 @@
 
 | 模块 | 当前职责 |
 |---|---|
-| [traceg.cpp](../src/traceg.cpp) | 读取分组文本，每个遇到的 warp 生成一条按动态顺序排列的指令序列。 |
-| [main.cpp](../src/main.cpp) | 选择输入格式，维护各 warp 的指令游标、当前周期与完成条件，提供独立的标量状态更新。 |
+| [trace.cpp](../src/trace.cpp) | 统一读取 `.trace` 与 `.traceg`，每个 warp 输出一条按动态顺序排列的 A/M 指令序列。[traceg.cpp](../src/traceg.cpp) 继续解析分组文本。 |
+| [model.cpp](../src/model.cpp) | 保存周期规则的标量实现。`--verify` 用它对照计算图的逐周期输出。 |
 | [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
+| [main.cpp](../src/main.cpp) | 解析参数，维护各 warp 的指令游标、当前周期与完成条件，并打印结果。 |
 
 ## 一个周期的含义
 
