@@ -3075,6 +3075,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" ||
                        opcode == "sust.1d.u32" || opcode == "sust.2d.u32" ||
                        opcode.rfind("suld.b.", 0) == 0 || opcode.rfind("sust.b.", 0) == 0 ||
+                       opcode.rfind("suld.p.", 0) == 0 || opcode.rfind("sust.p.", 0) == 0 ||
                        opcode.rfind("sured.", 0) == 0) {
                 const bool reduce = opcode.rfind("sured.", 0) == 0;
                 const bool load = opcode.rfind("suld.", 0) == 0;
@@ -3100,17 +3101,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             next(more);
                             coord += "," + more;
                         }
+                        if (!coord.empty() && coord.back() == ']') coord.pop_back();
+                        if (!coord.empty() && coord.front() == '[') coord.erase(coord.begin());
                         auto comma = coord.find(',');
-                        if (comma == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
-                        std::string inside = coord.substr(comma + 1);
-                        if (!inside.empty() && inside.back() == ']') inside.pop_back();
+                        std::string inside = coord;
+                        if (comma != std::string::npos) {
+                            std::string first = coord.substr(0, comma);
+                            while (!first.empty() && first.front() == ' ') first.erase(first.begin());
+                            if (!first.empty() && first.front() != '%' && first.front() != '{' &&
+                                first.front() != '-' && (first.front() < '0' || first.front() > '9'))
+                                inside = coord.substr(comma + 1);
+                        }
+                        while (!inside.empty() && (inside.front() == ' ' || inside.front() == ',')) inside.erase(inside.begin());
                         if (!inside.empty() && inside.front() == '{') inside.erase(inside.begin());
                         if (!inside.empty() && inside.back() == '}') inside.pop_back();
                         auto split = inside.find(',');
                         index_text = split == std::string::npos ? inside : inside.substr(0, split);
+                        while (!index_text.empty() && index_text.back() == ' ') index_text.pop_back();
                         if (two_d) {
                             if (split == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
                             y_text = inside.substr(split + 1);
+                            while (!y_text.empty() && y_text.front() == ' ') y_text.erase(y_text.begin());
                         }
                         next(value_text);
                     } else {
@@ -3833,6 +3844,74 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             state[tid].reg[dests[i]] = 0;
                     }
                 }
+            } else if (opcode.rfind("tld4.", 0) == 0 && opcode.find(".2d.") != std::string::npos &&
+                       opcode.find(".v4.") != std::string::npos) {
+                const bool float_tex = opcode.find(".v4.f32.") != std::string::npos;
+                const bool float_coord = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0;
+                std::vector<std::string> dests, coords;
+                parse_list(dests);
+                next(b);
+                if (!b.empty() && b.front() == '[') {
+                    std::string joined = b;
+                    while (joined.find(']') == std::string::npos) {
+                        std::string more;
+                        next(more);
+                        joined += "," + more;
+                    }
+                    if (!joined.empty() && joined.front() == '[') joined.erase(joined.begin());
+                    if (!joined.empty() && joined.back() == ']') joined.pop_back();
+                    auto comma = joined.find(',');
+                    std::string inside = joined;
+                    if (comma != std::string::npos) {
+                        std::string first = joined.substr(0, comma);
+                        while (!first.empty() && first.front() == ' ') first.erase(first.begin());
+                        if (!first.empty() && first.front() != '%' && first.front() != '{' &&
+                            first.front() != '-' && (first.front() < '0' || first.front() > '9'))
+                            inside = joined.substr(comma + 1);
+                    }
+                    for (char& ch : inside) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
+                    std::istringstream parts(inside);
+                    std::string item;
+                    while (parts >> item) coords.push_back(item);
+                } else {
+                    parse_list(coords);
+                }
+                if (dests.size() < 4 || coords.size() < 2) throw std::runtime_error("invalid PTX texture operand");
+                a = dests.front();
+                b = coords.front();
+                std::string y_text = coords[1];
+                inst.kind = 'T';
+                inst.width = 16;
+                for (const auto& dest : dests) {
+                    if (!dest.empty() && dest != "_" && dest[0] == '%') inst.dest.push_back(reg_id(dest));
+                }
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
+                if (!tex_width) throw std::runtime_error("tld4 needs gpusim.texwidth");
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    std::int64_t x = 0, y = 0;
+                    if (float_coord) {
+                        x = static_cast<std::int64_t>(float_operand(state[tid], b, tid, threads));
+                        y = static_cast<std::int64_t>(float_operand(state[tid], y_text, tid, threads));
+                    } else {
+                        x = static_cast<std::int64_t>(operand(state[tid], b, tid, threads));
+                        y = static_cast<std::int64_t>(operand(state[tid], y_text, tid, threads));
+                    }
+                    const std::int64_t xs[4] = {x, x + 1, x + 1, x};
+                    const std::int64_t ys[4] = {y, y, y + 1, y + 1};
+                    for (int i = 0; i < 4; ++i) {
+                        if (xs[i] < 0 || ys[i] < 0) throw std::runtime_error("PTX texture index is empty");
+                        auto index = static_cast<std::uint64_t>(ys[i]) * tex_width + static_cast<std::uint64_t>(xs[i]);
+                        inst.addresses.push_back(index * 4);
+                        auto found = texture.find(index);
+                        if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
+                        auto sampled = float_tex ? float_bits(static_cast<float>(found->second)) : found->second;
+                        if (dests[static_cast<std::size_t>(i)] != "_" && !dests[static_cast<std::size_t>(i)].empty() &&
+                            dests[static_cast<std::size_t>(i)][0] == '%')
+                            state[tid].reg[dests[static_cast<std::size_t>(i)]] = sampled;
+                    }
+                }
             } else if (opcode == "cvt.rna.tf32.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
@@ -4095,8 +4174,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "mov.b16" || opcode == "mov.u16" || opcode == "mov.s16" ||
                        opcode == "add.u16" || opcode == "add.s16" || opcode == "sub.u16" || opcode == "sub.s16" ||
-                       opcode == "mul.lo.u16" || opcode == "mul.lo.s16" || opcode == "mul.wide.u16" ||
-                       opcode == "mul.wide.s16" || opcode == "mad.lo.u16" || opcode == "mad.lo.s16" ||
+                       opcode == "mul.lo.u16" || opcode == "mul.lo.s16" ||
+                       opcode == "mul.wide.u16" ||
+                       opcode == "mul.wide.s16" || opcode == "mad.wide.u16" || opcode == "mad.wide.s16" ||
+                       opcode == "mad.lo.u16" || opcode == "mad.lo.s16" ||
                        opcode == "min.u16" || opcode == "min.s16" || opcode == "max.u16" || opcode == "max.s16" ||
                        opcode == "and.b16" || opcode == "or.b16" || opcode == "xor.b16" || opcode == "not.b16" ||
                        opcode == "shl.b16" || opcode == "shr.u16" || opcode == "shr.s16" ||
@@ -4111,7 +4192,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                    opcode.rfind("cvt.", 0) == 0;
                 std::string c, addend;
                 if (!unary) next(c);
-                if (opcode == "mad.lo.u16" || opcode == "mad.lo.s16") next(addend);
+                if (opcode == "mad.lo.u16" || opcode == "mad.lo.s16" ||
+                    opcode == "mad.wide.u16" || opcode == "mad.wide.s16") next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto raw = operand(state[tid], b, tid, threads);
@@ -4128,6 +4210,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     else if (opcode == "mul.wide.s16")
                         result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(lhs)) *
                                                             static_cast<std::int16_t>(rhs));
+                    else if (opcode == "mad.wide.u16")
+                        result = static_cast<std::uint32_t>(lhs) * rhs +
+                                 static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    else if (opcode == "mad.wide.s16") {
+                        auto product = static_cast<std::int32_t>(static_cast<std::int16_t>(lhs)) *
+                                       static_cast<std::int16_t>(rhs);
+                        result = static_cast<std::uint32_t>(
+                            product + static_cast<std::int32_t>(operand(state[tid], addend, tid, threads)));
+                    }
                     else if (opcode == "min.u16") result = std::min(lhs, rhs);
                     else if (opcode == "max.u16") result = std::max(lhs, rhs);
                     else if (opcode == "min.s16")
