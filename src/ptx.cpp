@@ -238,7 +238,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     ByteSpace constant;
     ByteSpace local;
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
+    std::unordered_map<std::uint64_t, std::uint64_t> surface;
     unsigned tex_width = 0;
+    unsigned surf_width = 0;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
@@ -281,6 +283,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             if (!(in >> x >> y >> value)) throw std::runtime_error("invalid gpusim.tex2 line");
             if (!tex_width) throw std::runtime_error("gpusim.tex2 needs gpusim.texwidth");
             texture[number(y) * tex_width + number(x)] = number(value);
+        } else if (line.rfind("// gpusim.surfwidth ", 0) == 0) {
+            surf_width = static_cast<unsigned>(number(trim(line.substr(20))));
+        } else if (line.rfind("// gpusim.surf2 ", 0) == 0) {
+            std::istringstream in(line.substr(16));
+            std::string x, y, value;
+            if (!(in >> x >> y >> value)) throw std::runtime_error("invalid gpusim.surf2 line");
+            if (!surf_width) throw std::runtime_error("gpusim.surf2 needs gpusim.surfwidth");
+            surface[number(y) * surf_width + number(x)] = number(value);
+        } else if (line.rfind("// gpusim.surf ", 0) == 0) {
+            std::istringstream in(line.substr(15));
+            std::string address, value;
+            if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.surf line");
+            surface[number(address)] = number(value);
         } else if (line.rfind("// gpusim.tex ", 0) == 0) {
             std::istringstream in(line.substr(14));
             std::string address, value;
@@ -854,6 +869,37 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" ||
+                       opcode == "sust.1d.u32" || opcode == "sust.2d.u32") {
+                const bool load = opcode.rfind("suld.", 0) == 0;
+                const bool two_d = opcode.find(".2d.") != std::string::npos;
+                std::string index_text, y_text, value_text;
+                if (load) next(a);
+                next(index_text);
+                if (two_d) next(y_text);
+                if (!load) next(value_text);
+                inst.kind = 'T';
+                inst.width = 4;
+                if (load) inst.dest = {reg_id(a)};
+                else if (!value_text.empty() && value_text[0] == '%') inst.src.push_back(reg_id(value_text));
+                if (!index_text.empty() && index_text[0] == '%') inst.src.push_back(reg_id(index_text));
+                if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto index = operand(state[tid], index_text, tid, threads);
+                    if (two_d) {
+                        if (!surf_width) throw std::runtime_error("surface 2d needs gpusim.surfwidth");
+                        index = operand(state[tid], y_text, tid, threads) * surf_width + index;
+                    }
+                    inst.addresses.push_back(index * 4);
+                    if (load) {
+                        auto found = surface.find(index);
+                        if (found == surface.end()) throw std::runtime_error("PTX surface index is empty");
+                        state[tid].reg[a] = found->second;
+                    } else {
+                        surface[index] = operand(state[tid], value_text, tid, threads);
+                    }
+                }
             } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32") {
                 next(a); next(b);
                 std::string y_text;

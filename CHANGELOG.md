@@ -75,6 +75,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `cp.async` copies from global memory into shared memory.
 - Add CUDA streams, asynchronous copies, and events timed from simulated cycles.
 - Map DRAM lines onto configurable memory channels.
+- Execute 1D and 2D surface loads and stores through the texture cache.
 
 ### Added
 
