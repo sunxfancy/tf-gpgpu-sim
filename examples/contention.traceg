@@ -1,0 +1,17 @@
+-accelsim tracer version = 5
+-enable lineinfo = 1
+#BEGIN_TB
+thread block = 0,0,0
+warp = 0
+insts = 3
+1 0000 3 1 R1 LDG 1 R2 4 0 100 104 0
+2 0010 3 1 R3 IADD 1 R1 0 0
+3 0020 3 0 STG 2 R2 R3 4 1 100 4 0
+#END_TB
+#BEGIN_TB
+thread block = 1,0,0
+warp = 0
+insts = 2
+1 0000 5 1 R1 LDG 1 R2 4 2 104 -4 0
+2 0010 5 0 EXIT 0 0 0
+#END_TB

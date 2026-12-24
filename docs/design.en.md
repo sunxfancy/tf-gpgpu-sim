@@ -1,0 +1,41 @@
+# Cycle model and Accel-Sim trace interface
+
+[中文](design.md) · [Build and run](../README.en.md)
+
+## Design and ownership
+
+C++17 reads dynamic warp instruction streams. TensorFlow expresses readiness and arbitration within a cycle. The graph makes dependencies between requests, grants and state updates explicit for cycle-by-cycle checks. The host CPU or GPU determines simulation throughput. The modeled architecture determines the reported cycle count.
+
+| Module | Current responsibility |
+|---|---|
+| [traceg.cpp](../src/traceg.cpp) | Reads grouped text and emits one dynamic instruction sequence per warp in encounter order. |
+| [main.cpp](../src/main.cpp) | Selects the input format, owns instruction cursors, cycle progression and termination, and implements the scalar reference transition. |
+| [graph.cpp](../src/graph.cpp) | Uses the TensorFlow C ABI from C++ to build a graph and session for a fixed warp count and reuse them each cycle. |
+
+## Cycle semantics
+
+Cycles start at zero. Inputs are the current cycle, next instruction class per warp, earliest issue cycle per warp and earliest release cycle of the shared memory-request slot. Class 0 marks an exhausted warp, 1 a compute instruction and 2 a memory instruction.
+
+1. All ready compute instructions may issue together. Their warps become ready the next cycle.
+2. The graph takes the minimum candidate index among ready memory requests, using warp encounter order. If the slot is available, the winning warp and slot both become available three cycles later.
+3. The graph returns an issue mask, updated readiness and the slot release time. C++ advances only the cursors of issuing warps. Reported cycles include the latency of the last instruction.
+
+If two warps request memory at cycle 0, the winner occupies the slot until cycle 3. The other warp can issue at cycle 3. All CTAs are treated as resident together. CTA coordinates and warp IDs identify input groups and do not determine physical SM placement.
+
+## Trace compatibility
+
+Plain text uses A/M for compute and memory. A file ending in `.traceg` selects the grouped reader for a single decompressed kernel, accepting tracer versions 3–5. It reads optional source lines, PCs, active masks, registers, SASS mnemonics and memory fields. It consumes list, base-stride and base-delta encodings using the mask where required. Only the zero/nonzero memory-width distinction feeds timing; addresses, registers and other metadata are discarded after parsing. The format reference is the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc).
+
+The entry point accepts one file. Decompress compressed inputs first. Multi-kernel command lists, binary tracez and v6 extensions remain outside the reader. Cache, coalescing or register-scoreboard models will require a richer parser output retaining per-lane addresses, widths and register dependencies.
+
+## Validation and performance plan
+
+Both CTest cases passed on Windows x64 with MSVC and the TensorFlow 2.10 CPU SDK. The synthetic grouped fixture contains two CTAs and exercises all three address encodings. It reports `cycles=9 issued=5 warps=2`. With `--verify`, both implementations receive identical inputs and their outputs are compared every cycle. Interoperability with real NVBit traces, cycle correlation with Accel-Sim or hardware, and R9700 performance remain unverified. [Grouped fixture](../examples/contention.traceg) · [Test definitions](../CMakeLists.txt)
+
+The host currently calls SessionRun once per cycle and reads back state. The next experiment should compare dynamic instruction counts and per-warp order on the same real trace, then measure single-instance latency and multi-configuration throughput separately. If host dispatch dominates, move multiple cycles into the graph. If arbitration dominates, implement a custom GPU operation behind the same input/output contract. CUDA is an option on NVIDIA. The R9700 path requires validation of the TensorFlow/ROCm and HIP custom-op toolchain. Whole-region XLA compilation also needs a suitable lowering or custom call. [TensorFlow custom ops](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom calls](https://openxla.org/xla/custom_call)
+
+## Related work
+
+- Accel-Sim adds a SASS trace frontend to a GPGPU-Sim-based performance model. This project adopts the frontend/backend separation and input format while defining its own timing rules. [Accel-Sim](https://accel-sim.github.io/)
+- Research on parallelizing GPGPU-Sim examines compute cores, clock domains and shared resources. It provides contention scenarios for parallelization experiments. [Parallelization study](https://drops.dagstuhl.de/storage/01oasics/oasics-vol141-parma-ditam2026/html/OASIcs.PARMA-DITAM.2026.6/OASIcs.PARMA-DITAM.2026.6.html)
+- GEM uses CUDA for RTL simulation and illustrates partitioning and synchronization choices. RTeAAL Sim expresses RTL simulation as sparse tensor algebra and evaluates its prototype on CPUs. Both model hardware at a finer granularity than the warp-level prototype here. [GEM](https://github.com/NVlabs/GEM) · [RTeAAL Sim](https://arxiv.org/abs/2601.18140)

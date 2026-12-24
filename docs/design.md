@@ -1,0 +1,41 @@
+# 周期模型与 Accel-Sim 接口设计
+
+[English](design.en.md) · [构建与运行](../README.md)
+
+## 设计目标与分层
+
+用 C++17 读取动态 warp 指令流，用 TensorFlow 表达同一周期内的就绪判断与资源仲裁。选择计算图是为了让候选请求、仲裁结果和状态更新之间的依赖可见，便于逐周期验证。宿主 CPU 或 GPU 决定仿真执行速度；目标架构的规则决定报告的模拟周期数。
+
+| 模块 | 当前职责 |
+|---|---|
+| [traceg.cpp](../src/traceg.cpp) | 读取分组文本，每个遇到的 warp 生成一条按动态顺序排列的指令序列。 |
+| [main.cpp](../src/main.cpp) | 选择输入格式，维护各 warp 的指令游标、当前周期与完成条件，提供独立的标量状态更新。 |
+| [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
+
+## 一个周期的含义
+
+周期从 0 开始。图输入为当前周期、各 warp 的下一条指令类别、各 warp 最早可发射的周期，以及共享访存槽最早可用的周期。指令类别 0 表示该 warp 已耗尽，1 表示计算，2 表示访存。
+
+1. 所有就绪的计算指令可同时发射，其 warp 在下一周期就绪。
+2. 就绪的访存请求按文件中的 warp 出现顺序仲裁。图对候选号取最小值；若槽在本周期可用，获准 warp 和槽均在三个周期后再次就绪。
+3. 图输出发射掩码、新的就绪周期和访存槽释放周期。C++ 只推进成功发射的 warp 游标。完成周期包含最后一条指令的延迟。
+
+例如，若两个 warp 在周期 0 请求访存，首个 warp 占用槽至周期 3，第二个 warp 可以在周期 3 当即发射。模型把所有 CTA 的 warp 同时视为常驻；CTA 坐标与 warp 编号用于读取分组，不决定实际 SM 放置。
+
+## Trace 兼容范围
+
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别；地址、寄存器等字段在读入后丢弃。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+
+当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
+
+## 验证与性能路线
+
+Windows x64、MSVC 和 TensorFlow 2.10 CPU SDK 下，两项 CTest 通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=9 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
+
+当前每周期调用一次 SessionRun 并回传状态。下一步可先用同一份真实 trace 检查动态指令数和每个 warp 的顺序，再分别测单实例耗时与多配置吞吐。若瓶颈来自主机调度，可将多周期循环移入图；若集中在仲裁，可保留相同输入输出契约并实现 GPU 自定义算子。NVIDIA 路径可用 CUDA；R9700 路径需先验证 TensorFlow/ROCm 与 HIP 算子工具链。若要求整个区域经 XLA 编译，还需提供对应的 lowering 或 custom call。[TensorFlow 自定义算子](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom call](https://openxla.org/xla/custom_call)
+
+## 相关工作
+
+- Accel-Sim 在 GPGPU-Sim 性能模型上加入 SASS trace 前端。项目借鉴前后端分离并复用输入格式，当前时序规则由本项目独立定义。[Accel-Sim 项目](https://accel-sim.github.io/)
+- GPGPU-Sim 并行化研究讨论计算核心、时钟域与共享资源的并行边界，可用于选择性能实验的争用场景。[并行化研究](https://drops.dagstuhl.de/storage/01oasics/oasics-vol141-parma-ditam2026/html/OASIcs.PARMA-DITAM.2026.6/OASIcs.PARMA-DITAM.2026.6.html)
+- GEM 用 CUDA 加速 RTL 仿真，可参考其分区和同步设计。RTeAAL Sim 用稀疏张量代数表达 RTL 仿真，其原型在 CPU 上评估。两项工作的建模粒度均低于本项目的 warp 级模型。[GEM](https://github.com/NVlabs/GEM) · [RTeAAL Sim](https://arxiv.org/abs/2601.18140)
