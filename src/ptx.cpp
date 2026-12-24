@@ -368,7 +368,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 next(a); next(b);
                 const bool local = opcode == "ld.shared.u32";
                 const bool cached_const = opcode == "ld.const.u32" || opcode == "ld.const.f32";
-                inst.kind = local ? 'S' : 'M';
+                inst.kind = local ? 'S' : cached_const ? 'C' : 'M';
                 inst.width = 4;
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(address_reg(b)));

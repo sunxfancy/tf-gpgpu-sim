@@ -25,13 +25,14 @@
 6. 合并后的线进入 4 路全相联 L1。命中每条线 3 周期。未命中先查两个 SM 共享的 8 路全相联 L2：去程 4 周期，L2 命中 8 周期，回程 4 周期。L2 未命中再访问 4 个 DRAM bank：已打开的行 10 周期，需要打开新行 30 周期。没有地址的 `.trace` 访存仍占用 3 个周期。
 7. 共享内存按 32 个 bank、每字 4 字节计。延迟等于同一 bank 上不同地址的最大个数，至少 1 周期。同一地址的多个线程按广播计一次。共享访存不占用全局访存槽。
 8. `bar.sync` 让 warp 等到同一 CTA 中尚未结束的 warp 都到达同一屏障后再继续。屏障本身占 1 周期。
-9. 分组 trace 和 PTX 使用两个 SM。每个 SM 每个周期按轮询选择一个已就绪的 warp 发射，并各自保有 L1 和访存槽。每个 SM 同时只接纳一个 CTA；多出来的 CTA 等到有 SM 空出后再进入。普通 `.trace` 仍允许所有就绪 warp 在同一周期发射，并共用一个访存槽。
+9. 常量加载进入每个 SM 自己的常量缓存：4 路全相联，每线 64 字节。命中 2 周期。未命中支付去程 4 周期、DRAM 行延迟和回程 4 周期。常量加载不占用全局访存槽。
+10. 分组 trace 和 PTX 使用两个 SM。每个 SM 每个周期按轮询选择一个已就绪的 warp 发射，并各自保有 L1 和访存槽。每个 SM 同时只接纳一个 CTA；多出来的 CTA 等到有 SM 空出后再进入。普通 `.trace` 仍允许所有就绪 warp 在同一周期发射，并共用一个访存槽。
 
 例如，若同一 SM 上两个 warp 在周期 0 请求访存，首个 warp 占用该 SM 的槽。不同 SM 可以在同一周期各自发射一条访存。
 
 ## Trace 兼容范围
 
-简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mov.u64`、`mov.f32`、`cvt.f32.u32`、`cvt.u32.f32`、`cvta.to.global.u64`、`ld.param.u32`、`ld.param.u64`、`mul.wide.u32`、`mul.lo.u32`、`add.u64`、`add.u32`、`sub.u64`、`sub.u32`、`add.f32`、`sub.f32`、`mul.f32`、`div.f32`、`and.b32`、`xor.b32`、`shl.b32`、`shr.u32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`setp.ge.f32`、`setp.lt.f32`、`setp.eq.f32`、`bra`、`ld.global.u32`、`ld.global.f32`、`st.global.u32`、`st.global.f32`、`ld.shared.u32`、`st.shared.u32`、`ld.const.u32`、`ld.const.f32`、`atom.global.add.u32`、`atom.shared.add.u32`、`bar.sync` 和 `exit`。常量内存由 `// gpusim.const` 初始化，常量加载目前走与全局访存相同的缓存时序。原子加在同一 warp 内按线程顺序执行，并返回旧值。参数值由 `// gpusim.param` 提供。同一 warp 内线程走到不同 PC 时，先执行较低的 PC，再执行另一条路径，并在 PC 重新一致后汇合。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mov.u64`、`mov.f32`、`cvt.f32.u32`、`cvt.u32.f32`、`cvta.to.global.u64`、`ld.param.u32`、`ld.param.u64`、`mul.wide.u32`、`mul.lo.u32`、`add.u64`、`add.u32`、`sub.u64`、`sub.u32`、`add.f32`、`sub.f32`、`mul.f32`、`div.f32`、`and.b32`、`xor.b32`、`shl.b32`、`shr.u32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`setp.ge.f32`、`setp.lt.f32`、`setp.eq.f32`、`bra`、`ld.global.u32`、`ld.global.f32`、`st.global.u32`、`st.global.f32`、`ld.shared.u32`、`st.shared.u32`、`ld.const.u32`、`ld.const.f32`、`atom.global.add.u32`、`atom.shared.add.u32`、`bar.sync` 和 `exit`。常量内存由 `// gpusim.const` 初始化。原子加在同一 warp 内按线程顺序执行，并返回旧值。参数值由 `// gpusim.param` 提供。同一 warp 内线程走到不同 PC 时，先执行较低的 PC，再执行另一条路径，并在 PC 重新一致后汇合。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
 
 当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
 

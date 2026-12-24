@@ -4,13 +4,15 @@
 #include "step.hpp"
 #include <vector>
 
-// kind must be 'A', 'M', 'S', or 'B'. These return 1, 2, 3, and 4.
+// kind must be 'A', 'M', 'S', 'B', or 'C'. These return 1, 2, 3, 4, and 5.
 // Any other character throws std::runtime_error.
 int opcode_from_kind(char kind);
 
-// opcode[i]: 0 exhausted, 1 compute, 2 global memory, 3 shared memory, 4 barrier.
+// opcode[i]: 0 exhausted, 1 compute, 2 global memory, 3 shared memory, 4 barrier,
+// 5 constant memory.
 // Ready compute and barrier warps issue together and become ready at cycle + 1.
-// Ready shared-memory warps issue together and become ready at cycle + mem_latency[i].
+// Ready shared-memory and constant-memory warps issue together and become ready
+// at cycle + mem_latency[i].
 // Ready global-memory requests arbitrate by ascending warp index within one SM.
 // The winner and that SM's slot both become ready at cycle + mem_latency[i]
 // when memory_free[i] <= cycle. memory_free and sm are indexed by warp.

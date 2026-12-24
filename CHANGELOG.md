@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Send L1 misses through a shared 8-line L2 before DRAM.
 - Execute global and shared atomic adds in the PTX subset.
 - Execute f32 arithmetic and constant-memory loads in the PTX subset.
+- Give each SM a 4-line constant cache for constant-memory loads.
 
 ### Added
 

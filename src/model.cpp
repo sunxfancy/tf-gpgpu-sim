@@ -9,6 +9,7 @@ int opcode_from_kind(char kind) {
     if (kind == 'M') return 2;
     if (kind == 'S') return 3;
     if (kind == 'B') return 4;
+    if (kind == 'C') return 5;
     throw std::runtime_error("invalid instruction kind");
 }
 
@@ -29,7 +30,7 @@ Step scalar_step(int cycle,
             latency = mem_latency[i];
             for (size_t other = 0; other < sm.size(); ++other)
                 if (sm[other] == sm[i]) result.memory_free[other] = cycle + latency;
-        } else if (opcode[i] == 3) {
+        } else if (opcode[i] == 3 || opcode[i] == 5) {
             latency = mem_latency[i];
         } else if (opcode[i] != 1 && opcode[i] != 4) {
             continue;

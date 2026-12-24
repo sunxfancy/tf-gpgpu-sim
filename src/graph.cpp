@@ -92,12 +92,13 @@ struct CycleGraph::Impl {
         auto latency = input("mem_latency", false), sm = input("sm", false);
         inputs = {cycle, opcode, ready, free, latency, sm};
         auto zero = number("zero", 0), one = number("one", 1), two = number("two", 2);
-        auto three = number("three", 3), four = number("four", 4);
+        auto three = number("three", 3), four = number("four", 4), five = number("five", 5);
         auto eligible = node("LessEqual","eligible",{ready,cycle});
         auto alu = node("Equal","alu",{opcode,one});
         auto mem = node("Equal","mem",{opcode,two});
         auto shared = node("Equal","shared",{opcode,three});
         auto barrier = node("Equal","barrier",{opcode,four});
+        auto constant = node("Equal","constant",{opcode,five});
         auto request = node("LogicalAnd","request",{eligible,mem});
         auto available = node("LessEqual","available",{free,cycle});
         std::vector<Port> grants;
@@ -117,14 +118,16 @@ struct CycleGraph::Impl {
         auto grant = concat(grants);
         auto issue_alu = node("LogicalAnd","issue_alu",{alu,eligible});
         auto issue_shared = node("LogicalAnd","issue_shared",{shared,eligible});
+        auto issue_constant = node("LogicalAnd","issue_constant",{constant,eligible});
         auto issue_barrier = node("LogicalAnd","issue_barrier",{barrier,eligible});
         auto issue_local = node("LogicalOr","issue_local",{issue_alu,issue_barrier});
-        auto issue_open = node("LogicalOr","issue_open",{issue_local,issue_shared});
+        auto issue_cached = node("LogicalOr","issue_cached",{issue_shared,issue_constant});
+        auto issue_open = node("LogicalOr","issue_open",{issue_local,issue_cached});
         auto issue = node("LogicalOr","issued",{issue_open,grant});
         auto next = node("AddV2","next_cycle",{cycle,one});
         auto mem_done = node("AddV2","memory_completion",{cycle,latency});
         auto local_ready = node("SelectV2","local_ready",{issue_local,next,ready});
-        auto timed = node("LogicalOr","timed_issue",{grant,issue_shared});
+        auto timed = node("LogicalOr","timed_issue",{grant,issue_cached});
         auto next_ready = node("SelectV2","next_ready",{timed,mem_done,local_ready});
         auto next_free = free;
         for (int j = 0; j < n; ++j) {
