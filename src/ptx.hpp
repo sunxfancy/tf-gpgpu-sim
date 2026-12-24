@@ -20,6 +20,7 @@ struct PtxLaunch {
     unsigned grid[3] = {1, 1, 1};
     std::unordered_map<std::string, std::uint64_t> params;
     PtxMemory* memory = nullptr;
+    std::string entry;
 };
 
 // Execute the documented PTX subset and return the dynamic warp trace.

@@ -251,6 +251,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::uint64_t const_next = 0;
     std::string pending_entry;
     std::string kernel_name;
+    if (launch && !launch->entry.empty()) kernel_name = launch->entry;
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) {
@@ -339,7 +340,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             auto space = name.find_last_of(" \t");
             if (space != std::string::npos) name = name.substr(space + 1);
             pending_entry = name;
-            if (line.find(".entry") != std::string::npos) kernel_name = name;
+            if (line.find(".entry") != std::string::npos && (!launch || launch->entry.empty()))
+                kernel_name = name;
         } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
                    line != "(" && line != ")" && line != ");") {
             std::string name, rest;

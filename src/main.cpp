@@ -23,7 +23,6 @@
 #include <unordered_set>
 #include <vector>
 
-namespace {
 void dump_trace(const std::vector<WarpTrace>& warps) {
     size_t total = 0;
     for (const auto& warp : warps) total += warp.insts.size();
@@ -366,8 +365,8 @@ int simulate(const char* path, bool verify, bool dump, const SimConfig& config) 
     simulate_warps(warps, verify, dump, config);
     return 0;
 }
-}
 
+#ifndef GPUSIM_NO_MAIN
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::cerr << "Usage: gpusim TRACE [--verify] [--dump] [--config FILE]\n";
@@ -391,3 +390,4 @@ int main(int argc, char** argv) {
     }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }
+#endif

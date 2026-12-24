@@ -59,6 +59,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Give division and remainder a 4-cycle special-function latency.
 - Delay issue when source registers collide on a register-file bank.
 - Execute wide multiply-add, bit counting, bit field, byte permute, reciprocal, square root, and non-coherent global loads.
+- Add a CUDA driver subset that host programs can call to allocate, copy, launch PTX, and read results.
 
 ### Added
 
