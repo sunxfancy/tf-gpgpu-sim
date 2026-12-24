@@ -86,6 +86,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `mad.hi` and additional double-precision operations.
 - Execute carry and borrow arithmetic.
 - Execute 64-bit carry arithmetic and `madc`.
+- Execute `slct`, `copysign`, and `testp`.
 
 ### Added
 

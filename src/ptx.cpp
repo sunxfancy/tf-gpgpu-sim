@@ -839,6 +839,58 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 };
                 inst.src.push_back(reg_id(pred_name(b)));
                 if (!c.empty()) inst.src.push_back(reg_id(pred_name(c)));
+            } else if (opcode == "copysign.f32" || opcode == "copysign.f64") {
+                next(a); next(b); next(c);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "copysign.f32")
+                        state[tid].reg[a] = float_bits(std::copysign(float_operand(state[tid], c, tid, threads),
+                                                                     float_operand(state[tid], b, tid, threads)));
+                    else
+                        state[tid].reg[a] = double_bits(std::copysign(double_operand(state[tid], c, tid, threads),
+                                                                      double_operand(state[tid], b, tid, threads)));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode.rfind("testp.", 0) == 0) {
+                next(a); next(b);
+                const bool wide = opcode.find(".f64") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    double value = wide ? double_operand(state[tid], b, tid, threads)
+                                        : float_operand(state[tid], b, tid, threads);
+                    bool result = false;
+                    if (opcode.find(".finite.") != std::string::npos) result = std::isfinite(value);
+                    else if (opcode.find(".infinite.") != std::string::npos) result = std::isinf(value);
+                    else if (opcode.find(".number.") != std::string::npos) result = !std::isnan(value);
+                    else if (opcode.find(".notanumber.") != std::string::npos) result = std::isnan(value);
+                    else if (opcode.find(".normal.") != std::string::npos) result = std::isnormal(value);
+                    else if (opcode.find(".subnormal.") != std::string::npos)
+                        result = std::fpclassify(value) == FP_SUBNORMAL;
+                    else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    state[tid].reg[a] = result ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode.rfind("slct.", 0) == 0) {
+                next(a); next(b); next(c);
+                std::string select;
+                next(select);
+                const bool float_select = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0;
+                const bool float_dest = opcode.find(".f32.") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool take_first = float_select ? float_operand(state[tid], select, tid, threads) >= 0.0f
+                                                   : static_cast<std::int32_t>(operand(state[tid], select, tid, threads)) >= 0;
+                    const std::string& chosen = take_first ? b : c;
+                    state[tid].reg[a] = float_dest ? float_bits(float_operand(state[tid], chosen, tid, threads))
+                                                   : operand(state[tid], chosen, tid, threads);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!select.empty() && select[0] == '%') inst.src.push_back(reg_id(select));
             } else if (opcode == "selp.u32" || opcode == "selp.s32" || opcode == "selp.b32" ||
                        opcode == "selp.u64" || opcode == "selp.f32") {
                 next(a); next(b); next(c);
