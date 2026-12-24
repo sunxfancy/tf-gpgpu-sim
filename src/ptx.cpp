@@ -425,6 +425,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::vector<std::size_t> tpc(threads, start_pc);
     std::vector<std::vector<std::size_t>> returns(threads);
     std::vector<char> warp_done(warps.size(), 0);
+    std::vector<char> signaled_barrier(warps.size(), 0);
+    std::vector<unsigned> signaled_id(warps.size(), 0);
+    std::vector<unsigned> red_count(warps.size(), 0);
+    std::vector<std::string> red_dest(warps.size());
     std::vector<char> at_barrier(warps.size(), 0);
     std::vector<unsigned> barrier_id(warps.size(), 0);
     int steps = 0;
@@ -434,26 +438,38 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
         if (!any) break;
         if (++steps > 1000000) throw std::runtime_error("PTX kernel exceeded step limit");
 
-        bool arrived = false;
+        bool released = false;
         for (unsigned w = 0; w < warps.size(); ++w) {
             if (warp_done[w] || !at_barrier[w]) continue;
             bool ready = true;
             for (unsigned other = 0; other < warps.size(); ++other) {
                 if (warp_done[other]) continue;
-                if (!at_barrier[other] || barrier_id[other] != barrier_id[w]) ready = false;
+                bool waiting = at_barrier[other] && barrier_id[other] == barrier_id[w];
+                bool signaled = signaled_barrier[other] && signaled_id[other] == barrier_id[w];
+                if (!waiting && !signaled) ready = false;
             }
             if (!ready) continue;
-            arrived = true;
+            released = true;
+            unsigned popc = 0;
+            for (unsigned other = 0; other < warps.size(); ++other) popc += red_count[other];
             for (unsigned other = 0; other < warps.size(); ++other) {
-                if (warp_done[other] || !at_barrier[other] || barrier_id[other] != barrier_id[w]) continue;
+                if (warp_done[other]) continue;
+                if (signaled_barrier[other] && signaled_id[other] == barrier_id[w]) signaled_barrier[other] = 0;
+                if (!at_barrier[other] || barrier_id[other] != barrier_id[w]) continue;
                 at_barrier[other] = 0;
                 unsigned base = other * 32;
                 unsigned lanes = std::min(32u, threads - base);
-                for (unsigned lane = 0; lane < lanes; ++lane)
-                    if (!state[base + lane].done) tpc[base + lane] += 1;
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    unsigned tid = base + lane;
+                    if (state[tid].done) continue;
+                    if (!red_dest[other].empty()) state[tid].reg[red_dest[other]] = popc;
+                    tpc[tid] += 1;
+                }
+                red_dest[other].clear();
+                red_count[other] = 0;
             }
         }
-        if (arrived) continue;
+        if (released) continue;
 
         for (unsigned w = 0; w < warps.size(); ++w) {
             if (warp_done[w] || at_barrier[w]) continue;
@@ -1289,15 +1305,38 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
                 inst.kind = 'A';
-            } else if (opcode == "bar.sync") {
-                next(a);
+            } else if (opcode == "bar.sync" || opcode == "bar.arrive" || opcode == "bar.red.popc.u32") {
+                std::string dest, pred, barrier_text;
+                if (opcode == "bar.red.popc.u32") {
+                    next(dest); next(barrier_text); next(pred);
+                } else {
+                    next(barrier_text);
+                }
                 for (unsigned lane = 0; lane < lanes; ++lane) {
                     unsigned tid = base + lane;
                     if (!state[tid].done && tpc[tid] != pc)
                         throw std::runtime_error("divergent PTX barrier");
                 }
+                inst.barrier = static_cast<unsigned>(number(barrier_text));
+                if (opcode == "bar.arrive") {
+                    inst.kind = 'A';
+                    signaled_barrier[w] = 1;
+                    signaled_id[w] = inst.barrier;
+                    for (unsigned tid : active)
+                        if (!state[tid].done) tpc[tid] = pc + 1;
+                    warps[w].insts.push_back(std::move(inst));
+                    continue;
+                }
                 inst.kind = 'B';
-                inst.barrier = static_cast<unsigned>(number(a));
+                if (opcode == "bar.red.popc.u32") {
+                    unsigned count = 0;
+                    for (unsigned tid : active)
+                        if (read_reg(state[tid], pred)) ++count;
+                    red_count[w] = count;
+                    red_dest[w] = dest;
+                    inst.dest = {reg_id(dest)};
+                    inst.src.push_back(reg_id(pred));
+                }
                 warps[w].insts.push_back(std::move(inst));
                 at_barrier[w] = 1;
                 barrier_id[w] = warps[w].insts.back().barrier;

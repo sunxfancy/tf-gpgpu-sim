@@ -133,9 +133,15 @@ bool barrier_released(const std::vector<WarpTrace>& warps, const std::vector<int
     for (size_t other = 0; other < warps.size(); ++other) {
         if (!same_cta(warps[warp], warps[other])) continue;
         if (static_cast<size_t>(pc[other]) >= warps[other].insts.size()) continue;
-        if (!waiting_at_barrier(warps[other], pc[other]) ||
-            warps[other].insts[pc[other]].barrier != id)
-            return false;
+        if (waiting_at_barrier(warps[other], pc[other]) &&
+            warps[other].insts[pc[other]].barrier == id)
+            continue;
+        bool signaled = false;
+        for (int index = 0; index < pc[other]; ++index) {
+            const auto& prior = warps[other].insts[index];
+            if (prior.opcode == "bar.arrive" && prior.barrier == id) signaled = true;
+        }
+        if (!signaled) return false;
     }
     return true;
 }
