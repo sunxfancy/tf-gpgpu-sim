@@ -47,6 +47,19 @@ void dump_trace(const std::vector<WarpTrace>& warps) {
     }
 }
 
+int operand_delay(const Instruction& inst, int banks) {
+    if (!inst.grouped || banks <= 0) return 0;
+    std::vector<int> reads(static_cast<size_t>(banks), 0);
+    std::unordered_set<unsigned> seen;
+    for (unsigned reg : inst.src) {
+        if (!seen.insert(reg).second) continue;
+        reads[reg % static_cast<unsigned>(banks)] += 1;
+    }
+    int worst = 0;
+    for (int count : reads) worst = std::max(worst, count);
+    return worst > 1 ? worst - 1 : 0;
+}
+
 int register_ready(const Instruction& inst, const std::unordered_map<unsigned, int>& board) {
     int ready = 0;
     auto consider = [&](unsigned reg) {
@@ -147,6 +160,9 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<int> icache_done(sms, 0);
     std::vector<std::uint64_t> icache_line(sms, 0);
     std::vector<char> icache_fill(sms, 0);
+    std::vector<int> collect_pc(n, -1);
+    std::vector<int> collect_for(n, -1);
+    std::vector<int> collect_done(n, 0);
     L2Cache l2(config.l2_lines, config.l2_banks);
     Dram dram(config.dram_banks);
     Interconnect xbar;
@@ -241,6 +257,19 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                 }
             }
             mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram, xbar);
+            // A source-register bank conflict delays operand collection before issue.
+            if (grouped && opcode[i] && cycle >= ready[i]) {
+                int delay = operand_delay(inst, config.reg_banks);
+                int here = static_cast<int>(pc[i]);
+                if (delay > 0 && collect_pc[i] != here) {
+                    if (collect_for[i] != here) {
+                        collect_for[i] = here;
+                        collect_done[i] = cycle + delay;
+                    }
+                    if (cycle < collect_done[i]) opcode[i] = 0;
+                    else collect_pc[i] = here;
+                }
+            }
         }
         // Each SM issues at most one ready warp per cycle, round-robin.
         // Plain traces keep the earlier rule that every ready warp may issue.

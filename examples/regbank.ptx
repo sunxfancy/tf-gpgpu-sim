@@ -1,0 +1,21 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xe00 3
+
+.visible .entry bank_conflict()
+{
+    .reg .u32 %r<7>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 1;
+    mov.u32 %r2, 2;
+    mov.u32 %r3, 3;
+    mov.u32 %r4, 4;
+    mov.u32 %r5, 5;
+    add.u32 %r6, %r1, %r2;
+    mov.u64 %rd1, 0xe00;
+    st.global.u32 [%rd1], %r6;
+    exit;
+}
