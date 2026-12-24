@@ -190,7 +190,13 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     int energy = 0;
     int l1_hits = 0;
     int l1_misses = 0;
+    int l2_hits = 0;
     int dram_accesses = 0;
+    int rf_reads = 0;
+    int shared_accesses = 0;
+    int constant_accesses = 0;
+    int texture_accesses = 0;
+    int xbar_transfers = 0;
     auto admit = [&]() {
         if (!grouped) return;
         for (size_t c = 0; c < ctas.size(); ++c) {
@@ -341,8 +347,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             constants[sm[i]].access_dram(inst, dram);
             textures[sm[i]].access_dram(inst, dram);
             if ((inst.kind == 'M' && caches[sm[i]].miss(inst)) ||
-                constants[sm[i]].miss(inst) || textures[sm[i]].miss(inst))
+                constants[sm[i]].miss(inst) || textures[sm[i]].miss(inst)) {
                 xbar.transfer();
+                ++xbar_transfers;
+            }
         }
         auto step = graph.run(cycle, opcode, ready, free, mem_latency, sm);
         if (verify) {
@@ -373,6 +381,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             issued += 1;
             energy += instruction_energy(inst.kind);
             if (special_function(inst.opcode)) energy += 2;
+            if (inst.grouped) rf_reads += static_cast<int>(inst.src.size());
+            if (inst.kind == 'S') ++shared_accesses;
+            if (inst.kind == 'C') ++constant_accesses;
+            if (inst.kind == 'T') ++texture_accesses;
             if (grouped && inst.kind == 'M' && !inst.addresses.empty()) {
                 if (missed[i]) {
                     ++l1_misses;
@@ -380,6 +392,8 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                     if (dram_miss) {
                         ++dram_accesses;
                         energy += 8;
+                    } else {
+                        ++l2_hits;
                     }
                 } else {
                     ++l1_hits;
@@ -407,7 +421,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
               << " issued=" << issued << " warps=" << n << " energy=" << energy
               << " leakage=" << leakage << " total_energy=" << energy + leakage
               << " l1_hit=" << l1_hits << " l1_miss=" << l1_misses
-              << " dram=" << dram_accesses << '\n';
+              << " l2_hit=" << l2_hits << " dram=" << dram_accesses
+              << " rf_reads=" << rf_reads << " shared=" << shared_accesses
+              << " constant=" << constant_accesses << " texture=" << texture_accesses
+              << " xbar=" << xbar_transfers << '\n';
     return cycles;
 }
 

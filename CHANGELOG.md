@@ -76,6 +76,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add CUDA streams, asynchronous copies, and events timed from simulated cycles.
 - Map DRAM lines onto configurable memory channels.
 - Execute 1D and 2D surface loads and stores through the texture cache.
+- Report register-file, cache, and interconnect activity counts.
 
 ### Added
 
