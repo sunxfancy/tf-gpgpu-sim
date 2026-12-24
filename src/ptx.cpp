@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "ptx.hpp"
+#include "config.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -23,6 +24,9 @@ struct Thread {
     unsigned cta_x = 0, cta_y = 0, cta_z = 0;
     unsigned ncta_x = 1, ncta_y = 1, ncta_z = 1;
     unsigned ntid_x = 1, ntid_y = 1, ntid_z = 1;
+    unsigned smid = 0;
+    unsigned nsmid = 2;
+    unsigned clock = 0;
 };
 
 std::string trim(std::string s) {
@@ -136,7 +140,10 @@ bool special_reg(const std::string& text) {
            text == "%ntid.x" || text == "%ntid.y" || text == "%ntid.z" ||
            text == "%ctaid.x" || text == "%ctaid.y" || text == "%ctaid.z" ||
            text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z" ||
-           text == "%laneid" || text == "%warpid" || text == "%nwarpid";
+           text == "%laneid" || text == "%warpid" || text == "%nwarpid" ||
+           text == "%smid" || text == "%nsmid" || text == "%clock" || text == "%clock64" ||
+           text == "%lanemask_eq" || text == "%lanemask_lt" || text == "%lanemask_le" ||
+           text == "%lanemask_gt" || text == "%lanemask_ge";
 }
 
 void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, const char* what) {
@@ -350,6 +357,21 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%laneid") return tid % 32;
     if (text == "%warpid") return tid / 32;
     if (text == "%nwarpid") return (threads + 31) / 32;
+    if (text == "%smid") return thread.smid;
+    if (text == "%nsmid") return thread.nsmid;
+    if (text == "%clock" || text == "%clock64") return thread.clock;
+    if (text == "%lanemask_eq" || text == "%lanemask_lt" || text == "%lanemask_le" ||
+        text == "%lanemask_gt" || text == "%lanemask_ge") {
+        unsigned lane = tid % 32;
+        std::uint32_t equal = 1u << lane;
+        std::uint32_t lower = lane == 0 ? 0u : equal - 1u;
+        std::uint32_t including = lower | equal;
+        if (text == "%lanemask_eq") return equal;
+        if (text == "%lanemask_lt") return lower;
+        if (text == "%lanemask_le") return including;
+        if (text == "%lanemask_gt") return ~including;
+        return ~lower;
+    }
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
     if (symbol_address) {
         auto found = symbol_address->find(text);
@@ -457,7 +479,7 @@ std::uint64_t align_up(std::uint64_t address, std::uint64_t align) {
 }
 }
 
-std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
+std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const SimConfig* config) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
@@ -654,6 +676,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     }
     unsigned threads = ntid_x * ntid_y * ntid_z;
     unsigned grid = grid_x * grid_y * grid_z;
+    unsigned sms = 2;
+    if (config && config->sms > 0) sms = static_cast<unsigned>(config->sms);
     if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
     symbol_address = &symbols;
     struct ClearSymbols {
@@ -677,6 +701,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::vector<Thread> state(threads);
     for (auto& thread : state) {
         thread.cta_x = cta_x;
+        thread.smid = cta % sms;
+        thread.nsmid = sms;
         thread.cta_y = cta_y;
         thread.cta_z = cta_z;
         thread.ncta_x = grid_x;
@@ -778,6 +804,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 warp_done[w] = 1;
                 continue;
             }
+            for (unsigned tid : active) ++state[tid].clock;
 
             std::istringstream in(program[pc]);
             std::string opcode, a, b, c, pred;

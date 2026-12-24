@@ -506,12 +506,12 @@ int simulate(const char* path, bool verify, bool dump, const SimConfig& config) 
     }
     if (std::filesystem::path(path).extension() == ".launch") {
         int total = 0;
-        for (const auto& warps : execute_launch(path))
+        for (const auto& warps : execute_launch(path, config))
             total += simulate_warps(warps, verify, dump, config);
         std::cout << "total_cycles=" << total << '\n';
         return 0;
     }
-    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
+    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path, nullptr, &config) : load_trace(path);
     simulate_warps(warps, verify, dump, config);
     return 0;
 }

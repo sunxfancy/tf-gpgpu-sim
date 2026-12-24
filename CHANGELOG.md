@@ -127,6 +127,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accept the CUDA fatbinary wrapper that nvcc passes to `__cudaRegisterFatBinary`.
 - Load PTX from a later fatbinary when earlier concatenated fatbinaries contain only cubin.
 - Execute f32 PTX with `.ftz` flush-to-zero and the `.rn` forms of add, subtract, multiply, and multiply-add.
+- Read `%smid`, `%nsmid`, `%clock`, `%clock64`, and the `%lanemask` special registers.
 
 ### Added
 

@@ -1,0 +1,71 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.grid 2
+// gpusim.expect 0x100 0
+// gpusim.expect 0x104 1
+// gpusim.expect 0x108 1
+// gpusim.expect 0x10c 0xfffffffe
+// gpusim.expect 0x110 0xffffffff
+// gpusim.expect 0x114 2
+// gpusim.expect 0x118 0
+// gpusim.expect 0x11c 1
+// gpusim.expect 0x120 1
+// gpusim.expect 0x124 1
+// gpusim.expect 0x128 0
+// gpusim.expect 0x200 0x7fffffff
+// gpusim.expect 0x204 0x80000000
+// gpusim.expect 0x208 0xffffffff
+// gpusim.expect 0x20c 0
+// gpusim.expect 0x210 0x80000000
+
+.visible .entry special_masks()
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<2>;
+    .reg .pred %p<6>;
+    mov.u32 %r1, %tid.x;
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %lanemask_lt;
+    mov.u32 %r4, %lanemask_eq;
+    mov.u32 %r5, %lanemask_le;
+    mov.u32 %r6, %lanemask_gt;
+    mov.u32 %r7, %lanemask_ge;
+    mov.u32 %r8, %nsmid;
+    mov.u32 %r9, %smid;
+    mov.u32 %r10, %clock;
+    mov.u64 %rd1, %clock64;
+    shr.u64 %rd1, %rd1, 32;
+    cvt.u32.u64 %r11, %rd1;
+    mov.u32 %r12, %clock;
+    setp.eq.u32 %p1, %r1, 0;
+    setp.eq.u32 %p2, %r2, 0;
+    and.pred %p3, %p1, %p2;
+    @%p3 st.global.u32 [0x100], %r3;
+    @%p3 st.global.u32 [0x104], %r4;
+    @%p3 st.global.u32 [0x108], %r5;
+    @%p3 st.global.u32 [0x10c], %r6;
+    @%p3 st.global.u32 [0x110], %r7;
+    @%p3 st.global.u32 [0x114], %r8;
+    @%p3 st.global.u32 [0x118], %r9;
+    setp.gt.u32 %p4, %r12, %r10;
+    selp.u32 %r13, 1, 0, %p4;
+    setp.ne.u32 %p4, %r10, 0;
+    selp.u32 %r14, 1, 0, %p4;
+    @%p3 st.global.u32 [0x120], %r13;
+    @%p3 st.global.u32 [0x124], %r14;
+    @%p3 st.global.u32 [0x128], %r11;
+    setp.eq.u32 %p5, %r2, 1;
+    and.pred %p5, %p1, %p5;
+    @%p5 st.global.u32 [0x11c], %r9;
+    setp.eq.u32 %p1, %r1, 31;
+    and.pred %p2, %p1, %p2;
+    @%p2 st.global.u32 [0x200], %r3;
+    @%p2 st.global.u32 [0x204], %r4;
+    @%p2 st.global.u32 [0x208], %r5;
+    @%p2 st.global.u32 [0x20c], %r6;
+    @%p2 st.global.u32 [0x210], %r7;
+    exit;
+}

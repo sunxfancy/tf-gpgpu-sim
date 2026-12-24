@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
+#include "config.hpp"
 #include "trace.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -56,8 +57,10 @@ struct PtxLaunch {
 // tex.1d.u32, tex.2d.u32, membar.cta, membar.gl, membar.sys,
 // call, call.uni, ret, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
-// Special registers: %tid, %ntid, %ctaid, %nctaid, %laneid, %warpid, %nwarpid.
+// Special registers: %tid, %ntid, %ctaid, %nctaid, %laneid, %warpid, %nwarpid,
+// %smid, %nsmid, %clock, %clock64, and %lanemask_eq/lt/le/gt/ge.
 // Integer conversions: cvt.u64.u32, cvt.s64.s32, cvt.u32.u64, cvt.s32.s64.
-std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch = nullptr);
+std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch = nullptr,
+                              const SimConfig* config = nullptr);
 // Read module-scope `.global` declarations from a PTX file.
 std::vector<PtxGlobal> ptx_module_globals(const std::string& path);

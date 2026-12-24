@@ -64,7 +64,7 @@ void store_word(PtxMemory& memory, std::uint64_t address, std::uint64_t value) {
 }
 }
 
-std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
+std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path, const SimConfig& config) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open launch script");
     const auto base = std::filesystem::path(path).parent_path();
@@ -161,7 +161,7 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
                     throw std::runtime_error("unknown launch option " + key);
                 }
             }
-            kernels.push_back(run_ptx(kernel_path.string(), &launch));
+            kernels.push_back(run_ptx(kernel_path.string(), &launch, &config));
             if (memory.symbol_next > next_address)
                 next_address = (memory.symbol_next + 255) & ~std::uint64_t(255);
         } else if (op == "expect") {

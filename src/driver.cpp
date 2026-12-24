@@ -820,7 +820,8 @@ CUresult cuLaunchKernel(CUfunction function,
             for (std::size_t i = 0; i < item.second.bytes; ++i)
                 memory.global[item.second.device + i] = source[i];
         }
-        auto warps = run_ptx(found->second.module->path, &launch);
+        auto launch_config = device_config();
+        auto warps = run_ptx(found->second.module->path, &launch, &launch_config);
         simulated_cycles += simulate_warps(warps, true, false, device_config());
         memory.global = std::move(launch.memory->global);
         for (const auto& item : managed_by_host) {
