@@ -1152,6 +1152,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             for (unsigned tid : active) inst.mask |= 1u << (tid - base);
             if (!pred.empty()) inst.src.push_back(reg_id(pred));
 
+            int ptx_dispatch = 0;
+            if (ptx_dispatch == 0) {
             if (opcode == "nop") {
                 inst.kind = 'A';
             } else if (opcode == "trap" || opcode == "brkpt") {
@@ -2323,7 +2325,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     state[tid].reg[dest] = result;
                 }
-            } else if (opcode.rfind("vadd2.", 0) == 0 || opcode.rfind("vsub2.", 0) == 0 ||
+            } else {
+                ptx_dispatch = 1;
+            }
+            }
+            if (ptx_dispatch == 1) {
+            if (opcode.rfind("vadd2.", 0) == 0 || opcode.rfind("vsub2.", 0) == 0 ||
                        opcode.rfind("vavrg2.", 0) == 0 || opcode.rfind("vabsdiff2.", 0) == 0 ||
                        opcode.rfind("vmin2.", 0) == 0 || opcode.rfind("vmax2.", 0) == 0 ||
                        opcode.rfind("vset2.", 0) == 0 || opcode.rfind("vadd4.", 0) == 0 ||
@@ -4031,7 +4038,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
-            } else if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
+            } else {
+                ptx_dispatch = 2;
+            }
+            }
+            if (ptx_dispatch == 2) {
+            if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
                        opcode == "cp.async.wait_all") {
                 if (opcode == "cp.async.wait_group") {
                     std::string groups;
@@ -5990,6 +6002,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 continue;
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
+            }
             }
             if (opcode != "bra" && opcode != "bra.uni" && opcode != "brx.idx" && opcode != "brx.idx.uni" &&
                 opcode != "call" && opcode != "call.uni" && opcode != "ret") {

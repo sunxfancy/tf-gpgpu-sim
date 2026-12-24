@@ -172,6 +172,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute block-scaled `.kind::mxf8f6f4` `mma.sync` with `ue8m0` scales.
 - Execute block-scaled `.kind::mxf4` and `.kind::mxf4nvf4` `mma.sync` for dense `.e2m1` inputs.
 - Execute sparse block-scaled `.kind::mxf8f6f4` `mma.sp` with `ue8m0` scales.
+- Split the PTX instruction dispatcher so the Windows compiler can build the longer opcode chain.
 
 ### Added
 
