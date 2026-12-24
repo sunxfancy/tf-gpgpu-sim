@@ -4305,20 +4305,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if ((opcode.rfind("mma.sp.sync.aligned.", 0) == 0 ||
                         opcode.rfind("mma.sp::ordered_metadata.sync.aligned.", 0) == 0) &&
                        opcode.find(".row.col.") != std::string::npos &&
-                       (opcode.find(".f16.f16.f32") != std::string::npos || opcode.find(".bf16.bf16.f32") != std::string::npos) &&
-                       opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
+                       ((opcode.find(".f16.f16.f32") != std::string::npos || opcode.find(".bf16.bf16.f32") != std::string::npos) &&
+                        opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0 ||
+                        opcode.find(".f16.f16.f16") != std::string::npos &&
+                        opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f16") == 0)) {
                 const bool wide = opcode.find(".m16n8k32.") != std::string::npos;
                 const bool narrow = opcode.find(".m16n8k16.") != std::string::npos;
                 if (!wide && !narrow) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
                 const bool bf16 = opcode.find(".bf16.") != std::string::npos;
+                const bool half_accum = opcode.find(".f16.f16.f16") != std::string::npos;
+                if (half_accum && (bf16 || opcode.find(".row.col.f16.f16.f16.f16") == std::string::npos))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
                 std::vector<std::string> dest, af, bf, cf;
                 parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
                 std::string meta, selector_text;
                 next(meta); next(selector_text);
                 const unsigned selector = static_cast<unsigned>(number(selector_text));
                 if (selector > (wide ? 1u : 3u)) throw std::runtime_error("invalid sparse mma selector");
-                if (dest.size() != 4 || cf.size() != 4 || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 4u : 2u))
+                const unsigned accum_regs = half_accum ? 2u : 4u;
+                if (dest.size() != accum_regs || cf.size() != accum_regs || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 4u : 2u))
                     throw std::runtime_error("invalid mma fragment");
                 inst.kind = 'A';
                 for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
@@ -4373,9 +4379,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned i = 0; i < 4; ++i) {
                         unsigned row = i < 2 ? group : group + 8;
                         unsigned col = tidg * 2 + (i & 1);
-                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        float sum = 0;
+                        if (half_accum) {
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
+                            sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                        } else {
+                            sum = bits_float(state[base + lane].reg[cf[i]]);
+                        }
                         for (unsigned k = 0; k < kdim; ++k) sum = std::fma(a[row][k], b[k][col], sum);
-                        state[base + lane].reg[dest[i]] = float_bits(sum);
+                        if (half_accum) {
+                            auto& slot = state[base + lane].reg[dest[i / 2]];
+                            auto narrowed = float_to_half(sum);
+                            if ((i & 1) == 0) slot = narrowed;
+                            else slot |= static_cast<std::uint32_t>(narrowed) << 16;
+                        } else {
+                            state[base + lane].reg[dest[i]] = float_bits(sum);
+                        }
                     }
                 }
             } else if (opcode.rfind("mma.sync.aligned.", 0) == 0 &&

@@ -1,0 +1,82 @@
+.version 7.1
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x2200 0x48004800
+// gpusim.expect 0x2204 0x4c004c00
+// gpusim.expect 0x2208 0x54805480
+
+.visible .entry sparse_half_mma()
+{
+    .reg .u32 %tid, %group, %tig, %row, %value;
+    .reg .b32 %ra<4>, %rb<4>, %rd<2>, %re;
+    .reg .b16 %h;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+    mov.b32 %rd0, 0;
+    mov.b32 %rd1, 0;
+
+    // Each 4-wide chunk keeps positions 0 and 1. A is 1. B is 1.
+    mov.b32 %ra0, 0x3c003c00;
+    mov.b32 %ra1, 0x3c003c00;
+    mov.b32 %rb0, 0x3c003c00;
+    mov.b32 %rb1, 0x3c003c00;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    mma.sp.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%rd0, %rd1}, {%ra0, %ra1}, {%rb0, %rb1}, {%rd0, %rd1}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K32;
+    // Eight kept products of 1 sum to 8.
+    mov.u64 %rdst, 0x2200;
+    st.global.b32 [%rdst], %rd0;
+
+K32:
+    mov.b32 %ra2, 0x3c003c00;
+    mov.b32 %ra3, 0x3c003c00;
+    mov.b32 %rb2, 0x3c003c00;
+    mov.b32 %rb3, 0x3c003c00;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0x44444444;
+    mov.b32 %rd0, 0;
+    mov.b32 %rd1, 0;
+    mma.sp.sync.aligned.m16n8k32.row.col.f16.f16.f16.f16 {%rd0, %rd1}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%rd0, %rd1}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra ROUND;
+    // Sixteen kept products of 1 sum to 16.
+    mov.u64 %rdst, 0x2204;
+    st.global.b32 [%rdst], %rd0;
+
+ROUND:
+    // A row r holds r+1. B is 1. The f16 result is rounded after the sum.
+    add.u32 %row, %group, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    shl.b32 %ra0, %value, 16;
+    or.b32 %ra0, %ra0, %value;
+    add.u32 %row, %group, 9;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    shl.b32 %ra1, %value, 16;
+    or.b32 %ra1, %ra1, %value;
+    mov.b32 %rb0, 0x3c003c00;
+    mov.b32 %rb1, 0x3c003c00;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    mov.b32 %rd0, 0;
+    mov.b32 %rd1, 0;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%rd0, %rd1}, {%ra0, %ra1}, {%rb0, %rb1}, {%rd0, %rd1}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // Thread 0 row 0 holds A=1, so eight kept products sum to 8. This store uses row 8.
+    // Row 8 holds A=9, and eight kept products sum to 72.
+    mov.u64 %rdst, 0x2208;
+    st.global.b32 [%rdst], %rd1;
+DONE:
+    exit;
+}

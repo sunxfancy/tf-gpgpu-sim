@@ -163,6 +163,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute sparse `mma.sp` for tf32 inputs.
 - Execute sparse `mma.sp` for FP8 inputs.
 - Execute sparse `mma.sp` for s4 and u4 inputs.
+- Accumulate sparse f16 `mma.sp` in f16.
 
 ### Added
 
