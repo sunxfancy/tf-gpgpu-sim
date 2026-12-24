@@ -7,10 +7,12 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -28,6 +30,7 @@ struct GlobalVar {
 
 struct Module {
     std::string path;
+    std::string owned_path;
     std::unordered_map<std::string, GlobalVar> globals;
 };
 
@@ -50,6 +53,9 @@ std::unordered_map<CUdeviceptr, void*> managed_by_device;
 CUdeviceptr next_address = 0x10000;
 bool initialized = false;
 bool context_created = false;
+CUcontext current_context = nullptr;
+std::vector<CUcontext> context_stack;
+int primary_refs = 0;
 std::unordered_map<CUmodule, Module> modules;
 std::unordered_map<CUfunction, Function> functions;
 std::uintptr_t next_handle = 1;
@@ -111,6 +117,75 @@ std::vector<Param> read_params(const std::string& path, const std::string& entry
     }
     return params;
 }
+
+std::string read_text(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("Cannot open PTX module");
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+std::string entry_body(const std::string& text, const std::string& entry) {
+    auto start = text.find(".entry " + entry);
+    if (start == std::string::npos) start = text.find(".func " + entry);
+    if (start == std::string::npos) throw std::runtime_error("PTX entry not found");
+    auto open = text.find('{', start);
+    if (open == std::string::npos) throw std::runtime_error("PTX entry not found");
+    int depth = 0;
+    for (std::size_t i = open; i < text.size(); ++i) {
+        if (text[i] == '{') ++depth;
+        else if (text[i] == '}') {
+            --depth;
+            if (depth == 0) return text.substr(open, i - open + 1);
+        }
+    }
+    throw std::runtime_error("PTX entry not found");
+}
+
+int declared_registers(const std::string& body) {
+    int total = 0;
+    std::size_t pos = 0;
+    while ((pos = body.find(".reg", pos)) != std::string::npos) {
+        auto semi = body.find(';', pos);
+        if (semi == std::string::npos) break;
+        std::string decl = body.substr(pos, semi - pos);
+        auto open = decl.find('<');
+        auto close = decl.find('>', open);
+        total += open != std::string::npos && close != std::string::npos
+                     ? std::stoi(decl.substr(open + 1, close - open - 1))
+                     : 1;
+        pos = semi + 1;
+    }
+    return total;
+}
+
+std::size_t declared_space_bytes(const std::string& text, const char* space) {
+    std::size_t total = 0;
+    std::size_t pos = 0;
+    const std::string token = std::string(".") + space;
+    while ((pos = text.find(token, pos)) != std::string::npos) {
+        auto semi = text.find(';', pos);
+        if (semi == std::string::npos) break;
+        std::string decl = text.substr(pos, semi - pos);
+        auto open = decl.find('[');
+        auto close = decl.find(']', open);
+        std::size_t count = 1;
+        if (open != std::string::npos && close != std::string::npos)
+            count = static_cast<std::size_t>(std::stoull(decl.substr(open + 1, close - open - 1)));
+        std::size_t width = 1;
+        if (decl.find(".b16") != std::string::npos || decl.find(".u16") != std::string::npos ||
+            decl.find(".s16") != std::string::npos || decl.find(".f16") != std::string::npos)
+            width = 2;
+        else if (decl.find(".b64") != std::string::npos || decl.find(".u64") != std::string::npos ||
+                 decl.find(".s64") != std::string::npos || decl.find(".f64") != std::string::npos)
+            width = 8;
+        else if (decl.find(".b32") != std::string::npos || decl.find(".u32") != std::string::npos ||
+                 decl.find(".s32") != std::string::npos || decl.find(".f32") != std::string::npos)
+            width = 4;
+        total += count * width;
+        pos = semi + 1;
+    }
+    return total;
+}
 }
 
 CUresult cuInit(unsigned) {
@@ -170,7 +245,60 @@ CUresult cuCtxCreate(CUcontext* context, unsigned, CUdevice device) {
     if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
     if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
     context_created = true;
+    current_context = reinterpret_cast<CUcontext>(1);
+    *context = current_context;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxDestroy(CUcontext context) {
+    if (!context || context != current_context) return CUDA_ERROR_INVALID_VALUE;
+    current_context = nullptr;
+    context_created = false;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetCurrent(CUcontext* context) {
+    if (!context) return CUDA_ERROR_INVALID_VALUE;
+    *context = current_context;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetCurrent(CUcontext context) {
+    if (context && context != reinterpret_cast<CUcontext>(1)) return CUDA_ERROR_INVALID_VALUE;
+    current_context = context;
+    context_created = context != nullptr;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxPushCurrent(CUcontext context) {
+    if (!context) return CUDA_ERROR_INVALID_VALUE;
+    context_stack.push_back(current_context);
+    return cuCtxSetCurrent(context);
+}
+
+CUresult cuCtxPopCurrent(CUcontext* context) {
+    if (context_stack.empty()) return CUDA_ERROR_INVALID_VALUE;
+    if (context) *context = current_context;
+    CUcontext previous = context_stack.back();
+    context_stack.pop_back();
+    return cuCtxSetCurrent(previous);
+}
+
+CUresult cuDevicePrimaryCtxRetain(CUcontext* context, CUdevice device) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    if (!context_created) {
+        CUcontext created = nullptr;
+        if (cuCtxCreate(&created, 0, device) != CUDA_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+    }
+    ++primary_refs;
     *context = reinterpret_cast<CUcontext>(1);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDevicePrimaryCtxRelease(CUdevice device) {
+    if (device != 0 || primary_refs <= 0) return CUDA_ERROR_INVALID_VALUE;
+    --primary_refs;
     return CUDA_SUCCESS;
 }
 
@@ -426,6 +554,29 @@ CUresult cuModuleLoad(CUmodule* module, const char* path) {
     }
 }
 
+CUresult cuModuleLoadData(CUmodule* module, const void* image) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!module || !image) return CUDA_ERROR_INVALID_VALUE;
+    const char* text = static_cast<const char*>(image);
+    if (std::string(text).find(".version") == std::string::npos) return CUDA_ERROR_INVALID_VALUE;
+    auto path = std::filesystem::temp_directory_path() /
+                ("tf-gpgpu-sim-" + std::to_string(next_handle) + ".ptx");
+    {
+        std::ofstream file(path, std::ios::binary);
+        if (!file) return CUDA_ERROR_INVALID_VALUE;
+        file << text;
+    }
+    CUresult loaded = cuModuleLoad(module, path.string().c_str());
+    if (loaded != CUDA_SUCCESS) {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        return loaded;
+    }
+    modules[*module].path = path.string();
+    modules[*module].owned_path = path.string();
+    return CUDA_SUCCESS;
+}
+
 CUresult cuModuleGetGlobal(CUdeviceptr* device, std::size_t* bytes, CUmodule module, const char* name) {
     auto found = modules.find(module);
     if (found == modules.end() || !name || (!device && !bytes)) return CUDA_ERROR_INVALID_VALUE;
@@ -450,6 +601,27 @@ CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* 
         return CUDA_SUCCESS;
     } catch (const std::exception&) {
         return CUDA_ERROR_NOT_FOUND;
+    }
+}
+
+CUresult cuFuncGetAttribute(int* value, CUfunction_attribute attribute, CUfunction function) {
+    try {
+        auto found = functions.find(function);
+        if (!value || found == functions.end() || !found->second.module) return CUDA_ERROR_INVALID_HANDLE;
+        const std::string text = read_text(found->second.module->path);
+        if (attribute == CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK) *value = kMaxThreadsPerBlock;
+        else if (attribute == CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES)
+            *value = static_cast<int>(declared_space_bytes(text, "shared"));
+        else if (attribute == CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES)
+            *value = static_cast<int>(declared_space_bytes(text, "const"));
+        else if (attribute == CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES)
+            *value = static_cast<int>(declared_space_bytes(text, "local"));
+        else if (attribute == CU_FUNC_ATTRIBUTE_NUM_REGS)
+            *value = declared_registers(entry_body(text, found->second.name));
+        else return CUDA_ERROR_INVALID_VALUE;
+        return CUDA_SUCCESS;
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
     }
 }
 
@@ -515,7 +687,12 @@ CUresult cuModuleUnload(CUmodule module) {
         for (std::size_t i = 0; i < symbol.second.bytes; ++i) memory.global.erase(symbol.second.address + i);
         allocations.erase(symbol.second.address);
     }
+    std::string owned = found->second.owned_path;
     modules.erase(found);
+    if (!owned.empty()) {
+        std::error_code error;
+        std::filesystem::remove(owned, error);
+    }
     return CUDA_SUCCESS;
 }
 
@@ -997,4 +1174,55 @@ cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t byte
     CUdeviceptr address = 0;
     if (symbol_range(symbol, offset, bytes, address) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
     return remember(cuMemcpyDtoH(dst, address, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attributes, const void* function) {
+    auto found = kernels.find(function);
+    if (!attributes || found == kernels.end() || ensure_runtime() != cudaSuccess)
+        return remember(cudaErrorInvalidValue);
+    CUmodule module = cached_module(found->second.path);
+    if (!module) return remember(cudaErrorInvalidValue);
+    CUfunction entry = nullptr;
+    if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    int regs = 0, shared = 0, constant = 0, local = 0, threads = 0;
+    if (cuFuncGetAttribute(&threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, entry) != CUDA_SUCCESS ||
+        cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, entry) != CUDA_SUCCESS ||
+        cuFuncGetAttribute(&constant, CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES, entry) != CUDA_SUCCESS ||
+        cuFuncGetAttribute(&local, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, entry) != CUDA_SUCCESS ||
+        cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, entry) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    attributes->sharedSizeBytes = static_cast<std::size_t>(shared);
+    attributes->constSizeBytes = static_cast<std::size_t>(constant);
+    attributes->localSizeBytes = static_cast<std::size_t>(local);
+    attributes->maxThreadsPerBlock = threads;
+    attributes->numRegs = regs;
+    return cudaSuccess;
+}
+
+cudaError_t cudaDeviceReset() {
+    std::vector<CUmodule> loaded;
+    for (const auto& item : modules) loaded.push_back(item.first);
+    for (CUmodule module : loaded) cuModuleUnload(module);
+    loaded_modules.clear();
+    for (const auto& item : managed_by_host) std::free(item.second.host);
+    managed_by_host.clear();
+    managed_by_device.clear();
+    for (void* host : host_allocations) std::free(host);
+    host_allocations.clear();
+    memory.global.clear();
+    memory.symbol.clear();
+    memory.symbol_next = 0;
+    allocations.clear();
+    functions.clear();
+    streams.clear();
+    events.clear();
+    next_address = 0x10000;
+    simulated_cycles = 0;
+    context_stack.clear();
+    primary_refs = 0;
+    current_context = nullptr;
+    context_created = false;
+    last_error = cudaSuccess;
+    return cudaSuccess;
 }

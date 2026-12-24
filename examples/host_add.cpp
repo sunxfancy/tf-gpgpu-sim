@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Xiaofan Sun
 #include "driver.hpp"
 #include <cstdint>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -232,6 +234,62 @@ int main(int argc, char** argv) {
         check(cudaFree(managed), "cudaFree");
         if (downloaded[0] != 1 || downloaded[1] != 13) {
             std::cerr << "managed prefetch mismatch\n";
+            return 1;
+        }
+        CUcontext current_context = nullptr;
+        check(cuCtxGetCurrent(&current_context), "cuCtxGetCurrent");
+        if (current_context != context) {
+            std::cerr << "current context mismatch\n";
+            return 1;
+        }
+        std::ifstream image_file(argv[1]);
+        std::string image((std::istreambuf_iterator<char>(image_file)), std::istreambuf_iterator<char>());
+        CUmodule image_module = nullptr;
+        CUfunction image_function = nullptr;
+        check(cuModuleLoadData(&image_module, image.c_str()), "cuModuleLoadData");
+        check(cuModuleGetFunction(&image_function, image_module, "addone"), "cuModuleGetFunction");
+        int regs = 0;
+        int max_threads = 0;
+        int shared = -1;
+        check(cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, image_function), "cuFuncGetAttribute");
+        check(cuFuncGetAttribute(&max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, image_function), "cuFuncGetAttribute");
+        check(cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, image_function), "cuFuncGetAttribute");
+        void* loaded = nullptr;
+        check(cudaMalloc(&loaded, 8), "cudaMalloc");
+        std::uint32_t seed[2] = {4, 8};
+        check(cudaMemcpy(loaded, seed, sizeof(seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        auto loaded_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(loaded));
+        std::uint32_t loaded_count = 2;
+        void* loaded_params[2] = {&loaded_address, &loaded_count};
+        check(cuLaunchKernel(image_function, 1, 1, 1, 2, 1, 1, 0, nullptr, loaded_params, nullptr), "cuLaunchKernel");
+        std::uint32_t loaded_words[2] = {};
+        check(cudaMemcpy(loaded_words, loaded, sizeof(loaded_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(loaded), "cudaFree");
+        check(cuModuleUnload(image_module), "cuModuleUnload");
+        void** attr_fatbin = __cudaRegisterFatBinary(argv[1]);
+        static char attr_host;
+        __cudaRegisterFunction(attr_fatbin, &attr_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        cudaFuncAttributes attributes{};
+        check(cudaFuncGetAttributes(&attributes, &attr_host), "cudaFuncGetAttributes");
+        __cudaUnregisterFatBinary(attr_fatbin);
+        CUcontext primary = nullptr;
+        check(cuDevicePrimaryCtxRetain(&primary, 0), "cuDevicePrimaryCtxRetain");
+        check(cuCtxPushCurrent(primary), "cuCtxPushCurrent");
+        CUcontext popped = nullptr;
+        check(cuCtxPopCurrent(&popped), "cuCtxPopCurrent");
+        check(cuDevicePrimaryCtxRelease(0), "cuDevicePrimaryCtxRelease");
+        if (regs != 11 || max_threads != 1024 || shared != 0 || loaded_words[0] != 5 || loaded_words[1] != 9 ||
+            attributes.numRegs != 11 || attributes.maxThreadsPerBlock != 1024 || attributes.sharedSizeBytes != 0 ||
+            popped != primary) {
+            std::cerr << "function attribute mismatch\n";
+            return 1;
+        }
+        check(cudaDeviceReset(), "cudaDeviceReset");
+        CUcontext after_reset = reinterpret_cast<CUcontext>(1);
+        check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
+        if (after_reset != nullptr) {
+            std::cerr << "reset context mismatch\n";
             return 1;
         }
         std::cout << "host_ok\n";

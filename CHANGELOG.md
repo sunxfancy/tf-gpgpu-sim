@@ -115,6 +115,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute packed `f16x2` arithmetic and `mov.b32`.
 - Execute WMMA load, multiply-accumulate, and store for `.m16n16k16`.
 - Copy and prefetch managed memory, and execute `nanosleep.u32`.
+- Manage CUDA contexts, load PTX modules from memory, query function attributes, and reset the device.
 
 ### Added
 
