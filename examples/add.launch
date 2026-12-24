@@ -1,0 +1,9 @@
+# Host-side allocate, copy, launch, and readback for the add-one kernel.
+# A second launch sees the values written by the first launch.
+malloc vec 16
+store vec 0 7
+store vec 4 9
+launch runtime_add.ptx threads 2 param vec vec param count 2
+launch runtime_add.ptx threads 2 param vec vec param count 2
+expect vec 0 9
+expect vec 4 11

@@ -8,6 +8,7 @@
 #include "l2.hpp"
 #include "model.hpp"
 #include "ptx.hpp"
+#include "runtime.hpp"
 #include "shared.hpp"
 #include "texture.hpp"
 #include "trace.hpp"
@@ -116,8 +117,7 @@ bool barrier_released(const std::vector<WarpTrace>& warps, const std::vector<int
     return true;
 }
 
-int simulate(const char* path, bool verify, bool dump, const SimConfig& config) {
-    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
+int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, const SimConfig& config) {
     const auto trace = warp_kinds(warps);
     if (dump) dump_trace(warps);
     size_t total = 0;
@@ -268,8 +268,22 @@ int simulate(const char* path, bool verify, bool dump, const SimConfig& config) 
     }
     const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
                           warps.front().insts.front().grouped) ? done : ready;
-    std::cout << "cycles=" << *std::max_element(finish.begin(), finish.end())
+    const int cycles = *std::max_element(finish.begin(), finish.end());
+    std::cout << "cycles=" << cycles
               << " issued=" << issued << " warps=" << n << " energy=" << energy << '\n';
+    return cycles;
+}
+
+int simulate(const char* path, bool verify, bool dump, const SimConfig& config) {
+    if (std::filesystem::path(path).extension() == ".launch") {
+        int total = 0;
+        for (const auto& warps : execute_launch(path))
+            total += simulate_warps(warps, verify, dump, config);
+        std::cout << "total_cycles=" << total << '\n';
+        return 0;
+    }
+    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
+    simulate_warps(warps, verify, dump, config);
     return 0;
 }
 }
