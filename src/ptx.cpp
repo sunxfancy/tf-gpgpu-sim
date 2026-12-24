@@ -1627,7 +1627,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             sat_active = false;
             auto sat_at = opcode.find(".sat");
             if (sat_at != std::string::npos && opcode.find(".satfinite") == std::string::npos &&
-                opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
+                ((opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) ||
+                 opcode.rfind("cvt.", 0) == 0)) {
                 opcode.erase(sat_at, 4);
                 sat_active = true;
             }
@@ -2135,17 +2136,23 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (opcode == "cvt.rni.u32.f32")
                         state[tid].reg[a] = trunc_to_u32(nearest_even(float_operand(state[tid], b, tid, threads)));
                     else if (opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32")
-                        state[tid].reg[a] = static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
+                        state[tid].reg[a] = sat_active ? trunc_to_u32(float_operand(state[tid], b, tid, threads))
+                                                       : static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
                     else if (opcode == "cvt.rni.s32.f32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(trunc_to_s32(nearest_even(float_operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32")
-                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(float_operand(state[tid], b, tid, threads)));
-                    else if (opcode == "cvt.f32.f32" || opcode == "cvt.rn.f32.f32")
-                        state[tid].reg[a] = float_bits(float_operand(state[tid], b, tid, threads));
-                    else if (opcode == "cvt.f32.s32" || opcode == "cvt.rn.f32.s32")
-                        state[tid].reg[a] = float_bits(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
-                    else
-                        state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
+                        state[tid].reg[a] = sat_active ? static_cast<std::uint32_t>(trunc_to_s32(float_operand(state[tid], b, tid, threads)))
+                                                       : static_cast<std::uint32_t>(static_cast<std::int32_t>(float_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.f32.f32" || opcode == "cvt.rn.f32.f32") {
+                        float value = float_operand(state[tid], b, tid, threads);
+                        state[tid].reg[a] = float_bits(sat_active ? saturate_f32(value) : value);
+                    } else if (opcode == "cvt.f32.s32" || opcode == "cvt.rn.f32.s32") {
+                        float value = static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads)));
+                        state[tid].reg[a] = float_bits(sat_active ? saturate_f32(value) : value);
+                    } else {
+                        float value = static_cast<float>(operand(state[tid], b, tid, threads));
+                        state[tid].reg[a] = float_bits(sat_active ? saturate_f32(value) : value);
+                    }
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
@@ -2163,8 +2170,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(value)));
                     else if (opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64" ||
                              opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32" ||
-                             opcode == "cvt.u32.u32" || opcode == "cvt.s32.s32" || opcode == "cvt.b32.b32")
-                        state[tid].reg[a] = static_cast<std::uint32_t>(value);
+                             opcode == "cvt.u32.u32" || opcode == "cvt.s32.s32" || opcode == "cvt.b32.b32") {
+                        if (sat_active && opcode == "cvt.u32.s32" && static_cast<std::int32_t>(value) < 0)
+                            state[tid].reg[a] = 0;
+                        else if (sat_active && opcode == "cvt.s32.u32" && value > 0x7fffffffu)
+                            state[tid].reg[a] = 0x7fffffffu;
+                        else
+                            state[tid].reg[a] = static_cast<std::uint32_t>(value);
+                    }
                     else if (opcode == "cvt.s64.u64" || opcode == "cvt.u64.s64")
                         state[tid].reg[a] = value;
                     else
@@ -3652,7 +3665,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (opcode == "cvt.u32.u8" || opcode == "cvt.s32.u8" || opcode == "cvt.u16.u8") result = lhs;
                     else if (opcode == "cvt.s32.s8" || opcode == "cvt.u32.s8" || opcode == "cvt.s16.s8")
                         result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(lhs)));
-                    else if (opcode.rfind("cvt.", 0) == 0) result = static_cast<std::uint8_t>(raw);
+                    else if (opcode.rfind("cvt.", 0) == 0) {
+                        if (sat_active && opcode.find(".s8.") != std::string::npos) {
+                            auto signed_raw = static_cast<std::int64_t>(raw);
+                            if (opcode.find(".s32") != std::string::npos || opcode.find(".s16") != std::string::npos)
+                                signed_raw = static_cast<std::int32_t>(raw);
+                            if (signed_raw > 127) signed_raw = 127;
+                            if (signed_raw < -128) signed_raw = -128;
+                            result = static_cast<std::uint8_t>(signed_raw);
+                        } else if (sat_active) {
+                            result = raw > 255u ? 255u : static_cast<std::uint8_t>(raw);
+                            if (opcode.find(".s32") != std::string::npos && static_cast<std::int32_t>(raw) < 0) result = 0;
+                        } else {
+                            result = static_cast<std::uint8_t>(raw);
+                        }
+                    }
                     state[tid].reg[a] = result;
                 }
                 inst.dest = {reg_id(a)};
@@ -3718,7 +3745,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     else if (opcode == "cvt.s64.s16") {
                         state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(lhs)));
                         continue;
-                    } else if (opcode.rfind("cvt.", 0) == 0) result = static_cast<std::uint16_t>(raw);
+                    } else if (opcode.rfind("cvt.", 0) == 0) {
+                        if (sat_active && opcode.find(".s16.") != std::string::npos) {
+                            auto signed_raw = static_cast<std::int32_t>(raw);
+                            if (signed_raw > 32767) signed_raw = 32767;
+                            if (signed_raw < -32768) signed_raw = -32768;
+                            result = static_cast<std::uint16_t>(signed_raw);
+                        } else if (sat_active) {
+                            result = raw > 65535u ? 65535u : static_cast<std::uint16_t>(raw);
+                            if (opcode.find(".s32") != std::string::npos && static_cast<std::int32_t>(raw) < 0) result = 0;
+                        } else {
+                            result = static_cast<std::uint16_t>(raw);
+                        }
+                    }
                     state[tid].reg[a] = result;
                 }
                 inst.dest = {reg_id(a)};

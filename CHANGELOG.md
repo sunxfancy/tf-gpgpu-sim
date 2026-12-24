@@ -193,6 +193,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `bfind.shiftamt`, `div.full.f32`, and `mov.b64`.
 - Saturate f32 `add`, `mul`, `mad`, and `fma` results to the range 0 through 1, and accept `fma.rz.f32`, `mad.rz.f32`, and `ret.uni`.
 - Execute `prmt` modes `f4e`, `b4e`, `rc8`, `ecl`, `ecr`, and `rc16`.
+- Saturate `cvt` results: integer destinations clamp to the destination range, and float destinations clamp to 0 through 1.
 
 ### Added
 
