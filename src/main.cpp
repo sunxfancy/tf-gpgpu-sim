@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "cache.hpp"
+#include "command.hpp"
 #include "config.hpp"
+#include "dram.hpp"
 #include "constant.hpp"
 #include "dram.hpp"
 #include "graph.hpp"
@@ -469,7 +471,39 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     return cycles;
 }
 
+bool command_list(const std::filesystem::path& path) {
+    return path.extension() == ".g" || path.filename() == "kernelslist";
+}
+
 int simulate(const char* path, bool verify, bool dump, const SimConfig& config) {
+    if (command_list(path)) {
+        int total = 0;
+        for (const auto& command : read_command_list(path)) {
+            if (command.kind == CommandKind::MemcpyHtoD) {
+                const int cycles = memcpy_cycles(command.address, command.bytes, config);
+                if (verify) {
+                    Dram dram(config.dram_banks, config.dram_channels);
+                    int expect = 0;
+                    const auto first = command.address / 128;
+                    const auto last = (command.address + command.bytes - 1) / 128;
+                    for (auto line = first; line <= last; ++line) {
+                        dram.begin_cycle(expect);
+                        const int latency = dram.latency(line);
+                        dram.access(line);
+                        expect += latency;
+                    }
+                    if (cycles != expect) throw std::runtime_error("memcpy cycle mismatch");
+                }
+                std::cout << "memcpy cycles=" << cycles << " address=" << command.address
+                          << " bytes=" << command.bytes << '\n';
+                total += cycles;
+            } else {
+                total += simulate_warps(load_trace(command.path), verify, dump, config);
+            }
+        }
+        std::cout << "total_cycles=" << total << '\n';
+        return 0;
+    }
     if (std::filesystem::path(path).extension() == ".launch") {
         int total = 0;
         for (const auto& warps : execute_launch(path))

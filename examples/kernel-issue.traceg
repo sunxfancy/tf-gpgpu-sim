@@ -1,0 +1,14 @@
+-accelsim tracer version = 5
+-enable lineinfo = 0
+#BEGIN_TB
+thread block = 0,0,0
+warp = 0
+insts = 1
+0000 1 0 EXIT 0 0 0
+#END_TB
+#BEGIN_TB
+thread block = 0,0,0
+warp = 1
+insts = 1
+0000 1 0 EXIT 0 0 0
+#END_TB
