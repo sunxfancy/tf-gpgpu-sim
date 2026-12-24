@@ -2778,6 +2778,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     shape_m = 16;
                     shape_n = 16;
                     shape_k = 8;
+                } else if (opcode.find(".m8n8k4") != std::string::npos) {
+                    shape_m = 8;
+                    shape_n = 8;
+                    shape_k = 4;
                 } else {
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
                 }
@@ -2801,8 +2805,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                          opcode.find(".s32") != std::string::npos;
                     const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool tf32 = opcode.find(".tf32") != std::string::npos;
+                    const bool f64 = opcode.find(".f64") != std::string::npos;
                     const bool matrix_c = opcode.find(".c.") != std::string::npos || opcode.find(".d.") != std::string::npos;
                     unsigned expect_regs = matrix_c ? (f32 || integer ? 8u : 4u) : 8u;
+                    if (f64) expect_regs = matrix_c ? 2u : 1u;
                     if (tf32 && !matrix_c) expect_regs = 4u;
                     if (bf16 && !matrix_c) {
                         const bool matrix_a_regs = opcode.find(".a.") != std::string::npos;
@@ -2827,7 +2833,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     unsigned stride = stride_text.empty() ? default_stride : static_cast<unsigned>(number(stride_text));
                     auto address = address_value(base, address_text);
                     inst.kind = shared_space || !global_space ? 'S' : 'M';
-                    inst.width = (f32 || tf32 || (integer && matrix_c)) ? 4 : integer ? 1 : 2;
+                    inst.width = f64 ? 8 : (f32 || tf32 || (integer && matrix_c)) ? 4 : integer ? 1 : 2;
                     inst.addresses.push_back(address);
                     for (const auto& reg : regs) {
                         if (load) inst.dest.push_back(reg_id(reg));
@@ -2839,10 +2845,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (integer) count = matrix_c ? 8u : static_cast<unsigned>(regs.size()) * 4u;
                         else if (bf16 && !matrix_c) count = static_cast<unsigned>(regs.size()) * 2u;
                         else if (tf32 && !matrix_c) count = static_cast<unsigned>(regs.size());
+                        else if (f64) count = static_cast<unsigned>(regs.size());
                         const unsigned rows = matrix_a ? shape_m : matrix_b ? shape_k : shape_m;
                         const unsigned cols = matrix_a ? shape_k : shape_n;
                         const unsigned elements = rows * cols;
-                        const unsigned elem_bytes = (f32 || tf32 || (integer && matrix_c)) ? 4u : integer ? 1u : 2u;
+                        const unsigned elem_bytes = f64 ? 8u : (f32 || tf32 || (integer && matrix_c)) ? 4u : integer ? 1u : 2u;
                         const unsigned pack = integer && !matrix_c ? 4u : 2u;
                         for (unsigned i = 0; i < count; ++i) {
                             unsigned linear = (lane * count + i) % elements;
@@ -2852,7 +2859,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             unsigned follow = row ? col_index : row_index;
                             auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * elem_bytes;
                             if (load) {
-                                if (f32 || tf32 || (integer && matrix_c)) {
+                                if (f64) {
+                                    state[tid].reg[regs[i]] = load_bytes(space, at, 8, false, "PTX load from uninitialized address");
+                                } else if (f32 || tf32 || (integer && matrix_c)) {
                                     auto bits = load_bytes(space, at, 4, false, "PTX load from uninitialized address");
                                     state[tid].reg[regs[i]] = bits;
                                 } else if (integer) {
@@ -2867,7 +2876,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                     else slot |= bits << 16;
                                 }
                             } else if (lane * count + i < elements) {
-                                if (f32 || tf32 || (integer && matrix_c)) {
+                                if (f64) {
+                                    store_bytes(space, at, state[tid].reg[regs[i]], 8);
+                                } else if (f32 || tf32 || (integer && matrix_c)) {
                                     store_bytes(space, at, state[tid].reg[regs[i]], 4);
                                 } else if (integer) {
                                     auto bits = state[tid].reg[regs[i / pack]];
@@ -2885,10 +2896,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos;
                     const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool tf32 = opcode.find(".tf32") != std::string::npos;
+                    const bool f64 = opcode.find(".f64") != std::string::npos;
                     const bool signed_int = opcode.find(".s8") != std::string::npos;
                     const bool satfinite = opcode.find(".satfinite") != std::string::npos;
                     const bool f32 = opcode.find(".f32.f32") != std::string::npos || opcode.rfind(".f32") == opcode.size() - 4;
                     unsigned a_regs = 8, b_regs = 8;
+                    if (f64) {
+                        a_regs = 1;
+                        b_regs = 1;
+                    }
                     if (tf32) {
                         a_regs = 4;
                         b_regs = 4;
@@ -2917,11 +2933,30 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             b_regs = 2;
                         }
                     }
-                    if (dest.size() != (f32 || integer ? 8u : 4u) || cf.size() != dest.size() ||
+                    if (dest.size() != (f64 ? 2u : f32 || integer ? 8u : 4u) || cf.size() != dest.size() ||
                         af.size() != a_regs || bf.size() != b_regs)
                         throw std::runtime_error("invalid wmma fragment");
                     inst.kind = 'A';
-                    if (integer) {
+                    if (f64) {
+                        double a[8][4] = {};
+                        double b[4][8] = {};
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            unsigned linear_a = lane % (shape_m * shape_k);
+                            a[linear_a / shape_k][linear_a % shape_k] = bits_double(state[base + lane].reg[af[0]]);
+                            unsigned linear_b = lane % (shape_k * shape_n);
+                            b[linear_b / shape_n][linear_b % shape_n] = bits_double(state[base + lane].reg[bf[0]]);
+                        }
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            for (unsigned i = 0; i < 2; ++i) {
+                                unsigned linear = lane * 2 + i;
+                                unsigned row = linear / shape_n;
+                                unsigned col = linear % shape_n;
+                                double sum = bits_double(state[base + lane].reg[cf[i]]);
+                                for (unsigned k = 0; k < shape_k; ++k) sum += a[row][k] * b[k][col];
+                                state[base + lane].reg[dest[i]] = double_bits(sum);
+                            }
+                        }
+                    } else if (integer) {
                         int a[32][16] = {};
                         int b[16][32] = {};
                         const unsigned a_count = a_regs * 4u;
