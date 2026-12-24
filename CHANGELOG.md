@@ -201,6 +201,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Fetch 3D textures, return NaN from `min.NaN` and `max.NaN`, and convert f32 to 8-bit integers.
 - Saturate unsigned add, subtract, and multiply-add, saturate `mad.hi.sat.s32`, and pack saturated conversions with `cvt.pack`.
 - Gather a 2D texture footprint with `tld4`, access surfaces with `sust.p` and `suld.p`, reduce a surface from a coordinate-only operand, and execute `mad.wide.u16` and `mad.wide.s16`.
+- Sample 1D and 2D texture arrays and cube maps, query a texture or surface without brackets, and apply `min.xorsign.abs` and `max.xorsign.abs`.
 
 ### Added
 
