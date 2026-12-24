@@ -215,7 +215,7 @@ bool special_reg(const std::string& text) {
            text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z" ||
            text == "%laneid" || text == "%warpid" || text == "%nwarpid" ||
            text == "%smid" || text == "%nsmid" || text == "%clock" || text == "%clock64" ||
-           text == "%clock_hi" || text == "%gridid" || text == "%globaltimer" ||
+           text == "%halfclock" || text == "%clock_hi" || text == "%gridid" || text == "%globaltimer" ||
            text == "%globaltimer_lo" || text == "%globaltimer_hi" ||
            text == "%total_smem_size" || text == "%dynamic_smem_size" || text == "%aggr_smem_size" ||
            text == "WARP_SZ" ||
@@ -518,6 +518,7 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%smid") return thread.smid;
     if (text == "%nsmid") return thread.nsmid;
     if (text == "%clock" || text == "%clock64") return thread.clock;
+    if (text == "%halfclock") return thread.clock / 2;
     if (text == "%clock_hi") return thread.clock >> 32;
     if (text == "%gridid") return thread.gridid;
     if (text == "%globaltimer") return thread.timer;
@@ -636,8 +637,16 @@ std::uint64_t ptxplus_address(const Thread& thread, std::string text, unsigned t
     return address;
 }
 
+std::uint64_t ptxplus_base(const std::string& text) {
+    auto bracket = text.find('[');
+    if (bracket == std::string::npos || !symbol_address) return 0;
+    std::string prefix = text.substr(0, bracket);
+    auto found = symbol_address->find(prefix);
+    return found == symbol_address->end() ? 0 : found->second;
+}
+
 std::uint64_t ptxplus_load(const Thread& thread, const std::string& text, unsigned tid) {
-    auto address = ptxplus_address(thread, text, tid);
+    auto address = ptxplus_address(thread, text, tid) + ptxplus_base(text);
     char space_name = ptxplus_space(text);
     const ByteSpace* space = space_name == 's' ? ptx_shared_space : space_name == 'l' ? ptx_local_space :
                              space_name == 'c' ? ptx_const_space : ptx_global_space;
@@ -935,19 +944,36 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0 || line.rfind(".const", 0) == 0) {
             const bool shared_decl = line.rfind(".shared", 0) == 0;
             const bool const_decl = line.rfind(".const", 0) == 0;
-            auto bracket = line.find('[');
-            auto close = line.find(']');
+            std::string decl = line;
+            if (decl.rfind(".const[", 0) == 0) {
+                auto bank_close = decl.find(']');
+                if (bank_close == std::string::npos) throw std::runtime_error("invalid PTX memory declaration");
+                decl = ".const" + decl.substr(bank_close + 1);
+            }
+            auto bracket = decl.rfind('[');
+            auto close = decl.find(']', bracket == std::string::npos ? 0 : bracket);
             if (bracket == std::string::npos || close == std::string::npos || close < bracket)
                 throw std::runtime_error("invalid PTX memory declaration");
-            std::string head = trim(line.substr(0, bracket));
+            std::string head = trim(decl.substr(0, bracket));
             auto space = head.find_last_of(" \t");
             if (space == std::string::npos) throw std::runtime_error("invalid PTX memory declaration");
             std::string name = head.substr(space + 1);
-            auto bytes = number(line.substr(bracket + 1, close - bracket - 1));
-            unsigned align = 1;
-            auto align_at = line.find(".align");
+            std::string type_text = head;
+            auto type_at = type_text.find_last_of('.');
+            unsigned width = 1;
+            if (type_at != std::string::npos) {
+                std::string type = type_text.substr(type_at);
+                auto cut = type.find_first_of(" \t");
+                if (cut != std::string::npos) type.resize(cut);
+                unsigned typed = global_width(type);
+                if (typed) width = typed;
+            }
+            auto count = number(decl.substr(bracket + 1, close - bracket - 1));
+            auto bytes = count * width;
+            unsigned align = width;
+            auto align_at = decl.find(".align");
             if (align_at != std::string::npos) {
-                std::istringstream align_in(line.substr(align_at + 6));
+                std::istringstream align_in(decl.substr(align_at + 6));
                 std::string align_text;
                 if (!(align_in >> align_text)) throw std::runtime_error("invalid PTX alignment");
                 align = static_cast<unsigned>(number(align_text));
@@ -957,6 +983,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             next = (next + align - 1) / align * align;
             symbols[name] = next;
             next += bytes;
+            std::string init = decl.substr(close + 1);
+            while (init.find('}') == std::string::npos && decl.find('=') != std::string::npos) {
+                std::string more;
+                if (!std::getline(file, more)) throw std::runtime_error("invalid PTX memory initializer");
+                init += " " + trim(more);
+            }
+            auto eq = init.find('=');
+            if (eq != std::string::npos) {
+                init = init.substr(eq + 1);
+                for (char& ch : init) if (ch == '{' || ch == '}' || ch == ',' || ch == ';') ch = ' ';
+                std::istringstream values(init);
+                std::string item;
+                std::uint64_t index = 0;
+                ByteSpace& target = shared_decl ? shared : constant;
+                while (values >> item) {
+                    if (!shared_decl && !const_decl) break;
+                    store_bytes(target, symbols[name] + index * width, number(item), width);
+                    ++index;
+                }
+            }
         } else if (line.find(".func") != std::string::npos || line.find(".entry") != std::string::npos) {
             std::string name = line;
             auto paren = name.find('(');
@@ -1264,7 +1310,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         op.find(".local.") == std::string::npos && op.find(".const.") == std::string::npos) {
                         std::size_t addr_at = op.rfind("ld.", 0) == 0 ? op_at + 2 : op_at + 1;
                         if (addr_at < tokens.size()) {
+                            std::string named = tokens[addr_at];
                             char space = rewrite_address(tokens[addr_at]);
+                            if (space && symbol_address && named.find('[') != std::string::npos) {
+                                std::string prefix = named.substr(0, named.find('['));
+                                if (symbol_address->count(prefix)) {
+                                    std::string inner = tokens[addr_at].substr(1, tokens[addr_at].size() - 2);
+                                    tokens[addr_at] = "[" + prefix + "+" + inner + "]";
+                                }
+                            }
                             const char* name = space == 's' ? ".shared" : space == 'l' ? ".local" : space == 'g' ? ".global" : space == 'c' ? ".const" : nullptr;
                             if (name) {
                                 auto dot = op.find('.');
@@ -6839,7 +6893,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                    space_name == 'c' ? &constant : &memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto address = ptxplus_address(state[tid], memory_dest, tid);
+                    auto address = ptxplus_address(state[tid], memory_dest, tid) + ptxplus_base(memory_dest);
                     auto key = address;
                     if (space_name == 'l')
                         key = ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address);
