@@ -179,6 +179,32 @@ double bits_double(std::uint64_t bits) {
     return value;
 }
 
+std::int32_t trunc_to_s32(double value) {
+    if (std::isnan(value)) return 0;
+    if (value >= 2147483648.0) return std::numeric_limits<std::int32_t>::max();
+    if (value < -2147483648.0) return std::numeric_limits<std::int32_t>::min();
+    return static_cast<std::int32_t>(value);
+}
+
+std::uint32_t trunc_to_u32(double value) {
+    if (std::isnan(value) || value <= 0) return 0;
+    if (value >= 4294967296.0) return 0xffffffffu;
+    return static_cast<std::uint32_t>(value);
+}
+
+std::int64_t trunc_to_s64(double value) {
+    if (std::isnan(value)) return 0;
+    if (value >= 9223372036854775808.0) return std::numeric_limits<std::int64_t>::max();
+    if (value < -9223372036854775808.0) return std::numeric_limits<std::int64_t>::min();
+    return static_cast<std::int64_t>(value);
+}
+
+std::uint64_t trunc_to_u64(double value) {
+    if (std::isnan(value) || value <= 0) return 0;
+    if (value >= 18446744073709551616.0) return ~0ull;
+    return static_cast<std::uint64_t>(value);
+}
+
 double double_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
     if (!text.empty() && (text[0] == '%' || special_reg(text)))
         return bits_double(operand(thread, text, tid, threads));
@@ -974,6 +1000,42 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         state[tid].reg[a] = double_bits(float_operand(state[tid], b, tid, threads));
                     else
                         state[tid].reg[a] = float_bits(static_cast<float>(double_operand(state[tid], b, tid, threads)));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvt.f64.s32" || opcode == "cvt.rn.f64.s32" ||
+                       opcode == "cvt.f64.u32" || opcode == "cvt.rn.f64.u32" ||
+                       opcode == "cvt.f64.s64" || opcode == "cvt.rn.f64.s64" ||
+                       opcode == "cvt.f64.u64" || opcode == "cvt.rn.f64.u64" ||
+                       opcode == "cvt.f32.s64" || opcode == "cvt.rn.f32.s64" ||
+                       opcode == "cvt.f32.u64" || opcode == "cvt.rn.f32.u64" ||
+                       opcode == "cvt.s32.f64" || opcode == "cvt.rzi.s32.f64" ||
+                       opcode == "cvt.u32.f64" || opcode == "cvt.rzi.u32.f64" ||
+                       opcode == "cvt.s64.f64" || opcode == "cvt.rzi.s64.f64" ||
+                       opcode == "cvt.u64.f64" || opcode == "cvt.rzi.u64.f64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.f64.s32" || opcode == "cvt.rn.f64.s32")
+                        state[tid].reg[a] = double_bits(static_cast<double>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.f64.u32" || opcode == "cvt.rn.f64.u32")
+                        state[tid].reg[a] = double_bits(static_cast<double>(static_cast<std::uint32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.f64.s64" || opcode == "cvt.rn.f64.s64")
+                        state[tid].reg[a] = double_bits(static_cast<double>(static_cast<std::int64_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.f64.u64" || opcode == "cvt.rn.f64.u64")
+                        state[tid].reg[a] = double_bits(static_cast<double>(operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.f32.s64" || opcode == "cvt.rn.f32.s64")
+                        state[tid].reg[a] = float_bits(static_cast<float>(static_cast<std::int64_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.f32.u64" || opcode == "cvt.rn.f32.u64")
+                        state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.s32.f64" || opcode == "cvt.rzi.s32.f64")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(trunc_to_s32(double_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.u32.f64" || opcode == "cvt.rzi.u32.f64")
+                        state[tid].reg[a] = trunc_to_u32(double_operand(state[tid], b, tid, threads));
+                    else if (opcode == "cvt.s64.f64" || opcode == "cvt.rzi.s64.f64")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(trunc_to_s64(double_operand(state[tid], b, tid, threads)));
+                    else
+                        state[tid].reg[a] = trunc_to_u64(double_operand(state[tid], b, tid, threads));
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
