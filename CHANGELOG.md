@@ -30,6 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute exchange, compare-and-swap, min, max, and bitwise atomics.
 - Report activity energy from the issued instruction mix.
 - Launch a PTX grid of multiple CTAs and expose `%ctaid.x` and `%nctaid.x`.
+- Support 2D and 3D thread and CTA indices.
 
 ### Added
 

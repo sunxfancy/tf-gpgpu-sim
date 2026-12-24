@@ -1,0 +1,31 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 2 2
+// gpusim.grid 2 1
+// gpusim.expect 0x900 0
+// gpusim.expect 0x904 1
+// gpusim.expect 0x908 2
+// gpusim.expect 0x90c 3
+// gpusim.expect 0x910 4
+// gpusim.expect 0x914 5
+// gpusim.expect 0x918 6
+// gpusim.expect 0x91c 7
+
+.visible .entry block_ids()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<3>;
+    mov.u32 %r1, %ctaid.x;
+    mov.u32 %r2, %tid.y;
+    mov.u32 %r3, %tid.x;
+    mul.lo.u32 %r4, %r1, 4;
+    mul.lo.u32 %r5, %r2, 2;
+    add.u32 %r4, %r4, %r5;
+    add.u32 %r4, %r4, %r3;
+    mul.wide.u32 %rd1, %r4, 4;
+    add.u64 %rd2, %rd1, 0x900;
+    st.global.u32 [%rd2], %r4;
+    exit;
+}

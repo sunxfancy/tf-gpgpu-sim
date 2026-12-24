@@ -16,8 +16,9 @@ namespace {
 struct Thread {
     std::unordered_map<std::string, std::uint64_t> reg;
     bool done = false;
-    unsigned cta = 0;
-    unsigned ncta = 1;
+    unsigned cta_x = 0, cta_y = 0, cta_z = 0;
+    unsigned ncta_x = 1, ncta_y = 1, ncta_z = 1;
+    unsigned ntid_x = 1, ntid_y = 1, ntid_z = 1;
 };
 
 std::string trim(std::string s) {
@@ -43,7 +44,22 @@ std::uint64_t read_reg(const Thread& thread, std::string name) {
 }
 
 bool special_reg(const std::string& text) {
-    return text == "%tid.x" || text == "%ntid.x" || text == "%ctaid.x" || text == "%nctaid.x";
+    return text == "%tid.x" || text == "%tid.y" || text == "%tid.z" ||
+           text == "%ntid.x" || text == "%ntid.y" || text == "%ntid.z" ||
+           text == "%ctaid.x" || text == "%ctaid.y" || text == "%ctaid.z" ||
+           text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z";
+}
+
+void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, const char* what) {
+    std::string first;
+    if (!(in >> first)) throw std::runtime_error(std::string("invalid ") + what);
+    x = static_cast<unsigned>(number(first));
+    y = 1;
+    z = 1;
+    std::string next;
+    if (in >> next) y = static_cast<unsigned>(number(next));
+    if (in >> next) z = static_cast<unsigned>(number(next));
+    if (!x || !y || !z) throw std::runtime_error(std::string("invalid ") + what);
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads);
@@ -73,10 +89,18 @@ float float_operand(const Thread& thread, std::string text, unsigned tid, unsign
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
-    if (text == "%tid.x") return tid;
-    if (text == "%ntid.x") return threads;
-    if (text == "%ctaid.x") return thread.cta;
-    if (text == "%nctaid.x") return thread.ncta;
+    if (text == "%tid.x") return tid % thread.ntid_x;
+    if (text == "%tid.y") return (tid / thread.ntid_x) % thread.ntid_y;
+    if (text == "%tid.z") return tid / (thread.ntid_x * thread.ntid_y);
+    if (text == "%ntid.x") return thread.ntid_x;
+    if (text == "%ntid.y") return thread.ntid_y;
+    if (text == "%ntid.z") return thread.ntid_z;
+    if (text == "%ctaid.x") return thread.cta_x;
+    if (text == "%ctaid.y") return thread.cta_y;
+    if (text == "%ctaid.z") return thread.cta_z;
+    if (text == "%nctaid.x") return thread.ncta_x;
+    if (text == "%nctaid.y") return thread.ncta_y;
+    if (text == "%nctaid.z") return thread.ncta_z;
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
     return number(text);
 }
@@ -109,8 +133,8 @@ bool label_line(const std::string& line, std::string& name, std::string& rest) {
 std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
-    unsigned threads = 0;
-    unsigned grid = 1;
+    unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
+    unsigned grid_x = 1, grid_y = 1, grid_z = 1;
     std::unordered_map<std::uint64_t, std::uint32_t> memory;
     std::unordered_map<std::uint64_t, std::uint32_t> shared;
     std::unordered_map<std::uint64_t, std::uint32_t> constant;
@@ -122,8 +146,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::unordered_map<std::string, std::size_t> labels;
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
-        if (line.rfind("// gpusim.threads ", 0) == 0) threads = static_cast<unsigned>(number(trim(line.substr(18))));
-        else if (line.rfind("// gpusim.grid ", 0) == 0) grid = static_cast<unsigned>(number(trim(line.substr(15))));
+        if (line.rfind("// gpusim.threads ", 0) == 0) {
+            std::istringstream in(line.substr(18));
+            read_dims(in, ntid_x, ntid_y, ntid_z, "gpusim.threads");
+        } else if (line.rfind("// gpusim.grid ", 0) == 0) {
+            std::istringstream in(line.substr(15));
+            read_dims(in, grid_x, grid_y, grid_z, "gpusim.grid");
+        }
         else if (line.rfind("// gpusim.param ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string name, value;
@@ -169,6 +198,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             if (!line.empty()) program.push_back(line);
         }
     }
+    unsigned threads = ntid_x * ntid_y * ntid_z;
+    unsigned grid = grid_x * grid_y * grid_z;
     if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
     auto shared_init = shared;
     std::vector<WarpTrace> launched;
@@ -181,16 +212,28 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
         return id;
     };
     for (unsigned cta = 0; cta < grid; ++cta) {
+    unsigned cta_x = cta % grid_x;
+    unsigned cta_y = (cta / grid_x) % grid_y;
+    unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
     std::vector<Thread> state(threads);
     for (auto& thread : state) {
-        thread.cta = cta;
-        thread.ncta = grid;
+        thread.cta_x = cta_x;
+        thread.cta_y = cta_y;
+        thread.cta_z = cta_z;
+        thread.ncta_x = grid_x;
+        thread.ncta_y = grid_y;
+        thread.ncta_z = grid_z;
+        thread.ntid_x = ntid_x;
+        thread.ntid_y = ntid_y;
+        thread.ntid_z = ntid_z;
     }
     std::vector<WarpTrace> warps((threads + 31) / 32);
     for (unsigned w = 0; w < warps.size(); ++w) {
         warps[w].warp = w;
-        warps[w].block_x = cta;
+        warps[w].block_x = cta_x;
+        warps[w].block_y = cta_y;
+        warps[w].block_z = cta_z;
     }
     std::vector<std::size_t> tpc(threads, 0);
     std::vector<char> warp_done(warps.size(), 0);
