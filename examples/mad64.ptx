@@ -1,0 +1,35 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xe00 47
+// gpusim.expect 0xe08 1
+// gpusim.expect 0xe10 0xf0
+// gpusim.expect 0xe18 22
+// gpusim.expect 0xe20 0x4010000000000000
+
+.visible .entry mad64()
+{
+    .reg .u64 %rd<8>;
+    .reg .f64 %fd<3>;
+    .reg .pred %p1;
+    mad.lo.u64 %rd1, 6, 7, 5;
+    mov.u64 %rd2, 0xffffffffffffffff;
+    mad.hi.u64 %rd3, %rd2, 2, 0;
+    bfi.b64 %rd4, 0xff, 0, 4, 4;
+    setp.lt.f64 %p1, 1.5, 2.5;
+    selp.u64 %rd5, 22, 0, %p1;
+    selp.f64 %fd1, 4.0, 1.0, %p1;
+    mov.u64 %rd6, 0xe00;
+    st.global.u64 [%rd6], %rd1;
+    mov.u64 %rd6, 0xe08;
+    st.global.u64 [%rd6], %rd3;
+    mov.u64 %rd6, 0xe10;
+    st.global.u64 [%rd6], %rd4;
+    mov.u64 %rd6, 0xe18;
+    st.global.u64 [%rd6], %rd5;
+    mov.u64 %rd6, 0xe20;
+    st.global.f64 [%rd6], %fd1;
+    exit;
+}

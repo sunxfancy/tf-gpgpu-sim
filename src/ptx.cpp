@@ -803,9 +803,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                        opcode == "setp.ge.s64" || opcode == "setp.gt.s64" || opcode == "setp.lt.s64" ||
                        opcode == "setp.le.s64" || opcode == "setp.eq.s64" || opcode == "setp.ne.s64" ||
                        opcode == "setp.ge.f32" || opcode == "setp.gt.f32" || opcode == "setp.lt.f32" ||
-                       opcode == "setp.le.f32" || opcode == "setp.eq.f32" || opcode == "setp.ne.f32") {
+                       opcode == "setp.le.f32" || opcode == "setp.eq.f32" || opcode == "setp.ne.f32" ||
+                       opcode == "setp.ge.f64" || opcode == "setp.gt.f64" || opcode == "setp.lt.f64" ||
+                       opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64") {
                 next(a); next(b); next(c);
                 const bool fp = opcode.find(".f32") != std::string::npos;
+                const bool fp64 = opcode.find(".f64") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     bool value = false;
@@ -817,6 +820,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                                 opcode == "setp.lt.f32" ? lhs < rhs :
                                 opcode == "setp.le.f32" ? lhs <= rhs :
                                 opcode == "setp.ne.f32" ? lhs != rhs : lhs == rhs;
+                    } else if (fp64) {
+                        auto lhs = double_operand(state[tid], b, tid, threads);
+                        auto rhs = double_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
                     } else if (opcode.find(".s32") != std::string::npos) {
                         auto lhs = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
                         auto rhs = static_cast<std::int32_t>(operand(state[tid], c, tid, threads));
@@ -926,7 +937,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!select.empty() && select[0] == '%') inst.src.push_back(reg_id(select));
             } else if (opcode == "selp.u32" || opcode == "selp.s32" || opcode == "selp.b32" ||
-                       opcode == "selp.u64" || opcode == "selp.f32") {
+                       opcode == "selp.u64" || opcode == "selp.s64" || opcode == "selp.b64" ||
+                       opcode == "selp.f32" || opcode == "selp.f64") {
                 next(a); next(b); next(c);
                 std::string pred_text;
                 next(pred_text);
@@ -937,8 +949,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     bool take = read_reg(state[tid], pred_text) != 0;
                     if (negate) take = !take;
                     const std::string& chosen = take ? b : c;
-                    state[tid].reg[a] = opcode == "selp.f32" ? float_bits(float_operand(state[tid], chosen, tid, threads))
-                                                             : operand(state[tid], chosen, tid, threads);
+                    if (opcode == "selp.f32")
+                        state[tid].reg[a] = float_bits(float_operand(state[tid], chosen, tid, threads));
+                    else if (opcode == "selp.f64")
+                        state[tid].reg[a] = double_bits(double_operand(state[tid], chosen, tid, threads));
+                    else
+                        state[tid].reg[a] = operand(state[tid], chosen, tid, threads);
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred_text));
@@ -1348,20 +1364,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!extra.empty() && extra[0] == '%') inst.src.push_back(reg_id(extra));
-            } else if (opcode == "bfi.b32") {
+            } else if (opcode == "bfi.b32" || opcode == "bfi.b64") {
                 next(a); next(b); next(c);
                 std::string start_text, len_text;
                 next(start_text); next(len_text);
+                const bool wide = opcode == "bfi.b64";
+                const unsigned bits = wide ? 64u : 32u;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto insert = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                    auto base_value = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto insert = operand(state[tid], b, tid, threads);
+                    auto base_value = operand(state[tid], c, tid, threads);
+                    if (!wide) {
+                        insert = static_cast<std::uint32_t>(insert);
+                        base_value = static_cast<std::uint32_t>(base_value);
+                    }
                     unsigned start = static_cast<unsigned>(operand(state[tid], start_text, tid, threads));
                     unsigned len = static_cast<unsigned>(operand(state[tid], len_text, tid, threads));
-                    if (!len || start >= 32) state[tid].reg[a] = base_value;
+                    if (!len || start >= bits) state[tid].reg[a] = base_value;
                     else {
-                        unsigned width = std::min(len, 32u - start);
-                        std::uint32_t mask = width == 32 ? 0xffffffffu : ((1u << width) - 1u);
+                        unsigned width = std::min(len, bits - start);
+                        std::uint64_t mask = width == 64 ? ~0ull : ((1ull << width) - 1ull);
                         state[tid].reg[a] = (base_value & ~(mask << start)) | ((insert & mask) << start);
                     }
                 }
@@ -1374,17 +1396,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                        opcode == "mad.hi.s32" || opcode == "min.u32" || opcode == "max.u32" ||
                        opcode == "min.s32" || opcode == "max.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
                        opcode == "div.u32" || opcode == "div.s32" ||
-                       opcode == "div.u64" || opcode == "div.s64" || opcode == "rem.u64" || opcode == "rem.s64") {
+                       opcode == "div.u64" || opcode == "div.s64" || opcode == "rem.u64" || opcode == "rem.s64" ||
+                       opcode == "mad.lo.u64" || opcode == "mad.lo.s64" || opcode == "mad.hi.u64" ||
+                       opcode == "mad.hi.s64") {
                 next(a); next(b); next(c);
                 std::string addend;
                 if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "mad.hi.u32" ||
-                    opcode == "mad.hi.s32") next(addend);
+                    opcode == "mad.hi.s32" || opcode == "mad.lo.u64" || opcode == "mad.lo.s64" ||
+                    opcode == "mad.hi.u64" || opcode == "mad.hi.s64") next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto lhs = operand(state[tid], b, tid, threads);
                     auto rhs = operand(state[tid], c, tid, threads);
-                    if (opcode == "mad.lo.u32")
+                    if (opcode == "mad.lo.u32" || opcode == "mad.lo.u64" || opcode == "mad.lo.s64")
                         state[tid].reg[a] = lhs * rhs + operand(state[tid], addend, tid, threads);
+                    else if (opcode == "mad.hi.u64")
+                        state[tid].reg[a] = mul_hi_u64(lhs, rhs) + operand(state[tid], addend, tid, threads);
+                    else if (opcode == "mad.hi.s64")
+                        state[tid].reg[a] = mul_hi_s64(static_cast<std::int64_t>(lhs), static_cast<std::int64_t>(rhs)) +
+                                            operand(state[tid], addend, tid, threads);
                     else if (opcode == "mad.lo.s32") {
                         auto product = static_cast<std::int32_t>(lhs) * static_cast<std::int32_t>(rhs);
                         state[tid].reg[a] = static_cast<std::uint32_t>(product + static_cast<std::int32_t>(operand(state[tid], addend, tid, threads)));

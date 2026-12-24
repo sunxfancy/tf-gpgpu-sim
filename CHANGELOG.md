@@ -90,6 +90,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 64-bit bit operations and `szext`.
 - Execute 64-bit logic, shifts, min, max, and multiply.
 - Execute 64-bit signed arithmetic, division, `mul.hi`, and compares.
+- Execute 64-bit multiply-add, `bfi.b64`, `selp` for 64-bit values, and f64 compares.
 
 ### Added
 
