@@ -1,0 +1,100 @@
+.version 7.1
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x2100 48
+// gpusim.expect 0x2104 112
+// gpusim.expect 0x2108 48
+// gpusim.expect 0x210c 112
+// gpusim.expect 0x2110 112
+// gpusim.expect 0x2114 208
+// gpusim.expect 0x2118 0xffffffd0
+// gpusim.expect 0x211c 0xffffff90
+
+.visible .entry sparse_i4_mma()
+{
+    .reg .u32 %tid, %tig;
+    .reg .b32 %ra<4>, %rb<4>, %rd<4>, %re, %zero;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    and.b32 %tig, %tid, 3;
+    mov.u32 %zero, 0;
+
+    // A is u4 1. B repeats 1,1,2,2,3,3,4,4 in every group of eight rows.
+    mov.b32 %ra0, 0x11111111;
+    mov.b32 %ra1, 0x11111111;
+    mov.b32 %rb0, 0x44332211;
+    mov.b32 %rb1, 0x44332211;
+
+    // Selector 0: thread 0 keeps pairs 0 and 1, thread 1 keeps pairs 2 and 3.
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp.sync.aligned.m16n8k64.row.col.s32.u4.u4.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SEL1;
+    // Row 0 kept B values sum to 48. Row 8 kept B values sum to 112.
+    mov.u64 %rdst, 0x2100;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2104;
+    st.global.u32 [%rdst], %rd2;
+
+SEL1:
+    setp.eq.u32 %p2, %tig, 2;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.s32.u4.u4.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x1;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K128;
+    mov.u64 %rdst, 0x2108;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x210c;
+    st.global.u32 [%rdst], %rd2;
+
+K128:
+    mov.b32 %ra2, 0x11111111;
+    mov.b32 %ra3, 0x11111111;
+    mov.b32 %rb2, 0x44332211;
+    mov.b32 %rb3, 0x44332211;
+    // Columns 0-63 use threads 0 and 1. Columns 64-127 use threads 2 and 3.
+    // Row group keeps pairs 0 and 1, then pairs 0 and 2. Row group+8 keeps the other pairs.
+    mov.b32 %re, 0;
+    setp.eq.u32 %p2, %tig, 0;
+    @%p2 mov.b32 %re, 0x44444444;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    setp.eq.u32 %p2, %tig, 2;
+    @%p2 mov.b32 %re, 0x88888888;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0xdddddddd;
+    mma.sp.sync.aligned.m16n8k128.row.col.s32.u4.u4.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SIGNED;
+    // Row 0 kept B values sum to 112. Row 8 kept B values sum to 208.
+    mov.u64 %rdst, 0x2110;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2114;
+    st.global.u32 [%rdst], %rd2;
+
+SIGNED:
+    // Signed k64: A is s4 -1, and the kept B sums stay 48 and 112.
+    mov.b32 %ra0, 0xffffffff;
+    mov.b32 %ra1, 0xffffffff;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp.sync.aligned.m16n8k64.row.col.satfinite.s32.s4.u4.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u64 %rdst, 0x2118;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x211c;
+    st.global.u32 [%rdst], %rd2;
+DONE:
+    exit;
+}
