@@ -1818,6 +1818,228 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     state[tid].reg[dest] = result;
                 }
+            } else if (opcode.rfind("vshl.", 0) == 0 || opcode.rfind("vshr.", 0) == 0 ||
+                       opcode.rfind("vmad.", 0) == 0 || opcode.rfind("vset.", 0) == 0) {
+                std::vector<std::string> parts;
+                std::string piece;
+                for (char ch : opcode + ".") {
+                    if (ch == '.') {
+                        if (!piece.empty()) parts.push_back(piece);
+                        piece.clear();
+                    } else {
+                        piece.push_back(ch);
+                    }
+                }
+                auto split_sel = [](std::string text, std::string& sel) {
+                    sel.clear();
+                    auto dot = text.rfind('.');
+                    if (dot == std::string::npos || text.empty() || text[0] != '%') return text;
+                    std::string tail = text.substr(dot);
+                    if (tail == ".b0" || tail == ".b1" || tail == ".b2" || tail == ".b3" || tail == ".h0" || tail == ".h1") {
+                        sel = tail;
+                        return text.substr(0, dot);
+                    }
+                    return text;
+                };
+                auto extract = [](std::uint32_t bits, const std::string& sel, bool sign) {
+                    std::uint32_t part = bits;
+                    unsigned width = 32;
+                    if (sel == ".b0" || sel == ".b1" || sel == ".b2" || sel == ".b3") {
+                        part = (bits >> (static_cast<unsigned>(sel[2] - '0') * 8u)) & 0xffu;
+                        width = 8;
+                    } else if (sel == ".h0" || sel == ".h1") {
+                        part = sel == ".h1" ? bits >> 16 : bits & 0xffffu;
+                        width = 16;
+                    }
+                    if (sign && width < 32 && (part & (1u << (width - 1))))
+                        part |= ~((1u << width) - 1u);
+                    if (sign) return static_cast<std::int64_t>(static_cast<std::int32_t>(part));
+                    return static_cast<std::int64_t>(part);
+                };
+                auto take = [&](std::string& text, bool& negate, std::string& sel) {
+                    next(text);
+                    negate = false;
+                    if (text == "-") {
+                        negate = true;
+                        next(text);
+                    } else if (!text.empty() && text[0] == '-') {
+                        negate = true;
+                        text.erase(text.begin());
+                    }
+                    text = split_sel(text, sel);
+                };
+                auto merge_into = [](std::uint32_t result, const std::string& dest_sel, std::uint32_t cbits) {
+                    if (dest_sel == ".h0") return (result & 0xffffu) | (cbits & 0xffff0000u);
+                    if (dest_sel == ".h1") return ((result & 0xffffu) << 16) | (cbits & 0xffffu);
+                    unsigned shift = static_cast<unsigned>(dest_sel[2] - '0') * 8u;
+                    return ((result & 0xffu) << shift) | (cbits & ~(0xffu << shift));
+                };
+                const bool shift = parts[0] == "vshl" || parts[0] == "vshr";
+                const bool mad = parts[0] == "vmad";
+                const bool compare = parts[0] == "vset";
+                bool sat = false, plus_one = false, wrap = false, clamp = false;
+                std::string secop, cmp, scale;
+                std::string dtype, atype, btype;
+                if (shift) {
+                    if (parts.size() < 5 || (parts[1] != "u32" && parts[1] != "s32") ||
+                        (parts[2] != "u32" && parts[2] != "s32") || parts[3] != "u32")
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    dtype = parts[1];
+                    atype = parts[2];
+                    btype = "u32";
+                    for (std::size_t i = 4; i < parts.size(); ++i) {
+                        if (parts[i] == "sat") sat = true;
+                        else if (parts[i] == "wrap") wrap = true;
+                        else if (parts[i] == "clamp") clamp = true;
+                        else if (parts[i] == "add" || parts[i] == "min" || parts[i] == "max") secop = parts[i];
+                        else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                    if (!wrap && !clamp) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                } else if (compare) {
+                    if (parts.size() < 4 || (parts[1] != "u32" && parts[1] != "s32") ||
+                        (parts[2] != "u32" && parts[2] != "s32"))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    dtype = "u32";
+                    atype = parts[1];
+                    btype = parts[2];
+                    cmp = parts[3];
+                    if (cmp != "eq" && cmp != "ne" && cmp != "lt" && cmp != "le" && cmp != "gt" && cmp != "ge")
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    for (std::size_t i = 4; i < parts.size(); ++i) {
+                        if (parts[i] == "add" || parts[i] == "min" || parts[i] == "max") secop = parts[i];
+                        else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                } else {
+                    if (parts.size() < 4 || (parts[1] != "u32" && parts[1] != "s32") ||
+                        (parts[2] != "u32" && parts[2] != "s32") || (parts[3] != "u32" && parts[3] != "s32"))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    dtype = parts[1];
+                    atype = parts[2];
+                    btype = parts[3];
+                    for (std::size_t i = 4; i < parts.size(); ++i) {
+                        if (parts[i] == "sat") sat = true;
+                        else if (parts[i] == "po") plus_one = true;
+                        else if (parts[i] == "shr7" || parts[i] == "shr15") scale = parts[i];
+                        else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                }
+                std::string dest_sel, a_sel, b_sel, c_sel, c_text;
+                bool neg_a = false, neg_b = false, neg_c = false;
+                next(a);
+                std::string dest = split_sel(a, dest_sel);
+                take(b, neg_a, a_sel);
+                std::string left = b;
+                std::string right;
+                take(right, neg_b, b_sel);
+                const bool merge = !dest_sel.empty();
+                if (mad || merge || !secop.empty()) take(c_text, neg_c, c_sel);
+                if (mad && (merge || !c_sel.empty())) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (plus_one && (neg_a || neg_b || neg_c)) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                inst.kind = 'A';
+                inst.dest = {reg_id(dest)};
+                if (!left.empty() && left[0] == '%') inst.src.push_back(reg_id(left));
+                if (!right.empty() && right[0] == '%') inst.src.push_back(reg_id(right));
+                if (!c_text.empty() && c_text[0] == '%') inst.src.push_back(reg_id(c_text));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto ta = extract(static_cast<std::uint32_t>(operand(state[tid], left, tid, threads)), a_sel, atype == "s32");
+                    auto tb = extract(static_cast<std::uint32_t>(operand(state[tid], right, tid, threads)), b_sel, btype == "s32");
+                    std::uint32_t result = 0;
+                    if (shift) {
+                        std::uint64_t amount = static_cast<std::uint64_t>(tb);
+                        if (clamp && amount > 32) amount = 32;
+                        if (wrap) amount &= 0x1fu;
+                        std::int64_t tmp = 0;
+                        if (parts[0] == "vshl") {
+                            tmp = amount >= 64 ? 0 : static_cast<std::int64_t>(static_cast<std::uint64_t>(ta) << amount);
+                        } else if (atype == "s32") {
+                            if (amount >= 64) tmp = ta < 0 ? -1 : 0;
+                            else if (amount == 0) tmp = ta;
+                            else {
+                                auto bits = static_cast<std::uint64_t>(ta);
+                                auto shifted = bits >> amount;
+                                if (ta < 0) shifted |= ~0ull << (64 - amount);
+                                tmp = static_cast<std::int64_t>(shifted);
+                            }
+                        } else {
+                            tmp = amount >= 64 ? 0 : static_cast<std::int64_t>(static_cast<std::uint64_t>(ta) >> amount);
+                        }
+                        if (sat) {
+                            std::int64_t lo = dtype == "s32" ? std::numeric_limits<std::int32_t>::min() : 0;
+                            std::int64_t hi = dtype == "s32" ? std::numeric_limits<std::int32_t>::max() : 0xffffffffll;
+                            if (merge && (dest_sel[1] == 'b')) {
+                                lo = dtype == "s32" ? -128 : 0;
+                                hi = dtype == "s32" ? 127 : 255;
+                            } else if (merge) {
+                                lo = dtype == "s32" ? -32768 : 0;
+                                hi = dtype == "s32" ? 32767 : 65535;
+                            }
+                            if (tmp < lo) tmp = lo;
+                            if (tmp > hi) tmp = hi;
+                        }
+                        result = static_cast<std::uint32_t>(tmp);
+                    } else if (compare) {
+                        bool pass = cmp == "eq" ? ta == tb : cmp == "ne" ? ta != tb : cmp == "lt" ? ta < tb :
+                                    cmp == "le" ? ta <= tb : cmp == "gt" ? ta > tb : ta >= tb;
+                        result = pass ? 1u : 0u;
+                    } else {
+                        const bool signed_final = atype == "s32" || btype == "s32" || (neg_a != neg_b) || neg_c;
+                        std::int64_t product = ta * tb;
+                        std::uint64_t wide = static_cast<std::uint64_t>(product);
+                        std::uint64_t lsb = 0;
+                        auto craw = static_cast<std::uint32_t>(operand(state[tid], c_text, tid, threads));
+                        std::uint64_t cwide = signed_final
+                            ? static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(craw)))
+                            : craw;
+                        if (plus_one) lsb = 1;
+                        else if (neg_a != neg_b) {
+                            wide = ~wide;
+                            lsb = 1;
+                        } else if (neg_c) {
+                            cwide = ~cwide;
+                            lsb = 1;
+                        }
+                        wide = wide + cwide + lsb;
+                        if (scale == "shr7" || scale == "shr15") {
+                            unsigned amount = scale == "shr7" ? 7u : 15u;
+                            if (signed_final) {
+                            auto signed_wide = static_cast<std::int64_t>(wide);
+                            auto bits = static_cast<std::uint64_t>(signed_wide) >> amount;
+                            if (signed_wide < 0) bits |= ~0ull << (64 - amount);
+                            wide = bits;
+                            } else {
+                                wide >>= amount;
+                            }
+                        }
+                        std::int64_t tmp = signed_final ? static_cast<std::int64_t>(wide)
+                                                        : static_cast<std::int64_t>(wide & 0xffffffffull);
+                        if (!signed_final) tmp = static_cast<std::int64_t>(wide);
+                        if (sat) {
+                            if (signed_final) {
+                                if (tmp < std::numeric_limits<std::int32_t>::min()) tmp = std::numeric_limits<std::int32_t>::min();
+                                if (tmp > std::numeric_limits<std::int32_t>::max()) tmp = std::numeric_limits<std::int32_t>::max();
+                            } else if (wide > 0xffffffffull) {
+                                tmp = 0xffffffffll;
+                            }
+                        }
+                        if (!signed_final && !sat) tmp = static_cast<std::int64_t>(wide & 0xffffffffull);
+                        result = static_cast<std::uint32_t>(tmp);
+                    }
+                    if (!secop.empty()) {
+                        auto craw = static_cast<std::uint32_t>(operand(state[tid], c_text, tid, threads));
+                        std::int64_t tc = dtype == "s32" ? static_cast<std::int64_t>(static_cast<std::int32_t>(craw))
+                                                         : static_cast<std::int64_t>(craw);
+                        std::int64_t widened = dtype == "s32" ? static_cast<std::int64_t>(static_cast<std::int32_t>(result))
+                                                              : static_cast<std::int64_t>(result);
+                        if (secop == "add") widened += tc;
+                        else if (secop == "min") widened = std::min(widened, tc);
+                        else widened = std::max(widened, tc);
+                        result = static_cast<std::uint32_t>(widened);
+                    } else if (merge) {
+                        result = merge_into(result, dest_sel, static_cast<std::uint32_t>(operand(state[tid], c_text, tid, threads)));
+                    }
+                    state[tid].reg[dest] = result;
+                }
             } else if (opcode.rfind("suq.", 0) == 0 || opcode.rfind("txq.", 0) == 0) {
                 const bool surface_query = opcode.rfind("suq.", 0) == 0;
                 if (opcode.size() < 8 || opcode.compare(opcode.size() - 4, 4, ".b32") != 0)
