@@ -1,0 +1,262 @@
+.version 7.1
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1e00 248
+// gpusim.expect 0x1e04 2520
+// gpusim.expect 0x1e08 248
+// gpusim.expect 0x1e0c 248
+// gpusim.expect 0x1e10 280
+// gpusim.expect 0x1e14 1016
+// gpusim.expect 0x1e18 9576
+// gpusim.expect 0x1e1c 0xffffff08
+// gpusim.expect 0x1e20 0xfffffee8
+
+.visible .entry sparse_integer_mma()
+{
+    .reg .u32 %tid, %group, %tig, %row, %tmp, %col;
+    .reg .b32 %ra<4>, %rb<4>, %rd<4>, %re, %zero, %pack;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2, %p3;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+    mov.u32 %zero, 0;
+
+    // B(k, col) = k+1. Rows tidg*4 hold b0..b3, and each later register adds 16 rows.
+    mad.lo.u32 %row, %tig, 4, 1;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb0, %tmp;
+    add.u32 %tmp, %row, 1;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 2;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 3;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %row, %row, 16;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb1, %tmp;
+    add.u32 %tmp, %row, 1;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 2;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 3;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb1, %rb1, %tmp;
+
+    // A row r holds r+1.
+    add.u32 %tmp, %group, 1;
+    mul.lo.u32 %ra0, %tmp, 0x01010101;
+    add.u32 %tmp, %group, 9;
+    mul.lo.u32 %ra1, %tmp, 0x01010101;
+
+    // Selector 0: thread 0 holds row group, thread 1 holds row group+8.
+    // Row group keeps indices 0 and 1. Row group+8 keeps indices 2 and 3.
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SEL1;
+    // Row 0 keeps B values that sum to 248. Row 8 multiplies its kept sum 280 by 9.
+    mov.u64 %rdst, 0x1e00;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1e04;
+    st.global.u32 [%rdst], %rd2;
+
+SEL1:
+    // Selector 1 reads the same row metadata from threads 2 and 3.
+    setp.eq.u32 %p2, %tig, 2;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x1;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra ACOL;
+    mov.u64 %rdst, 0x1e08;
+    st.global.u32 [%rdst], %rd0;
+
+ACOL:
+    // A(row, k) = k+1 and B is 1, so the kept columns themselves determine the sum.
+    // Thread tidg owns columns tidg*8 .. tidg*8+7. Each chunk keeps its first two columns.
+    mul.lo.u32 %col, %tig, 8;
+    add.u32 %tmp, %col, 1;
+    mov.b32 %ra0, %tmp;
+    add.u32 %tmp, %col, 2;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %ra0, %ra0, %tmp;
+    add.u32 %tmp, %col, 5;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %ra0, %ra0, %tmp;
+    add.u32 %tmp, %col, 6;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %ra0, %ra0, %tmp;
+    // Row group+8 keeps indices 2 and 3, so the packed values are columns +3 and +4.
+    add.u32 %tmp, %col, 3;
+    mov.b32 %ra1, %tmp;
+    add.u32 %tmp, %col, 4;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %ra1, %ra1, %tmp;
+    add.u32 %tmp, %col, 7;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %ra1, %ra1, %tmp;
+    add.u32 %tmp, %col, 8;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %ra1, %ra1, %tmp;
+    mov.b32 %rb0, 0x01010101;
+    mov.b32 %rb1, 0x01010101;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K64;
+    // Kept A values for row 0 sum to 248. Kept A values for row 8 sum to 280.
+    mov.u64 %rdst, 0x1e0c;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1e10;
+    st.global.u32 [%rdst], %rd2;
+
+K64:
+    add.u32 %tmp, %group, 1;
+    mul.lo.u32 %ra0, %tmp, 0x01010101;
+    mov.b32 %ra2, %ra0;
+    add.u32 %tmp, %group, 9;
+    mul.lo.u32 %ra1, %tmp, 0x01010101;
+    mov.b32 %ra3, %ra1;
+    // Restore B(k) = k+1 for k32 rows, then pack k64 rows 32 and 48.
+    mad.lo.u32 %row, %tig, 4, 1;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb0, %tmp;
+    add.u32 %tmp, %row, 1;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 2;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 3;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %row, %row, 16;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb1, %tmp;
+    add.u32 %tmp, %row, 1;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 2;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 3;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb1, %rb1, %tmp;
+    mad.lo.u32 %row, %tig, 4, 33;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb2, %tmp;
+    add.u32 %tmp, %row, 1;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb2, %rb2, %tmp;
+    add.u32 %tmp, %row, 2;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb2, %rb2, %tmp;
+    add.u32 %tmp, %row, 3;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb2, %rb2, %tmp;
+    add.u32 %row, %row, 16;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb3, %tmp;
+    add.u32 %tmp, %row, 1;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb3, %rb3, %tmp;
+    add.u32 %tmp, %row, 2;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb3, %rb3, %tmp;
+    add.u32 %tmp, %row, 3;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb3, %rb3, %tmp;
+    // Columns 0-31: thread 0 holds row group with indices 0 and 1,
+    // thread 1 holds row group+8 with indices 2 and 3.
+    // Columns 32-63: thread 2 holds row group with indices 0 and 2,
+    // thread 3 holds row group+8 with indices 1 and 3.
+    mov.b32 %re, 0;
+    setp.eq.u32 %p2, %tig, 0;
+    @%p2 mov.b32 %re, 0x44444444;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    setp.eq.u32 %p2, %tig, 2;
+    @%p2 mov.b32 %re, 0x88888888;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0xdddddddd;
+    mma.sp.sync.aligned.m16n8k64.row.col.s32.u8.u8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SIGNED;
+    // Row 0 kept B values sum to 1016. Row 8 kept B values sum to 1064, times 9 is 9576.
+    mov.u64 %rdst, 0x1e14;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1e18;
+    st.global.u32 [%rdst], %rd2;
+
+SIGNED:
+    mov.b32 %ra0, 0xffffffff;
+    mov.b32 %ra1, 0xffffffff;
+    mad.lo.u32 %row, %tig, 4, 1;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb0, %tmp;
+    add.u32 %tmp, %row, 1;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 2;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %tmp, %row, 3;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb0, %rb0, %tmp;
+    add.u32 %row, %row, 16;
+    and.b32 %tmp, %row, 255;
+    mov.b32 %rb1, %tmp;
+    add.u32 %tmp, %row, 1;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 8;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 2;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 16;
+    or.b32 %rb1, %rb1, %tmp;
+    add.u32 %tmp, %row, 3;
+    and.b32 %tmp, %tmp, 255;
+    shl.b32 %tmp, %tmp, 24;
+    or.b32 %rb1, %rb1, %tmp;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    mma.sp.sync.aligned.m16n8k32.row.col.satfinite.s32.s8.s8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // A is -1, so the kept sums 248 and 280 become -248 and -280.
+    mov.u64 %rdst, 0x1e1c;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1e20;
+    st.global.u32 [%rdst], %rd2;
+DONE:
+    exit;
+}

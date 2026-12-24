@@ -159,6 +159,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute single-bit `mma.sync` with `xor.popc` and `and.popc`.
 - Execute FP8 `mma.sync` for `.e4m3` and `.e5m2` inputs.
 - Execute sparse `mma.sp` for f16 and bf16 inputs.
+- Execute sparse `mma.sp` for s8 and u8 inputs.
 
 ### Added
 
