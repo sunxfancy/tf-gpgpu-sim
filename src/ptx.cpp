@@ -1220,7 +1220,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 const bool known = opcode.find(".add.") != std::string::npos || opcode.find(".exch.") != std::string::npos ||
                                    opcode.find(".min.") != std::string::npos || opcode.find(".max.") != std::string::npos ||
                                    opcode.find(".and.") != std::string::npos || opcode.find(".or.") != std::string::npos ||
-                                   opcode.find(".xor.") != std::string::npos || cas;
+                                   opcode.find(".xor.") != std::string::npos || opcode.find(".inc.") != std::string::npos ||
+                                   opcode.find(".dec.") != std::string::npos || cas;
                 if (!known || (red && cas)) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 next(a);
                 std::string address_text, value_text, compare_text, dest;
@@ -1278,8 +1279,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         else if (signed_minmax)
                             updated = static_cast<std::uint32_t>(std::max(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
                         else updated = std::max(old, value);
-                    } else if (opcode.find(".and.") != std::string::npos) updated = old & value;
+                    }                     else if (opcode.find(".and.") != std::string::npos) updated = old & value;
                     else if (opcode.find(".or.") != std::string::npos) updated = old | value;
+                    else if (opcode.find(".inc.") != std::string::npos) updated = old >= value ? 0 : old + 1;
+                    else if (opcode.find(".dec.") != std::string::npos) updated = (old == 0 || old > value) ? value : old - 1;
                     else updated = old ^ value;
                     store_bytes(space, address, updated, width);
                     if (!dest.empty()) state[tid].reg[dest] = old;

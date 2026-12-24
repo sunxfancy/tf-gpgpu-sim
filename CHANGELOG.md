@@ -66,6 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Launch a registered PTX kernel through `cudaLaunchKernel`.
 - Execute integer compares into registers, `lop3`, `activemask`, `sad`, prefetch, signed float conversion, and more special-function math.
 - Queue L1 accesses per bank so lines that share a bank wait.
+- Execute atomic and reduction increment and decrement.
 
 ### Added
 
