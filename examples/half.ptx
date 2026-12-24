@@ -1,0 +1,43 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.const 0x0 0x00020001
+// gpusim.expect 0x2b00 1
+// gpusim.expect 0x2b04 2
+// gpusim.expect 0x2b08 0x00020007
+// gpusim.expect 0x2b0c 0x00090001
+// gpusim.expect 0x2b10 0x00020001
+// gpusim.expect 0x2b14 0x00020001
+// gpusim.expect 0x2b18 0x00030001
+
+.visible .entry register_halves()
+{
+    mov.u32 $r1, 0x00020001;
+    mov.u32 $r2, $r1.lo;
+    mov.u32 $r3, $r1.hi;
+    mov.u32 $r4, 0x00020000;
+    mov.u32 $r4.lo, 7;
+    mov.u32 $r5, 0x00000001;
+    mov.u32 $r5.hi, 9;
+    mov.u32 $r6, constant0[0x0];
+    ld.u32 $r7, constant1half[0x0];
+    mov.u32 $r8, 0x00030000;
+    ld.u32 $r8.lo, c[0x0];
+    mov.u64 %rd, 0x2b00;
+    st.global.u32 [%rd], $r2;
+    mov.u64 %rd, 0x2b04;
+    st.global.u32 [%rd], $r3;
+    mov.u64 %rd, 0x2b08;
+    st.global.u32 [%rd], $r4;
+    mov.u64 %rd, 0x2b0c;
+    st.global.u32 [%rd], $r5;
+    mov.u64 %rd, 0x2b10;
+    st.global.u32 [%rd], $r6;
+    mov.u64 %rd, 0x2b14;
+    st.global.u32 [%rd], $r7;
+    mov.u64 %rd, 0x2b18;
+    st.global.u32 [%rd], $r8;
+    exit;
+}

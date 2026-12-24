@@ -179,6 +179,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute PTXPlus condition codes, `addp`, `madp`, and `surst`.
 - Execute PTXPlus `sst` sparse compaction, and accept `pmevent`.
 - Accept PTXPlus `$` registers and `s[]`, `g[]`, and `l[]` memory operands.
+- Execute PTXPlus `.lo` and `.hi` register halves and constant-bank operands.
 
 ### Added
 
