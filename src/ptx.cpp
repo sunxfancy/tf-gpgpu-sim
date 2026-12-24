@@ -256,6 +256,14 @@ std::uint16_t float_to_bf16(float value) {
     return static_cast<std::uint16_t>((bits + 0x7fffu + lsb) >> 16);
 }
 
+std::uint32_t float_to_tf32(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0x7f800000u) return bits & 0xffffe000u;
+    // .rna rounds to nearest, and a tie rounds away from zero.
+    return (bits + 0x00001000u) & 0xffffe000u;
+}
+
 std::int32_t trunc_to_s32(double value) {
     if (std::isnan(value)) return 0;
     if (value >= 2147483648.0) return std::numeric_limits<std::int32_t>::max();
@@ -1450,6 +1458,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
                     state[tid].reg[a] = found->second;
                 }
+            } else if (opcode == "cvt.rna.tf32.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    state[tid].reg[a] = float_to_tf32(float_operand(state[tid], b, tid, threads));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.f32.bf16" || opcode == "cvt.rn.bf16.f32" ||
                        opcode == "cvt.rn.bf16.s32" || opcode == "cvt.rn.bf16.u32" ||
                        opcode == "cvt.rzi.s32.bf16" || opcode == "cvt.rzi.u32.bf16") {
@@ -2585,6 +2601,53 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                             sum = static_cast<std::int32_t>(static_cast<std::uint32_t>(sum));
                         }
                         state[base + lane].reg[dest[i]] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(sum)));
+                    }
+                }
+            } else if (opcode == "mma.sync.aligned.m16n8k4.row.col.f32.tf32.tf32.f32" ||
+                       opcode == "mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32") {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool wide = opcode.find(".m16n8k8.") != std::string::npos;
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                if (dest.size() != 4 || cf.size() != 4 || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                auto tf32 = [&](unsigned lane, const std::string& reg) {
+                    return bits_float(state[base + lane].reg[reg] & 0xffffe000u);
+                };
+                float a[16][8] = {};
+                float b[8][8] = {};
+                const unsigned kdim = wide ? 8u : 4u;
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    if (wide) {
+                        a[group][tidg] = tf32(lane, af[0]);
+                        a[group + 8][tidg] = tf32(lane, af[1]);
+                        a[group][tidg + 4] = tf32(lane, af[2]);
+                        a[group + 8][tidg + 4] = tf32(lane, af[3]);
+                        b[tidg][group] = tf32(lane, bf[0]);
+                        b[tidg + 4][group] = tf32(lane, bf[1]);
+                    } else {
+                        a[group][tidg] = tf32(lane, af[0]);
+                        a[group + 8][tidg] = tf32(lane, af[1]);
+                        b[tidg][group] = tf32(lane, bf[0]);
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        for (unsigned k = 0; k < kdim; ++k) sum += a[row][k] * b[k][col];
+                        state[base + lane].reg[dest[i]] = float_bits(sum);
                     }
                 }
             } else if (opcode == "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" ||
