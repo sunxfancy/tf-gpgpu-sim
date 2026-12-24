@@ -14,6 +14,9 @@ std::vector<WarpTrace> load_trace(const std::string& path) {
     if (std::filesystem::path(path).extension() == ".tracez") {
         file.close();
         warps = read_tracez(path);
+    } else if (std::filesystem::path(path).extension() == ".xz") {
+        file.close();
+        warps = read_tracexz(path);
     } else if (std::filesystem::path(path).extension() == ".traceg") {
         warps = read_traceg(file);
     } else {

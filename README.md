@@ -37,7 +37,7 @@ src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量�
 
 ## Accel-Sim 输入
 
-运行 `gpusim examples/contention.traceg --verify` 可读取单个已解压、按 CTA 和 warp 分组的文本 kernel trace。解析依据为 [Accel-Sim v1.3.0](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)，接受 tracer version 3–6。支持可选源码行号及逐地址、基址加步长、基址加差值三种地址编码。访存宽度把动态指令分成 M 或 A。各 warp 按文件顺序分配优先级。分组 trace 把 CTA 放到两个 SM 上，每个 SM 同时只接纳一个 CTA。寄存器、地址和掩码参与记分牌、合并访存、缓存和 DRAM 时序。示例为人工构造。`examples/kernelslist.g` 依次执行一次 `MemcpyHtoD` 和两个 `kernel-issue.traceg`，输出 `total_cycles=34`。`examples/issue6.traceg` 读取 version 6，`examples/kernel-issue.tracez` 读取压缩 kernel。`.traceg.xz` 须先解压。
+运行 `gpusim examples/contention.traceg --verify` 可读取单个已解压、按 CTA 和 warp 分组的文本 kernel trace。解析依据为 [Accel-Sim v1.3.0](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)，接受 tracer version 3–6。支持可选源码行号及逐地址、基址加步长、基址加差值三种地址编码。访存宽度把动态指令分成 M 或 A。各 warp 按文件顺序分配优先级。分组 trace 把 CTA 放到两个 SM 上，每个 SM 同时只接纳一个 CTA。寄存器、地址和掩码参与记分牌、合并访存、缓存和 DRAM 时序。示例为人工构造。`examples/kernelslist.g` 依次执行一次 `MemcpyHtoD` 和两个 `kernel-issue.traceg`，输出 `total_cycles=34`。`examples/issue6.traceg` 读取 version 6，`examples/kernel-issue.tracez` 读取压缩 kernel。`examples/kernel-issue.traceg.xz` 直接读取压缩分组 trace，输出与未压缩文件相同的 `cycles=2 issued=2 warps=2`。
 
 ## 许可证
 
