@@ -11,7 +11,10 @@ std::vector<WarpTrace> load_trace(const std::string& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
     std::vector<WarpTrace> warps;
-    if (std::filesystem::path(path).extension() == ".traceg") {
+    if (std::filesystem::path(path).extension() == ".tracez") {
+        file.close();
+        warps = read_tracez(path);
+    } else if (std::filesystem::path(path).extension() == ".traceg") {
         warps = read_traceg(file);
     } else {
         size_t total = 0;

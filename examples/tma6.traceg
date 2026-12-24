@@ -1,0 +1,12 @@
+-accelsim tracer version = 6
+-enable lineinfo = 0
+#BEGIN_TB
+thread block = 0,0,0
+cluster id = 0,0,0
+cluster cta = 0,0,0
+cluster rank = 0
+warp = 0
+insts = 2
+0000 ffffffff 1 R4 UTMALDG 1 UR2 16 100 0 64 0 3 1 200 0 0 Val 1 7 1 9
+0010 ffffffff 0 EXIT 0 0 0 NoVal
+#END_TB

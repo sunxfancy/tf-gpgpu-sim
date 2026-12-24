@@ -108,6 +108,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Compare f16 values with `setp` and `set.u32`.
 - Allocate PTX module globals and look them up with `cuModuleGetGlobal` and the CUDA symbol copies.
 - Run Accel-Sim command lists with `MemcpyHtoD` and multiple kernel traces.
+- Read tracer version 6 grouped traces and zstd `.tracez` kernels.
 
 ### Added
 
