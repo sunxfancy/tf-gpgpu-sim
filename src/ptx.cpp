@@ -775,6 +775,30 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "clz.b32" || opcode == "popc.b32" || opcode == "brev.b32" ||
+                       opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32") {
+                        float value = float_operand(state[tid], b, tid, threads);
+                        state[tid].reg[a] = float_bits(opcode == "rcp.approx.f32" ? 1.0f / value : std::sqrt(value));
+                    } else {
+                        auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                        if (opcode == "clz.b32")
+                            state[tid].reg[a] = value ? static_cast<unsigned>(__builtin_clz(value)) : 32u;
+                        else if (opcode == "popc.b32")
+                            state[tid].reg[a] = static_cast<unsigned>(__builtin_popcount(value));
+                        else {
+                            std::uint32_t reversed = 0;
+                            for (int bit = 0; bit < 32; ++bit)
+                                reversed |= ((value >> bit) & 1u) << (31 - bit);
+                            state[tid].reg[a] = reversed;
+                        }
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "abs.f32" || opcode == "abs.s32" || opcode == "neg.s32" ||
                        opcode == "neg.f32" || opcode == "not.b32") {
                 next(a); next(b);
@@ -796,7 +820,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "mad.f32") {
+            } else if (opcode == "mad.f32" || opcode == "fma.rn.f32") {
                 next(a); next(b); next(c);
                 std::string addend;
                 next(addend);
@@ -810,6 +834,73 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "mad.wide.u32" || opcode == "mad.wide.s32" || opcode == "bfe.u32" ||
+                       opcode == "prmt.b32") {
+                next(a); next(b); next(c);
+                std::string extra;
+                next(extra);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
+                    auto addend = operand(state[tid], extra, tid, threads);
+                    if (opcode == "mad.wide.u32")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) *
+                                            static_cast<std::uint32_t>(rhs) + addend;
+                    else if (opcode == "mad.wide.s32")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(
+                            static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
+                            static_cast<std::int32_t>(rhs) + static_cast<std::int64_t>(addend));
+                    else if (opcode == "bfe.u32") {
+                        unsigned start = static_cast<unsigned>(rhs);
+                        unsigned len = static_cast<unsigned>(addend);
+                        std::uint32_t value = static_cast<std::uint32_t>(lhs);
+                        if (!len || start >= 32) state[tid].reg[a] = 0;
+                        else {
+                            unsigned width = std::min(len, 32u - start);
+                            std::uint32_t mask = width == 32 ? 0xffffffffu : ((1u << width) - 1u);
+                            state[tid].reg[a] = (value >> start) & mask;
+                        }
+                    } else {
+                        std::uint64_t source = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(rhs)) << 32) |
+                                               static_cast<std::uint32_t>(lhs);
+                        std::uint32_t control = static_cast<std::uint32_t>(addend);
+                        std::uint32_t result = 0;
+                        for (int byte = 0; byte < 4; ++byte) {
+                            unsigned select = (control >> (4 * byte)) & 0xfu;
+                            unsigned value = static_cast<unsigned>((source >> (8 * (select & 7u))) & 0xffu);
+                            if (select & 8u) value = (value & 0x80u) ? 0xffu : 0u;
+                            result |= value << (8 * byte);
+                        }
+                        state[tid].reg[a] = result;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!extra.empty() && extra[0] == '%') inst.src.push_back(reg_id(extra));
+            } else if (opcode == "bfi.b32") {
+                next(a); next(b); next(c);
+                std::string start_text, len_text;
+                next(start_text); next(len_text);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto insert = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto base_value = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    unsigned start = static_cast<unsigned>(operand(state[tid], start_text, tid, threads));
+                    unsigned len = static_cast<unsigned>(operand(state[tid], len_text, tid, threads));
+                    if (!len || start >= 32) state[tid].reg[a] = base_value;
+                    else {
+                        unsigned width = std::min(len, 32u - start);
+                        std::uint32_t mask = width == 32 ? 0xffffffffu : ((1u << width) - 1u);
+                        state[tid].reg[a] = (base_value & ~(mask << start)) | ((insert & mask) << start);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!start_text.empty() && start_text[0] == '%') inst.src.push_back(reg_id(start_text));
+                if (!len_text.empty() && len_text[0] == '%') inst.src.push_back(reg_id(len_text));
             } else if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "min.u32" || opcode == "max.u32" ||
                        opcode == "min.s32" || opcode == "max.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
                        opcode == "div.u32" || opcode == "div.s32") {
@@ -849,7 +940,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
-            } else if (opcode == "mul.wide.u32" || opcode == "mul.lo.u32" || opcode == "mul.lo.s32" ||
+            } else if (opcode == "mul.wide.u32" || opcode == "mul.wide.s32" || opcode == "mul.lo.u32" || opcode == "mul.lo.s32" ||
                        opcode == "add.u64" || opcode == "add.u32" || opcode == "add.s32" ||
                        opcode == "sub.u64" || opcode == "sub.u32" || opcode == "sub.s32" ||
                        opcode == "and.b32" || opcode == "or.b32" || opcode == "xor.b32" ||
@@ -860,7 +951,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (!enabled(tid)) continue;
                     auto lhs = operand(state[tid], b, tid, threads);
                     auto rhs = operand(state[tid], c, tid, threads);
-                    if (opcode == "mul.wide.u32" || opcode == "mul.lo.u32") state[tid].reg[a] = lhs * rhs;
+                    if (opcode == "mul.wide.u32")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) *
+                                            static_cast<std::uint32_t>(rhs);
+                    else if (opcode == "mul.wide.s32")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(
+                            static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) * static_cast<std::int32_t>(rhs));
+                    else if (opcode == "mul.lo.u32") state[tid].reg[a] = lhs * rhs;
                     else if (opcode == "mul.lo.s32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(lhs) * static_cast<std::int32_t>(rhs));
                     else if (opcode == "sub.u64" || opcode == "sub.u32") state[tid].reg[a] = lhs - rhs;

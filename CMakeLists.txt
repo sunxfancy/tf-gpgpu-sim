@@ -121,6 +121,8 @@ add_test(NAME sfu COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/sfu.ptx" 
 set_tests_properties(sfu PROPERTIES PASS_REGULAR_EXPRESSION "cycles=53 issued=6 warps=1")
 add_test(NAME reg_bank COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/regbank.ptx" --verify --config "${CMAKE_CURRENT_SOURCE_DIR}/examples/reg-bank.config")
 set_tests_properties(reg_bank PROPERTIES PASS_REGULAR_EXPRESSION "cycles=55 issued=9 warps=1")
+add_test(NAME bits COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/bits.ptx" --verify)
+set_tests_properties(bits PROPERTIES PASS_REGULAR_EXPRESSION "cycles=62 issued=39 warps=1")
 
 if(UNIX)
   if(APPLE)

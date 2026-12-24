@@ -58,6 +58,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Queue L2 lookups per bank so a later lookup waits for that bank.
 - Give division and remainder a 4-cycle special-function latency.
 - Delay issue when source registers collide on a register-file bank.
+- Execute wide multiply-add, bit counting, bit field, byte permute, reciprocal, square root, and non-coherent global loads.
 
 ### Added
 
