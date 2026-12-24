@@ -2604,7 +2604,36 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred));
-            } else if (opcode == "match.any.sync.b32" || opcode == "match.all.sync.b32") {
+            } else if (opcode == "elect.sync") {
+                next(a); next(b);
+                auto members = static_cast<std::uint32_t>(operand(state[active.front()], b, active.front(), threads));
+                std::string pred_reg;
+                std::string dest_reg = a;
+                auto split = dest_reg.find('|');
+                if (split != std::string::npos) {
+                    pred_reg = dest_reg.substr(split + 1);
+                    dest_reg.resize(split);
+                }
+                unsigned leader = 32;
+                for (unsigned tid : active) {
+                    unsigned lane = tid - base;
+                    if (((members >> lane) & 1u) == 0) continue;
+                    if (!enabled(tid)) continue;
+                    if (lane < leader) leader = lane;
+                }
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    unsigned lane = tid - base;
+                    bool elected = leader < 32 && lane == leader && ((members >> lane) & 1u) != 0;
+                    if (!dest_reg.empty() && dest_reg[0] == '%' && dest_reg != "_")
+                        state[tid].reg[dest_reg] = leader < 32 ? leader : 0xffffffffu;
+                    if (!pred_reg.empty() && pred_reg != "_")
+                        state[tid].reg[pred_reg] = elected ? 1 : 0;
+                }
+                if (!dest_reg.empty() && dest_reg[0] == '%') inst.dest.push_back(reg_id(dest_reg));
+                if (!pred_reg.empty() && pred_reg[0] == '%') inst.dest.push_back(reg_id(pred_reg));
+            } else if (opcode == "match.any.sync.b32" || opcode == "match.all.sync.b32" ||
+                       opcode == "match.any.sync.b64" || opcode == "match.all.sync.b64") {
                 next(a); next(b);
                 std::string mask_text;
                 next(mask_text);
@@ -2628,7 +2657,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (operand(state[other], value_reg, other, threads) == value) matched |= 1u << other_lane;
                         else all = false;
                     }
-                    if (opcode == "match.any.sync.b32") state[tid].reg[a] = matched;
+                    if (opcode == "match.any.sync.b32" || opcode == "match.any.sync.b64") state[tid].reg[a] = matched;
                     else {
                         state[tid].reg[a] = all ? members : 0;
                         if (!pred_reg.empty()) state[tid].reg[pred_reg] = all ? 1 : 0;

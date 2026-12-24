@@ -1,0 +1,45 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0xb00 0
+// gpusim.expect 0xb04 1
+// gpusim.expect 0xb08 0
+// gpusim.expect 0xb0c 8
+// gpusim.expect 0xb10 1
+// gpusim.expect 0xb14 0
+// gpusim.expect 0xb18 0x55555555
+// gpusim.expect 0xb1c 0xaaaaaaaa
+
+.visible .entry elect_and_match()
+{
+    .reg .u32 %r<10>;
+    .reg .u64 %rd<3>;
+    .reg .pred %p<4>;
+    mov.u32 %r1, %tid.x;
+    elect.sync %r2|%p1, 0xffffffff;
+    setp.eq.u32 %p2, %r1, 0;
+    @%p2 st.global.u32 [0xb00], %r2;
+    selp.u32 %r3, 1, 0, %p1;
+    @%p2 st.global.u32 [0xb04], %r3;
+    setp.eq.u32 %p2, %r1, 1;
+    selp.u32 %r3, 1, 0, %p1;
+    @%p2 st.global.u32 [0xb08], %r3;
+    elect.sync %r4|%p3, 0xffffff00;
+    setp.eq.u32 %p2, %r1, 8;
+    @%p2 st.global.u32 [0xb0c], %r4;
+    selp.u32 %r3, 1, 0, %p3;
+    @%p2 st.global.u32 [0xb10], %r3;
+    setp.eq.u32 %p2, %r1, 0;
+    selp.u32 %r3, 1, 0, %p3;
+    @%p2 st.global.u32 [0xb14], %r3;
+    cvt.u64.u32 %rd1, %r1;
+    and.b64 %rd1, %rd1, 1;
+    match.any.sync.b64 %r5, %rd1, 0xffffffff;
+    setp.eq.u32 %p2, %r1, 0;
+    @%p2 st.global.u32 [0xb18], %r5;
+    setp.eq.u32 %p2, %r1, 1;
+    @%p2 st.global.u32 [0xb1c], %r5;
+    exit;
+}

@@ -135,6 +135,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Convert addresses with the remaining `cvta` forms, move predicates, and execute `cnot`.
 - Execute `vote.uni` and signed `redux.sync` add, min, and max.
 - Execute 8-bit integer PTX arithmetic, logic, compares, selects, and conversions.
+- Execute `elect.sync` and 64-bit `match.sync`.
 
 ### Added
 
