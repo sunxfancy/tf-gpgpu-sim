@@ -1235,6 +1235,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     state[tid].reg[a] = found->second;
                 }
             } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32" ||
+                       opcode == "div.rn.f32" || opcode == "div.approx.f32" ||
                        opcode == "min.f32" || opcode == "max.f32") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
@@ -1244,6 +1245,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     float value = opcode == "add.f32" ? lhs + rhs :
                                   opcode == "sub.f32" ? lhs - rhs :
                                   opcode == "mul.f32" ? lhs * rhs :
+                                  opcode == "div.f32" || opcode == "div.rn.f32" || opcode == "div.approx.f32" ? lhs / rhs :
                                   opcode == "min.f32" ? std::min(lhs, rhs) :
                                   opcode == "max.f32" ? std::max(lhs, rhs) : lhs / rhs;
                     state[tid].reg[a] = float_bits(value);
@@ -1397,22 +1399,23 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!length_text.empty() && length_text[0] == '%') inst.src.push_back(reg_id(length_text));
             } else if (opcode == "clz.b32" || opcode == "popc.b32" || opcode == "brev.b32" ||
-                       opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
+                       opcode == "rcp.approx.f32" || opcode == "rcp.rn.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
                        opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
-                       opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32") {
+                       opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32" || opcode == "tanh.approx.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    if (opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
+                    if (opcode == "rcp.approx.f32" || opcode == "rcp.rn.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
                         opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
-                        opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32") {
+                        opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32" || opcode == "tanh.approx.f32") {
                         float value = float_operand(state[tid], b, tid, threads);
-                        float result = opcode == "rcp.approx.f32" ? 1.0f / value :
+                        float result = opcode == "rcp.approx.f32" || opcode == "rcp.rn.f32" ? 1.0f / value :
                                        opcode == "rsqrt.approx.f32" ? 1.0f / std::sqrt(value) :
                                        opcode == "sin.approx.f32" ? std::sin(value) :
                                        opcode == "cos.approx.f32" ? std::cos(value) :
                                        opcode == "lg2.approx.f32" ? std::log2(value) :
-                                       opcode == "ex2.approx.f32" ? std::exp2(value) : std::sqrt(value);
+                                       opcode == "ex2.approx.f32" ? std::exp2(value) :
+                                       opcode == "tanh.approx.f32" ? std::tanh(value) : std::sqrt(value);
                         state[tid].reg[a] = float_bits(result);
                     } else {
                         auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
