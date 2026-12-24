@@ -82,7 +82,9 @@ int instruction_energy(char kind) {
 bool special_function(const std::string& opcode) {
     return opcode == "div.u32" || opcode == "div.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
            opcode == "div.f32" || opcode == "div.f64" || opcode == "rcp.approx.f32" ||
-           opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32";
+           opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
+           opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
+           opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32";
 }
 
 int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,

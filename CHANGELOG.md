@@ -64,6 +64,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Charge extra energy for special-function instructions, L1 hits and misses, and DRAM accesses.
 - Add CUDA runtime memory entry points for allocate, free, copy, memset, and synchronize.
 - Launch a registered PTX kernel through `cudaLaunchKernel`.
+- Execute integer compares into registers, `lop3`, `activemask`, `sad`, prefetch, signed float conversion, and more special-function math.
 
 ### Added
 

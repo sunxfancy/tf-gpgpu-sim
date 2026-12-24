@@ -581,12 +581,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.f32.u32" || opcode == "cvt.rn.f32.u32" ||
-                       opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32") {
+                       opcode == "cvt.rn.f32.s32" || opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32" ||
+                       opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     if (opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
+                    else if (opcode == "cvt.s32.f32" || opcode == "cvt.rzi.s32.f32")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(float_operand(state[tid], b, tid, threads)));
+                    else if (opcode == "cvt.rn.f32.s32")
+                        state[tid].reg[a] = float_bits(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
                     else
                         state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
                 }
@@ -622,6 +627,87 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].reg[a] = found->second;
                 inst.dest = {reg_id(a)};
+            } else if (opcode == "set.eq.u32.u32" || opcode == "set.ne.u32.u32" || opcode == "set.lt.u32.u32" ||
+                       opcode == "set.le.u32.u32" || opcode == "set.gt.u32.u32" || opcode == "set.ge.u32.u32" ||
+                       opcode == "set.eq.u32.s32" || opcode == "set.ne.u32.s32" || opcode == "set.lt.u32.s32" ||
+                       opcode == "set.le.u32.s32" || opcode == "set.gt.u32.s32" || opcode == "set.ge.u32.s32") {
+                next(a); next(b); next(c);
+                const bool signed_cmp = opcode.find(".s32") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool value = false;
+                    if (signed_cmp) {
+                        auto lhs = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int32_t>(operand(state[tid], c, tid, threads));
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else {
+                        auto lhs = operand(state[tid], b, tid, threads);
+                        auto rhs = operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    }
+                    state[tid].reg[a] = value ? 0xffffffffu : 0u;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "lop3.b32") {
+                next(a); next(b); next(c);
+                std::string third, lut_text;
+                next(third); next(lut_text);
+                auto lut = static_cast<unsigned>(number(lut_text));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto mid = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], third, tid, threads));
+                    std::uint32_t result = 0;
+                    for (int bit = 0; bit < 32; ++bit) {
+                        unsigned index = ((lhs >> bit) & 1u) | (((mid >> bit) & 1u) << 1) | (((rhs >> bit) & 1u) << 2);
+                        if (lut & (1u << index)) result |= 1u << bit;
+                    }
+                    state[tid].reg[a] = result;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!third.empty() && third[0] == '%') inst.src.push_back(reg_id(third));
+            } else if (opcode == "activemask.b32") {
+                next(a);
+                std::uint32_t mask = 0;
+                for (unsigned tid : active) mask |= 1u << (tid - base);
+                for (unsigned tid : active) state[tid].reg[a] = mask;
+                inst.dest = {reg_id(a)};
+            } else if (opcode == "sad.u32" || opcode == "sad.s32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "sad.s32") {
+                        auto lhs = static_cast<std::int32_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int32_t>(operand(state[tid], c, tid, threads));
+                        auto diff = lhs > rhs ? lhs - rhs : rhs - lhs;
+                        state[tid].reg[a] = static_cast<std::uint32_t>(diff) +
+                                            static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    } else {
+                        auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                        auto diff = lhs > rhs ? lhs - rhs : rhs - lhs;
+                        state[tid].reg[a] = diff + static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "setp.ge.u32" || opcode == "setp.gt.u32" || opcode == "setp.lt.u32" ||
                        opcode == "setp.le.u32" || opcode == "setp.eq.u32" || opcode == "setp.ne.u32" ||
                        opcode == "setp.ge.s32" || opcode == "setp.gt.s32" || opcode == "setp.lt.s32" ||
@@ -778,13 +864,23 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "clz.b32" || opcode == "popc.b32" || opcode == "brev.b32" ||
-                       opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32") {
+                       opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
+                       opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
+                       opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    if (opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32") {
+                    if (opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
+                        opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
+                        opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32") {
                         float value = float_operand(state[tid], b, tid, threads);
-                        state[tid].reg[a] = float_bits(opcode == "rcp.approx.f32" ? 1.0f / value : std::sqrt(value));
+                        float result = opcode == "rcp.approx.f32" ? 1.0f / value :
+                                       opcode == "rsqrt.approx.f32" ? 1.0f / std::sqrt(value) :
+                                       opcode == "sin.approx.f32" ? std::sin(value) :
+                                       opcode == "cos.approx.f32" ? std::cos(value) :
+                                       opcode == "lg2.approx.f32" ? std::log2(value) :
+                                       opcode == "ex2.approx.f32" ? std::exp2(value) : std::sqrt(value);
+                        state[tid].reg[a] = float_bits(result);
                     } else {
                         auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
                         if (opcode == "clz.b32") {
@@ -1045,6 +1141,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred));
+            } else if (opcode == "prefetch.global") {
+                std::string address_text;
+                next(address_text);
+                inst.kind = 'M';
+                inst.width = 4;
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    inst.addresses.push_back(address_value(tid, address_text));
+                }
             } else if (opcode.rfind("ld.local.", 0) == 0 || opcode.rfind("st.local.", 0) == 0 ||
                        opcode.rfind("ld.global.", 0) == 0 || opcode.rfind("st.global.", 0) == 0 ||
                        opcode.rfind("ld.shared.", 0) == 0 || opcode.rfind("st.shared.", 0) == 0 ||
