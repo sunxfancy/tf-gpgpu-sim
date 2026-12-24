@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "model.hpp"
+#include <stdexcept>
+
+int opcode_from_kind(char kind) {
+    if (kind == 'A') return 1;
+    if (kind == 'M') return 2;
+    throw std::runtime_error("invalid instruction kind");
+}
 
 Step scalar_step(int cycle,
                  const std::vector<int>& opcode,
