@@ -1,0 +1,43 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x1180 1
+// gpusim.expect 0x1184 0
+// gpusim.expect 0x1188 0x0000ffff
+// gpusim.expect 0x118c 0xffff0000
+
+.visible .entry packed_half_cmp()
+{
+    .reg .b16 %h<5>;
+    .reg .b32 %r<9>;
+    .reg .u64 %rd<2>;
+    .reg .pred %p<3>;
+    cvt.rn.f16.f32 %h1, 1.0;
+    cvt.rn.f16.f32 %h2, 4.0;
+    cvt.rn.f16.f32 %h3, 2.0;
+    cvt.rn.f16.f32 %h4, 3.0;
+    mov.b32 %r1, %h1;
+    mov.b32 %r2, %h2;
+    shl.b32 %r2, %r2, 16;
+    or.b32 %r3, %r1, %r2;
+    mov.b32 %r4, %h3;
+    mov.b32 %r5, %h4;
+    shl.b32 %r5, %r5, 16;
+    or.b32 %r6, %r4, %r5;
+    setp.lt.f16x2 %p1|%p2, %r3, %r6;
+    selp.u32 %r7, 1, 0, %p1;
+    selp.u32 %r8, 1, 0, %p2;
+    set.lt.u32.f16x2 %r1, %r3, %r6;
+    set.gt.u32.f16x2 %r2, %r3, %r6;
+    mov.u64 %rd1, 0x1180;
+    st.global.u32 [%rd1], %r7;
+    mov.u64 %rd1, 0x1184;
+    st.global.u32 [%rd1], %r8;
+    mov.u64 %rd1, 0x1188;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0x118c;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

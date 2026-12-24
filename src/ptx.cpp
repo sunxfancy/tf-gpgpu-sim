@@ -1500,6 +1500,47 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if ((opcode.rfind("setp.", 0) == 0 || opcode.rfind("set.", 0) == 0) &&
+                       opcode.size() >= 6 && opcode.compare(opcode.size() - 6, 6, ".f16x2") == 0 &&
+                       (opcode.find(".eq.") != std::string::npos || opcode.find(".ne.") != std::string::npos ||
+                        opcode.find(".lt.") != std::string::npos || opcode.find(".le.") != std::string::npos ||
+                        opcode.find(".gt.") != std::string::npos || opcode.find(".ge.") != std::string::npos)) {
+                next(a); next(b); next(c);
+                std::string second;
+                auto split = a.find('|');
+                if (opcode.rfind("setp.", 0) == 0) {
+                    if (split == std::string::npos) throw std::runtime_error("invalid f16x2 predicate");
+                    second = a.substr(split + 1);
+                    a.resize(split);
+                } else if (opcode.find(".u32.") == std::string::npos && opcode.find(".s32.") == std::string::npos) {
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                }
+                auto compare = [&](float lhs, float rhs) {
+                    return opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                           opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                           opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                           opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                           opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                };
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    bool low = compare(half_to_float(static_cast<std::uint16_t>(lhs)),
+                                       half_to_float(static_cast<std::uint16_t>(rhs)));
+                    bool high = compare(half_to_float(static_cast<std::uint16_t>(lhs >> 16)),
+                                        half_to_float(static_cast<std::uint16_t>(rhs >> 16)));
+                    if (opcode.rfind("setp.", 0) == 0) {
+                        state[tid].reg[a] = low ? 1 : 0;
+                        state[tid].reg[second] = high ? 1 : 0;
+                    } else {
+                        state[tid].reg[a] = (low ? 0xffffu : 0u) | (high ? 0xffff0000u : 0u);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!second.empty()) inst.dest.push_back(reg_id(second));
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "add.f16x2" || opcode == "add.rn.f16x2" || opcode == "sub.f16x2" || opcode == "sub.rn.f16x2" ||
                        opcode == "mul.f16x2" || opcode == "mul.rn.f16x2" || opcode == "min.f16x2" || opcode == "max.f16x2" ||
                        opcode == "fma.rn.f16x2") {
@@ -2389,6 +2430,47 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                             packed |= bits << (16 * half);
                         }
                         state[tid].reg[regs[matrix]] = packed;
+                    }
+                }
+            } else if (opcode.rfind("stmatrix.sync.aligned.m8n8.", 0) == 0 &&
+                       opcode.find(".b16") != std::string::npos) {
+                unsigned matrices = opcode.find(".x4") != std::string::npos ? 4 :
+                                    opcode.find(".x2") != std::string::npos ? 2 :
+                                    opcode.find(".x1") != std::string::npos ? 1 : 0;
+                if (!matrices || opcode.find(".shared") == std::string::npos)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (active.size() != 32 || threads % 32 != 0)
+                    throw std::runtime_error("stmatrix requires a full warp");
+                std::string address_text;
+                std::vector<std::string> regs;
+                next(address_text);
+                parse_list(regs);
+                if (regs.size() != matrices) throw std::runtime_error("invalid stmatrix source");
+                const bool transpose = opcode.find(".trans") != std::string::npos;
+                inst.kind = 'S';
+                inst.width = 16;
+                if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                    inst.src.push_back(reg_id(address_base(address_text)));
+                for (const auto& reg : regs) inst.src.push_back(reg_id(reg));
+                std::vector<std::uint64_t> row_address(matrices * 8);
+                for (unsigned row = 0; row < matrices * 8; ++row) {
+                    unsigned provider = active.front() - (active.front() % 32) + row;
+                    row_address[row] = address_value(provider, address_text);
+                    for (unsigned col = 0; col < 8; col += 4)
+                        inst.addresses.push_back(row_address[row] + col * 2);
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned tid = active.front() - (active.front() % 32) + lane;
+                    for (unsigned matrix = 0; matrix < matrices; ++matrix) {
+                        unsigned row = lane / 4;
+                        unsigned col = 2 * (lane % 4);
+                        auto packed = static_cast<std::uint32_t>(state[tid].reg[regs[matrix]]);
+                        for (unsigned half = 0; half < 2; ++half) {
+                            unsigned dst_row = transpose ? col + half : row;
+                            unsigned dst_col = transpose ? row : col + half;
+                            auto address = row_address[matrix * 8 + dst_row] + dst_col * 2;
+                            store_bytes(shared, address, packed >> (16 * half), 2);
+                        }
                     }
                 }
             } else if (opcode == "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" ||
