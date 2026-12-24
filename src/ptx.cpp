@@ -459,24 +459,36 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     if (found == space.end()) throw std::runtime_error("PTX load from uninitialized address");
                     state[tid].reg[a] = found->second;
                 }
-            } else if (opcode == "atom.global.add.u32" || opcode == "atom.shared.add.u32") {
+            } else if (opcode.rfind("atom.global.", 0) == 0 || opcode.rfind("atom.shared.", 0) == 0) {
+                const bool cas = opcode.find(".cas.") != std::string::npos;
+                const bool known = opcode.find(".add.") != std::string::npos || opcode.find(".exch.") != std::string::npos ||
+                                   opcode.find(".min.") != std::string::npos || opcode.find(".max.") != std::string::npos ||
+                                   opcode.find(".and.") != std::string::npos || opcode.find(".or.") != std::string::npos ||
+                                   opcode.find(".xor.") != std::string::npos || cas;
+                if (!known) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 next(a);
-                std::string address_text, value_text, dest;
+                std::string address_text, value_text, compare_text, dest;
                 if (!a.empty() && a.front() == '[') {
                     address_text = a;
                     next(value_text);
+                    if (cas) {
+                        compare_text = value_text;
+                        next(value_text);
+                    }
                 } else {
                     dest = a;
                     next(address_text);
+                    if (cas) next(compare_text);
                     next(value_text);
                 }
-                const bool local = opcode == "atom.shared.add.u32";
-                inst.kind = local ? 'S' : 'M';
+                const bool local_atom = opcode.rfind("atom.shared.", 0) == 0;
+                inst.kind = local_atom ? 'S' : 'M';
                 inst.width = 4;
                 inst.src.push_back(reg_id(address_reg(address_text)));
+                if (cas) inst.src.push_back(reg_id(compare_text));
                 inst.src.push_back(reg_id(value_text));
                 if (!dest.empty()) inst.dest = {reg_id(dest)};
-                auto& space = local ? shared : memory;
+                auto& space = local_atom ? shared : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(address_text));
@@ -484,7 +496,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     auto found = space.find(address);
                     if (found == space.end()) throw std::runtime_error("PTX atomic on uninitialized address");
                     auto old = found->second;
-                    found->second = old + static_cast<std::uint32_t>(read_reg(state[tid], value_text));
+                    auto value = static_cast<std::uint32_t>(read_reg(state[tid], value_text));
+                    if (cas) {
+                        auto compare = static_cast<std::uint32_t>(read_reg(state[tid], compare_text));
+                        if (old == compare) found->second = value;
+                    } else if (opcode.find(".add.") != std::string::npos) found->second = old + value;
+                    else if (opcode.find(".exch.") != std::string::npos) found->second = value;
+                    else if (opcode.find(".min.") != std::string::npos) found->second = std::min(old, value);
+                    else if (opcode.find(".max.") != std::string::npos) found->second = std::max(old, value);
+                    else if (opcode.find(".and.") != std::string::npos) found->second = old & value;
+                    else if (opcode.find(".or.") != std::string::npos) found->second = old | value;
+                    else found->second = old ^ value;
                     if (!dest.empty()) state[tid].reg[dest] = old;
                 }
             } else if (opcode == "st.global.u32" || opcode == "st.global.f32" || opcode == "st.shared.u32") {
