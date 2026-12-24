@@ -118,6 +118,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Manage CUDA contexts, load PTX modules from memory, query function attributes, and reset the device.
 - Compare packed `f16x2` values and store `ldmatrix` fragments with `stmatrix`.
 - Execute integer `mma.sync` for `.m16n8k16` and `.m16n8k32` with `.s8` or `.u8` inputs and `.s32` accumulation.
+- Convert `bf16` values and execute `bf16` `mma.sync` with f32 accumulation.
 
 ### Added
 

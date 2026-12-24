@@ -237,6 +237,25 @@ std::uint16_t float_to_half(float value) {
     return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10) | half_mant);
 }
 
+float bf16_to_float(std::uint16_t value) {
+    std::uint32_t bits = static_cast<std::uint32_t>(value) << 16;
+    float result = 0;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+std::uint16_t float_to_bf16(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0x7f800000u) {
+        std::uint16_t narrowed = static_cast<std::uint16_t>(bits >> 16);
+        if (bits & 0x007fffffu) narrowed |= 0x0040u;
+        return narrowed;
+    }
+    std::uint32_t lsb = (bits >> 16) & 1u;
+    return static_cast<std::uint16_t>((bits + 0x7fffu + lsb) >> 16);
+}
+
 std::int32_t trunc_to_s32(double value) {
     if (std::isnan(value)) return 0;
     if (value >= 2147483648.0) return std::numeric_limits<std::int32_t>::max();
@@ -1431,6 +1450,29 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
                     state[tid].reg[a] = found->second;
                 }
+            } else if (opcode == "cvt.f32.bf16" || opcode == "cvt.rn.bf16.f32" ||
+                       opcode == "cvt.rn.bf16.s32" || opcode == "cvt.rn.bf16.u32" ||
+                       opcode == "cvt.rzi.s32.bf16" || opcode == "cvt.rzi.u32.bf16") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.f32.bf16")
+                        state[tid].reg[a] = float_bits(bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rn.bf16.s32")
+                        state[tid].reg[a] = float_to_bf16(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rn.bf16.u32")
+                        state[tid].reg[a] = float_to_bf16(static_cast<float>(static_cast<std::uint32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rzi.s32.bf16")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(
+                            bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)))));
+                    else if (opcode == "cvt.rzi.u32.bf16")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(
+                            bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else
+                        state[tid].reg[a] = float_to_bf16(float_operand(state[tid], b, tid, threads));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.f32.f16" || opcode == "cvt.f16.f32" || opcode == "cvt.rn.f16.f32" ||
                        opcode == "cvt.rn.f16.s32" || opcode == "cvt.rn.f16.u32" ||
                        opcode == "cvt.rzi.s32.f16" || opcode == "cvt.rzi.u32.f16" ||
@@ -2546,9 +2588,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     }
                 }
             } else if (opcode == "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" ||
-                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32") {
+                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" ||
+                       opcode == "mma.sync.aligned.m16n8k8.row.col.f32.bf16.bf16.f32" ||
+                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32") {
                 if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
                 const bool wide = opcode.find(".k16.") != std::string::npos;
+                const bool bf16 = opcode.find(".bf16.") != std::string::npos;
                 std::vector<std::string> dest, af, bf, cf;
                 parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
                 if (dest.size() != 4 || cf.size() != 4 || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
@@ -2561,7 +2606,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 unsigned base = active.front() - (active.front() % 32);
                 auto half = [&](unsigned lane, const std::string& reg, unsigned index) {
                     auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
-                    return half_to_float(static_cast<std::uint16_t>(bits >> (16 * index)));
+                    auto narrowed = static_cast<std::uint16_t>(bits >> (16 * index));
+                    return bf16 ? bf16_to_float(narrowed) : half_to_float(narrowed);
                 };
                 float a[16][16] = {};
                 float b[16][8] = {};
