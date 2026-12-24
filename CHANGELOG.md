@@ -47,6 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add an optional per-SM instruction cache. A miss stalls the warp until the fill completes.
 - Report leakage energy and total energy in addition to activity energy.
 - Execute signed 32-bit PTX arithmetic, division, and compares.
+- Add runtime host copies, device copies, memset, and free.
 
 ### Added
 
