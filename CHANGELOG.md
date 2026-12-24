@@ -156,6 +156,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute integer `mma.sync` for `.m16n8k32` and `.m16n8k64` with `.s4` or `.u4` inputs.
 - Execute integer `mma.sync` for `.m8n8k16` with 8-bit inputs and `.m8n8k32` with 4-bit inputs.
 - Execute `mma.sync` for f64 inputs with shapes `.m8n8k4`, `.m16n8k4`, `.m16n8k8`, and `.m16n8k16`.
+- Execute single-bit `mma.sync` with `xor.popc` and `and.popc`.
 
 ### Added
 

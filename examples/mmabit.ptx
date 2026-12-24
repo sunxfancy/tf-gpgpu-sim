@@ -1,0 +1,101 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1a00 1
+// gpusim.expect 0x1a04 0
+// gpusim.expect 0x1a08 0
+// gpusim.expect 0x1a0c 1
+// gpusim.expect 0x1a10 1
+// gpusim.expect 0x1a14 0
+// gpusim.expect 0x1a18 0
+// gpusim.expect 0x1a1c 2
+// gpusim.expect 0x1a20 0
+// gpusim.expect 0x1a24 128
+
+.visible .entry tensor_mma_bit()
+{
+    .reg .u32 %tid, %group, %tig, %bit, %hibit;
+    .reg .b32 %ra<4>, %rb<2>, %rd<4>, %zero;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+    mov.u32 %zero, 0;
+    setp.eq.u32 %p2, %tig, 0;
+
+    // A row r sets bit k=r. B column c sets bit k=c.
+    selp.b32 %bit, %group, 0, %p2;
+    shl.b32 %ra0, 1, %bit;
+    selp.b32 %ra0, %ra0, 0, %p2;
+    shl.b32 %rb0, 1, %group;
+    selp.b32 %rb0, %rb0, 0, %p2;
+    mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.and.popc {%rd0, %rd1}, {%ra0}, {%rb0}, {%zero, %zero};
+    setp.eq.u32 %p1, %tid, 0;
+    @%p1 bra STORE0;
+    setp.eq.u32 %p1, %tid, 4;
+    @%p1 bra STORE4;
+    bra K128;
+STORE0:
+    // Thread 0 row 0: col 0 hits, col 1 misses.
+    mov.u64 %rdst, 0x1a00;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1a04;
+    st.global.u32 [%rdst], %rd1;
+    bra K128;
+STORE4:
+    // Thread 4 row 1: col 0 misses, col 1 hits.
+    mov.u64 %rdst, 0x1a08;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1a0c;
+    st.global.u32 [%rdst], %rd1;
+
+K128:
+    add.u32 %hibit, %group, 8;
+    selp.b32 %bit, %group, 0, %p2;
+    shl.b32 %ra0, 1, %bit;
+    selp.b32 %ra0, %ra0, 0, %p2;
+    selp.b32 %bit, %hibit, 0, %p2;
+    shl.b32 %ra1, 1, %bit;
+    selp.b32 %ra1, %ra1, 0, %p2;
+    shl.b32 %rb0, 1, %group;
+    selp.b32 %rb0, %rb0, 0, %p2;
+    mma.sync.aligned.m16n8k128.row.col.s32.b1.b1.s32.and.popc {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0}, {%zero, %zero, %zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K256;
+    // Thread 0 row 0 col 0 hits. Row 8 col 0 misses because B column 0 sets only bit 0.
+    mov.u64 %rdst, 0x1a10;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1a14;
+    st.global.u32 [%rdst], %rd1;
+    mov.u64 %rdst, 0x1a18;
+    st.global.u32 [%rdst], %rd2;
+
+K256:
+    // Repeat the row bit in the high k half, and set the matching B bit there too.
+    mov.b32 %ra2, %ra0;
+    mov.b32 %ra3, %ra1;
+    mov.b32 %rb1, %rb0;
+    mma.sync.aligned.m16n8k256.row.col.s32.b1.b1.s32.and.popc {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra XOR8;
+    // Thread 0 row 0 col 0 hits in both k halves.
+    mov.u64 %rdst, 0x1a1c;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1a20;
+    st.global.u32 [%rdst], %rd2;
+
+XOR8:
+    mov.b32 %ra0, 0xffffffff;
+    mov.b32 %rb0, 0;
+    mma.sync.aligned.m8n8k128.row.col.s32.b1.b1.s32.xor.popc {%rd0, %rd1}, {%ra0}, {%rb0}, {%zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // All 128 bits differ, so the popcount is 128.
+    mov.u64 %rdst, 0x1a24;
+    st.global.u32 [%rdst], %rd0;
+DONE:
+    exit;
+}

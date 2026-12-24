@@ -3925,6 +3925,67 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                 }
             } else if (opcode.rfind("mma.sync.aligned.", 0) == 0 &&
+                       opcode.find(".row.col.s32.b1.b1.s32.") != std::string::npos &&
+                       (opcode.find(".m8n8k128.") != std::string::npos || opcode.find(".m16n8k128.") != std::string::npos ||
+                        opcode.find(".m16n8k256.") != std::string::npos)) {
+                const bool bit_xor = opcode.size() >= 9 && opcode.compare(opcode.size() - 9, 9, ".xor.popc") == 0;
+                const bool bit_and = opcode.size() >= 9 && opcode.compare(opcode.size() - 9, 9, ".and.popc") == 0;
+                if (!bit_xor && !bit_and) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool m8 = opcode.find(".m8n8k128.") != std::string::npos;
+                const bool wide = opcode.find(".m16n8k256.") != std::string::npos;
+                const unsigned aregs = m8 ? 1u : wide ? 4u : 2u;
+                const unsigned bregs = m8 ? 1u : wide ? 2u : 1u;
+                const unsigned cregs = m8 ? 2u : 4u;
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                if (dest.size() != cregs || cf.size() != cregs || af.size() != aregs || bf.size() != bregs)
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                auto bit = [&](unsigned lane, const std::string& reg, unsigned index) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return static_cast<int>((bits >> index) & 1u);
+                };
+                int a[16][256] = {};
+                int b[256][8] = {};
+                const unsigned kdim = m8 ? 128u : wide ? 256u : 128u;
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < aregs * 32; ++i) {
+                        unsigned row = m8 ? group : ((i < 32 || (i >= 64 && i < 96)) ? group : group + 8);
+                        unsigned col = tidg * 32 + (i & 31u);
+                        if (m8) col = tidg * 32 + i;
+                        else if (wide) col = i < 64 ? tidg * 32 + i : tidg * 32 + (i & 31u) + 128u;
+                        a[row][col] = bit(lane, af[i / 32], i & 31u);
+                    }
+                    for (unsigned i = 0; i < bregs * 32; ++i) {
+                        unsigned row = tidg * 32 + (i & 31u) + (i >= 32 ? 128u : 0u);
+                        b[row][group] = bit(lane, bf[i / 32], i & 31u);
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < cregs; ++i) {
+                        unsigned row = m8 ? group : (i < 2 ? group : group + 8);
+                        unsigned col = tidg * 2 + (i & 1u);
+                        std::int32_t sum = static_cast<std::int32_t>(state[base + lane].reg[cf[i]]);
+                        int count = 0;
+                        for (unsigned k = 0; k < kdim; ++k) {
+                            int combined = bit_xor ? (a[row][k] ^ b[k][col]) : (a[row][k] & b[k][col]);
+                            count += combined;
+                        }
+                        sum = static_cast<std::int32_t>(static_cast<std::uint32_t>(sum) + static_cast<std::uint32_t>(count));
+                        state[base + lane].reg[dest[i]] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(sum));
+                    }
+                }
+            } else if (opcode.rfind("mma.sync.aligned.", 0) == 0 &&
                        opcode.find(".row.col.f64.f64.f64.f64") != std::string::npos &&
                        (opcode.find(".m8n8k4.") != std::string::npos || opcode.find(".m16n8k4.") != std::string::npos ||
                         opcode.find(".m16n8k8.") != std::string::npos || opcode.find(".m16n8k16.") != std::string::npos)) {
