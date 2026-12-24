@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "cache.hpp"
+#include "config.hpp"
 #include "constant.hpp"
 #include "dram.hpp"
 #include "graph.hpp"
@@ -115,7 +116,7 @@ bool barrier_released(const std::vector<WarpTrace>& warps, const std::vector<int
     return true;
 }
 
-int simulate(const char* path, bool verify, bool dump) {
+int simulate(const char* path, bool verify, bool dump, const SimConfig& config) {
     const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
     const auto trace = warp_kinds(warps);
     if (dump) dump_trace(warps);
@@ -126,22 +127,22 @@ int simulate(const char* path, bool verify, bool dump) {
     std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_done(n), mem_latency(n, 3), sm(n, 0), free(n, 0);
     std::vector<std::unordered_map<unsigned, int>> board(n);
     const bool grouped = !warps.empty() && !warps.front().insts.empty() && warps.front().insts.front().grouped;
-    // Grouped traces and PTX use two SMs. Each SM holds one CTA, its own L1,
-    // and its own memory slot. Plain traces keep one shared slot on SM 0.
-    constexpr int kSms = 2;
-    constexpr int kCtasPerSm = 1;
-    const int sms = grouped ? kSms : 1;
-    std::vector<L1Cache> caches(sms);
-    std::vector<ConstCache> constants(sms);
-    std::vector<TexCache> textures(sms);
-    L2Cache l2;
-    Dram dram;
+    // Grouped traces and PTX use the configured SM count. Each SM holds the
+    // configured CTA capacity, its own L1, and its own memory slot. Plain
+    // traces keep one shared slot on SM 0.
+    const int kCtasPerSm = config.ctas_per_sm;
+    const int sms = grouped ? config.sms : 1;
+    std::vector<L1Cache> caches(sms, L1Cache(config.l1_lines));
+    std::vector<ConstCache> constants(sms, ConstCache(config.const_lines));
+    std::vector<TexCache> textures(sms, TexCache(config.tex_lines));
+    L2Cache l2(config.l2_lines);
+    Dram dram(config.dram_banks);
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
     std::vector<int> last_issued(sms, -1);
     std::vector<int> occupied(sms, 0);
     std::vector<int> slot(sms, 0);
     std::vector<std::vector<int>> mshr(sms);
-    constexpr int kMshr = 4;
+    const int kMshr = config.mshr;
     auto ctas = group_ctas(warps);
     std::vector<char> admitted(ctas.size(), grouped ? 0 : 1);
     std::vector<char> finished(ctas.size(), 0);
@@ -275,19 +276,24 @@ int simulate(const char* path, bool verify, bool dump) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
+        std::cerr << "Usage: gpusim TRACE [--verify] [--dump] [--config FILE]\n";
         return 2;
     }
     bool verify = false, dump = false;
+    std::string config_path;
     for (int i = 2; i < argc; ++i) {
         std::string flag = argv[i];
         if (flag == "--verify") verify = true;
         else if (flag == "--dump") dump = true;
+        else if (flag == "--config" && i + 1 < argc) config_path = argv[++i];
         else {
-            std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
+            std::cerr << "Usage: gpusim TRACE [--verify] [--dump] [--config FILE]\n";
             return 2;
         }
     }
-    try { return simulate(argv[1], verify, dump); }
+    try {
+        SimConfig config = config_path.empty() ? SimConfig{} : load_config(config_path);
+        return simulate(argv[1], verify, dump, config);
+    }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

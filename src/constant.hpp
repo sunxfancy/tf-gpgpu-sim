@@ -11,11 +11,12 @@
 // A miss pays 4 cycles out, the DRAM latency, and 4 cycles back.
 class ConstCache {
 public:
+    explicit ConstCache(int lines = 4);
     int latency(const Instruction& inst, const Dram& dram) const;
     void install(const Instruction& inst, Dram& dram);
 
 private:
-    static constexpr int kLines = 4;
+    int kLines = 4;
     std::list<std::uint64_t> lru_;
     std::unordered_map<std::uint64_t, std::list<std::uint64_t>::iterator> lines_;
     void touch(std::uint64_t line);

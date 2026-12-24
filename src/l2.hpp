@@ -11,12 +11,13 @@
 // Evicting a dirty line writes that line to DRAM.
 class L2Cache {
 public:
+    explicit L2Cache(int lines = 8);
     bool contains(std::uint64_t line) const;
     int eviction_cost(std::uint64_t line, const Dram& dram) const;
     void install(std::uint64_t line, bool dirty, Dram& dram);
 
 private:
-    static constexpr int kLines = 8;
+    int kLines = 8;
     std::list<std::uint64_t> lru_;
     std::unordered_map<std::uint64_t, std::list<std::uint64_t>::iterator> lines_;
     std::unordered_set<std::uint64_t> dirty_;

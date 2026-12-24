@@ -14,12 +14,13 @@
 // line. Evicting a dirty line writes it back through L2 and DRAM.
 class L1Cache {
 public:
+    explicit L1Cache(int lines = 4);
     int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const;
     bool miss(const Instruction& inst) const;
     void install(const Instruction& inst, L2Cache& l2, Dram& dram);
 
 private:
-    static constexpr int kLines = 4;
+    int kLines = 4;
     std::list<std::uint64_t> lru_;
     std::unordered_map<std::uint64_t, std::list<std::uint64_t>::iterator> lines_;
     std::unordered_set<std::uint64_t> dirty_;

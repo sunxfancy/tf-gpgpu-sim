@@ -8,11 +8,11 @@
 // must open a different row costs 30 cycles.
 class Dram {
 public:
-    Dram();
+    explicit Dram(int banks = 4);
     int latency(std::uint64_t line) const;
     void access(std::uint64_t line);
 
 private:
-    static constexpr int kBanks = 4;
+    int kBanks = 4;
     std::vector<int> open_row_;
 };
