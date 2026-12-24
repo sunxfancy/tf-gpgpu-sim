@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <zlib.h>
 #include <zstd.h>
 
 namespace {
@@ -646,6 +647,13 @@ bool fatbin_ptx(const void* image, std::string& ptx) {
             } else if (flags & (0x2000u | 0x4000u)) {
                 if (!compressed || !unpacked) return false;
                 if (!lz4_block_decompress(body, compressed, ptx, static_cast<std::size_t>(unpacked))) return false;
+            } else if (flags & 0x1000u) {
+                if (!compressed || !unpacked) return false;
+                ptx.assign(static_cast<std::size_t>(unpacked), '\0');
+                uLongf wrote = static_cast<uLongf>(unpacked);
+                if (uncompress(reinterpret_cast<Bytef*>(ptx.data()), &wrote, body, compressed) != Z_OK) return false;
+                ptx.resize(wrote);
+                while (!ptx.empty() && ptx.back() == '\0') ptx.pop_back();
             } else {
                 ptx.assign(reinterpret_cast<const char*>(body), static_cast<std::size_t>(payload));
                 while (!ptx.empty() && ptx.back() == '\0') ptx.pop_back();

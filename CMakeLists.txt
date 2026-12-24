@@ -32,6 +32,14 @@ FetchContent_Declare(xz
 FetchContent_MakeAvailable(xz)
 set(BUILD_TESTING ON CACHE BOOL "" FORCE)
 
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zlib
+  URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(zlib)
+set(BUILD_TESTING ON CACHE BOOL "" FORCE)
+
 set(GPUSIM_SOURCES src/config.cpp src/runtime.cpp src/graph.cpp src/model.cpp src/trace.cpp src/traceg.cpp src/tracez.cpp src/tracexz.cpp src/command.cpp src/cache.cpp src/constant.cpp src/texture.cpp src/l2.cpp src/dram.cpp src/ptx.cpp src/shared.cpp src/icache.cpp src/xbar.cpp)
 add_executable(gpusim src/main.cpp ${GPUSIM_SOURCES})
 add_executable(cuda_host examples/host_add.cpp src/driver.cpp src/main.cpp ${GPUSIM_SOURCES})
@@ -39,8 +47,8 @@ target_compile_features(gpusim PRIVATE cxx_std_17)
 target_include_directories(gpusim PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api")
 target_link_libraries(gpusim PRIVATE "${TF_LIBRARY}" libzstd_static liblzma)
 target_compile_features(cuda_host PRIVATE cxx_std_17)
-target_include_directories(cuda_host PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api" "${zstd_SOURCE_DIR}/lib")
-target_link_libraries(cuda_host PRIVATE "${TF_LIBRARY}" libzstd_static liblzma)
+target_include_directories(cuda_host PRIVATE "${TF_INCLUDE}" src "${xz_SOURCE_DIR}/src/liblzma/api" "${zstd_SOURCE_DIR}/lib" "${zlib_SOURCE_DIR}" "${zlib_BINARY_DIR}")
+target_link_libraries(cuda_host PRIVATE "${TF_LIBRARY}" libzstd_static liblzma zlibstatic)
 target_compile_definitions(cuda_host PRIVATE GPUSIM_NO_MAIN)
 
 get_filename_component(TF_LIBRARY_DIR "${TF_LIBRARY}" DIRECTORY)

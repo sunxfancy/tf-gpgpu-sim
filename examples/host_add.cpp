@@ -8,6 +8,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include <zlib.h>
 #include <zstd.h>
 
 namespace {
@@ -469,6 +470,59 @@ int main(int argc, char** argv) {
         __cudaUnregisterFatBinary(lz4_fatbin);
         if (lz4_words[0] != 9 || lz4_words[1] != 11) {
             std::cerr << "lz4 fatbin launch mismatch\n";
+            return 1;
+        }
+        std::vector<unsigned char> zlib_payload(compressBound(static_cast<uLong>(fat_ptx.size())));
+        uLongf zlib_size = static_cast<uLongf>(zlib_payload.size());
+        if (compress(zlib_payload.data(), &zlib_size, reinterpret_cast<const Bytef*>(fat_ptx.data()),
+                     static_cast<uLong>(fat_ptx.size())) != Z_OK) {
+            std::cerr << "fatbin zlib compress failed\n";
+            return 1;
+        }
+        zlib_payload.resize(zlib_size);
+        std::vector<unsigned char> zlib_bytes(16 + 80 + zlib_payload.size(), 0);
+        auto zlip16 = [&](std::size_t at, std::uint16_t value) {
+            zlib_bytes[at] = static_cast<unsigned char>(value);
+            zlib_bytes[at + 1] = static_cast<unsigned char>(value >> 8);
+        };
+        auto zlip32 = [&](std::size_t at, std::uint32_t value) {
+            for (int i = 0; i < 4; ++i) zlib_bytes[at + i] = static_cast<unsigned char>(value >> (8 * i));
+        };
+        auto zlip64 = [&](std::size_t at, std::uint64_t value) {
+            zlip32(at, static_cast<std::uint32_t>(value));
+            zlip32(at + 4, static_cast<std::uint32_t>(value >> 32));
+        };
+        zlip32(0, 0xBA55ED50u);
+        zlip16(4, 1);
+        zlip16(6, 16);
+        zlip64(8, 80 + zlib_payload.size());
+        zlip16(16, 1);
+        zlip16(18, 0x0101);
+        zlip32(20, 80);
+        zlip64(24, zlib_payload.size());
+        zlip32(32, static_cast<std::uint32_t>(zlib_payload.size()));
+        zlip32(36, 64);
+        zlip64(56, 0x1000u);
+        zlip64(72, fat_ptx.size());
+        zlip32(80, 72);
+        std::copy(zlib_payload.begin(), zlib_payload.end(), zlib_bytes.begin() + 96);
+        void** zlib_fatbin = __cudaRegisterFatBinary(zlib_bytes.data());
+        static char zlib_host;
+        __cudaRegisterFunction(zlib_fatbin, &zlib_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* zlib_pointer = nullptr;
+        check(cudaMalloc(&zlib_pointer, 8), "cudaMalloc");
+        std::uint32_t zlib_seed[2] = {12, 14};
+        check(cudaMemcpy(zlib_pointer, zlib_seed, sizeof(zlib_seed), cudaMemcpyHostToDevice), "cudaMemcpy");
+        std::uint32_t zlib_count = 2;
+        void* zlib_params[2] = {&zlib_pointer, &zlib_count};
+        check(cudaLaunchKernel(&zlib_host, dim3(1), dim3(2), zlib_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t zlib_words[2] = {};
+        check(cudaMemcpy(zlib_words, zlib_pointer, sizeof(zlib_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(zlib_pointer), "cudaFree");
+        __cudaUnregisterFatBinary(zlib_fatbin);
+        if (zlib_words[0] != 13 || zlib_words[1] != 15) {
+            std::cerr << "zlib fatbin launch mismatch\n";
             return 1;
         }
         check(cudaDeviceReset(), "cudaDeviceReset");

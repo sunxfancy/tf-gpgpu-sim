@@ -123,6 +123,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Report occupancy and the configured SM count from the CUDA runtime.
 - Load PTX from CUDA fatbinaries, including zstd-compressed PTX entries.
 - Decompress LZ4-compressed PTX entries in CUDA fatbinaries.
+- Decompress zlib-compressed PTX entries in CUDA fatbinaries.
 
 ### Added
 
