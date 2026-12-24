@@ -4046,13 +4046,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32" ||
                        opcode == "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32" ||
                        opcode == "mma.sync.aligned.m16n8k8.row.col.f32.bf16.bf16.f32" ||
-                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32") {
+                       opcode == "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32" ||
+                       opcode == "mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16" ||
+                       opcode == "mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16") {
                 if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
                 const bool wide = opcode.find(".k16.") != std::string::npos;
                 const bool bf16 = opcode.find(".bf16.") != std::string::npos;
+                const bool half_accum = opcode.find(".f16.f16.f16.f16") != std::string::npos;
                 std::vector<std::string> dest, af, bf, cf;
                 parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
-                if (dest.size() != 4 || cf.size() != 4 || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
+                const unsigned accum_regs = half_accum ? 2u : 4u;
+                if (dest.size() != accum_regs || cf.size() != accum_regs || af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
                     throw std::runtime_error("invalid mma fragment");
                 inst.kind = 'A';
                 for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
@@ -4090,9 +4094,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned i = 0; i < 4; ++i) {
                         unsigned row = i < 2 ? group : group + 8;
                         unsigned col = tidg * 2 + (i & 1);
-                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        float sum = 0;
+                        if (half_accum) {
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
+                            sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                        } else {
+                            sum = bits_float(state[base + lane].reg[cf[i]]);
+                        }
                         for (unsigned k = 0; k < kdim; ++k) sum += a[row][k] * b[k][col];
-                        state[base + lane].reg[dest[i]] = float_bits(sum);
+                        if (half_accum) {
+                            auto& slot = state[base + lane].reg[dest[i / 2]];
+                            auto narrowed = float_to_half(sum);
+                            if ((i & 1) == 0) slot = narrowed;
+                            else slot |= static_cast<std::uint32_t>(narrowed) << 16;
+                        } else {
+                            state[base + lane].reg[dest[i]] = float_bits(sum);
+                        }
                     }
                 }
             } else if (opcode.rfind("ld.local.", 0) == 0 || opcode.rfind("st.local.", 0) == 0 ||
