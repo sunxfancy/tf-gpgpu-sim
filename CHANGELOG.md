@@ -41,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Allow up to 4 outstanding L1 misses per SM.
 - Make memory fences wait for outstanding accesses.
 - Execute or, not, negate, select, high multiply, arithmetic shift, and extra compares.
+- Make PTX memory byte-addressable and execute 8-bit, 16-bit, signed, and vector loads and stores.
 
 ### Added
 

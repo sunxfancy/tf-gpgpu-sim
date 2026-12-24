@@ -12,7 +12,8 @@
 // mad.lo.u32, mad.f32, min, max, abs, rem.u32,
 // and.b32, or.b32, xor.b32, not.b32, shl.b32, shr.u32, shr.s32, mul.hi.u32,
 // neg.s32, neg.f32, selp, setp.ge/gt/lt/le/eq/ne for u32 and f32,
-// bra, 32-bit and 64-bit loads and stores
+// bra, 8-bit, 16-bit, 32-bit, and 64-bit loads and stores,
+// including signed loads and v2/v4 forms,
 // in global, shared, local, and constant memory,
 // atom add, exch, cas, min, max, and, or, and xor on global and shared u32 or b32,
 // vote.ballot.b32, vote.any.pred, vote.all.pred, shfl.idx.b32, shfl.up.b32,
