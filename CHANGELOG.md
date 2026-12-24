@@ -139,6 +139,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Transpose an `m8n8` `b16` fragment with `movmatrix`, and accept `prefetchu`.
 - Execute CTA `mbarrier` init, arrive, drop, wait, and pending-count operations.
 - Track `mbarrier` transaction counts, and arrive on an `mbarrier` when `cp.async` copies finish.
+- Execute funnel shifts, negated logic, uniform loads, `nop`, `trap`, and `brkpt`.
 
 ### Added
 

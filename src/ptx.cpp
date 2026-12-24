@@ -918,6 +918,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "sub.rn.f32") opcode = "sub.f32";
             else if (opcode == "mul.rn.f32") opcode = "mul.f32";
             else if (opcode == "mad.rn.f32") opcode = "mad.f32";
+            if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
             Instruction inst;
             inst.grouped = true;
             inst.pc = pc;
@@ -926,7 +927,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             for (unsigned tid : active) inst.mask |= 1u << (tid - base);
             if (!pred.empty()) inst.src.push_back(reg_id(pred));
 
-            if (opcode == "nanosleep.u32") {
+            if (opcode == "nop") {
+                inst.kind = 'A';
+            } else if (opcode == "trap" || opcode == "brkpt") {
+                throw std::runtime_error(opcode == "trap" ? "PTX trap" : "PTX breakpoint");
+            } else if (opcode == "nanosleep.u32") {
                 next(a);
                 for (unsigned tid : active)
                     if (enabled(tid) && !a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
@@ -2551,6 +2556,52 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "andn.b32" || opcode == "orn.b32" || opcode == "nandn.b32" || opcode == "norn.b32" ||
+                       opcode == "andn.b64" || opcode == "orn.b64" || opcode == "nandn.b64" || opcode == "norn.b64") {
+                next(a); next(b); next(c);
+                const bool wide = opcode.find("64") != std::string::npos;
+                const std::uint64_t mask = wide ? ~0ull : 0xffffffffull;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = operand(state[tid], b, tid, threads) & mask;
+                    auto rhs = operand(state[tid], c, tid, threads) & mask;
+                    std::uint64_t result = 0;
+                    if (opcode.rfind("andn.", 0) == 0) result = lhs & ~rhs;
+                    else if (opcode.rfind("orn.", 0) == 0) result = lhs | ~rhs;
+                    else if (opcode.rfind("nandn.", 0) == 0) result = ~(lhs & ~rhs);
+                    else result = ~lhs & rhs;
+                    state[tid].reg[a] = result & mask;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "shf.l.clamp.b32" || opcode == "shf.l.wrap.b32" ||
+                       opcode == "shf.r.clamp.b32" || opcode == "shf.r.wrap.b32") {
+                next(a); next(b); next(c);
+                std::string shift_text;
+                next(shift_text);
+                const bool left = opcode.find(".l.") != std::string::npos;
+                const bool clamp = opcode.find(".clamp.") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto low = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto high = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto amount = static_cast<std::uint32_t>(operand(state[tid], shift_text, tid, threads));
+                    unsigned n = clamp ? std::min(amount, 32u) : (amount & 31u);
+                    std::uint32_t result = 0;
+                    if (left) {
+                        if (n == 0) result = high;
+                        else if (n == 32) result = low;
+                        else result = (high << n) | (low >> (32 - n));
+                    } else if (n == 0) result = low;
+                    else if (n == 32) result = high;
+                    else result = (high << (32 - n)) | (low >> n);
+                    state[tid].reg[a] = result;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!shift_text.empty() && shift_text[0] == '%') inst.src.push_back(reg_id(shift_text));
             } else if (opcode == "shfl.idx.b32" || opcode == "shfl.up.b32" || opcode == "shfl.down.b32" ||
                        opcode == "shfl.bfly.b32" || opcode == "shfl.sync.idx.b32" || opcode == "shfl.sync.up.b32" ||
                        opcode == "shfl.sync.down.b32" || opcode == "shfl.sync.bfly.b32") {
