@@ -293,8 +293,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
                           warps.front().insts.front().grouped) ? done : ready;
     const int cycles = *std::max_element(finish.begin(), finish.end());
+    const int leakage = cycles * sms * config.leakage;
     std::cout << "cycles=" << cycles
-              << " issued=" << issued << " warps=" << n << " energy=" << energy << '\n';
+              << " issued=" << issued << " warps=" << n << " energy=" << energy
+              << " leakage=" << leakage << " total_energy=" << energy + leakage << '\n';
     return cycles;
 }
 

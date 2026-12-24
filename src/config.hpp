@@ -14,6 +14,7 @@ struct SimConfig {
     int tex_lines = 4;
     int dram_banks = 4;
     int icache_lines = 0;
+    int leakage = 2;
 };
 
 SimConfig load_config(const std::string& path);
