@@ -154,6 +154,9 @@ std::uint64_t number(const std::string& text) {
     return value;
 }
 
+bool ptxplus_memory(const std::string& text);
+std::uint64_t ptxplus_load(const Thread& thread, const std::string& text, unsigned tid);
+
 std::uint64_t read_reg(const Thread& thread, std::string name) {
     if (name == "%tid.x") throw std::runtime_error("tid must be read directly");
     auto it = thread.reg.find(name);
@@ -449,6 +452,7 @@ std::uint64_t trunc_to_u64(double value) {
 }
 
 double double_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (ptxplus_memory(text)) return bits_double(ptxplus_load(thread, text, tid));
     if (!text.empty() && (text[0] == '%' || special_reg(text)))
         return bits_double(operand(thread, text, tid, threads));
     if (text.size() > 2 && text[0] == '0' && (text[1] == 'd' || text[1] == 'D'))
@@ -460,6 +464,10 @@ double double_operand(const Thread& thread, std::string text, unsigned tid, unsi
 }
 
 float float_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (ptxplus_memory(text)) {
+        float value = bits_float(ptxplus_load(thread, text, tid));
+        return ftz_active ? flush_f32(value) : value;
+    }
     if (!text.empty() && (text[0] == '%' || special_reg(text))) {
         float value = bits_float(operand(thread, text, tid, threads));
         return ftz_active ? flush_f32(value) : value;
@@ -481,6 +489,7 @@ float half_operand(const Thread& thread, std::string text, unsigned tid, unsigne
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (ptxplus_memory(text)) return ptxplus_load(thread, text, tid);
     if (text == "%tid.x") return tid % thread.ntid_x;
     if (text == "%tid.y") return (tid / thread.ntid_x) % thread.ntid_y;
     if (text == "%tid.z") return tid / (thread.ntid_x * thread.ntid_y);
@@ -562,6 +571,59 @@ std::string address_reg(std::string text) {
     if (text.size() < 3 || text.front() != '[' || text.back() != ']')
         throw std::runtime_error("expected PTX address operand");
     return text.substr(1, text.size() - 2);
+}
+
+const ByteSpace* ptx_shared_space = nullptr;
+const ByteSpace* ptx_global_space = nullptr;
+const ByteSpace* ptx_local_space = nullptr;
+unsigned ptx_space_width = 4;
+unsigned ptx_space_cta = 0;
+unsigned ptx_space_threads = 1;
+struct PtxIncrement {
+    unsigned tid = 0;
+    std::string reg;
+    std::uint64_t add = 0;
+};
+std::vector<PtxIncrement> ptx_increments;
+
+bool ptxplus_memory(const std::string& text) {
+    return text.size() > 3 && text[1] == '[' && text.back() == ']' &&
+           (text[0] == 's' || text[0] == 'g' || text[0] == 'l');
+}
+
+std::uint64_t ptxplus_address(const Thread& thread, std::string text, unsigned tid) {
+    std::string inner = text.substr(2, text.size() - 3);
+    auto plus_eq = inner.find("+=");
+    std::string inc_text;
+    if (plus_eq != std::string::npos) {
+        inc_text = inner.substr(plus_eq + 2);
+        inner.resize(plus_eq);
+    }
+    std::uint64_t address = 0;
+    auto split = inner.find_first_of("+");
+    std::string left = split == std::string::npos ? inner : inner.substr(0, split);
+    std::string right = split == std::string::npos ? std::string() : inner.substr(split + 1);
+    auto value_of = [&](const std::string& item) -> std::uint64_t {
+        if (!item.empty() && item[0] == '%') return read_reg(thread, item);
+        return number(item);
+    };
+    address = value_of(left);
+    if (!right.empty()) address += value_of(right);
+    if (!inc_text.empty()) {
+        if (left.empty() || left[0] != '%') throw std::runtime_error("invalid PTXPlus postincrement");
+        ptx_increments.push_back({tid, left, value_of(inc_text)});
+    }
+    return address;
+}
+
+std::uint64_t ptxplus_load(const Thread& thread, const std::string& text, unsigned tid) {
+    auto address = ptxplus_address(thread, text, tid);
+    const ByteSpace* space = text[0] == 's' ? ptx_shared_space : text[0] == 'l' ? ptx_local_space : ptx_global_space;
+    if (!space) throw std::runtime_error("PTXPlus memory is not available");
+    auto key = address;
+    if (text[0] == 'l')
+        key = ((static_cast<std::uint64_t>(ptx_space_cta * ptx_space_threads + tid) << 32) | address);
+    return load_bytes(*space, key, ptx_space_width, false, "PTXPlus load from uninitialized address");
 }
 
 bool label_line(const std::string& line, std::string& name, std::string& rest) {
@@ -941,6 +1003,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned cta_y = (cta / grid_x) % grid_y;
     unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
+    ptx_shared_space = &shared;
+    ptx_global_space = &memory;
+    ptx_local_space = &local;
+    ptx_space_cta = cta;
+    ptx_space_threads = threads;
     ByteSpace sstarr;
     std::string sst_dest;
     std::string sst_base;
@@ -1091,7 +1158,56 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 ++state[tid].timer;
             }
 
-            std::istringstream in(program[pc]);
+            std::string instruction = program[pc];
+            for (char& ch : instruction)
+                if (ch == '$') ch = '%';
+            ptx_increments.clear();
+            ptx_space_width = (instruction.find("64") != std::string::npos) ? 8u : 4u;
+            std::string memory_dest;
+            {
+                std::istringstream scan(instruction);
+                std::string token;
+                std::vector<std::string> tokens;
+                while (scan >> token) {
+                    if (!token.empty() && token.back() == ',') token.pop_back();
+                    if (!token.empty()) tokens.push_back(token);
+                }
+                std::size_t op_at = 0;
+                if (!tokens.empty() && !tokens[0].empty() && tokens[0][0] == '@') op_at = 1;
+                if (op_at < tokens.size()) {
+                    std::string op = tokens[op_at];
+                    auto rewrite_address = [&](std::string& item) {
+                        if (!ptxplus_memory(item)) return '\0';
+                        char space = item[0];
+                        item = "[" + item.substr(2, item.size() - 3) + "]";
+                        return space;
+                    };
+                    if ((op.rfind("ld.", 0) == 0 || op.rfind("st.", 0) == 0) &&
+                        op.find(".global.") == std::string::npos && op.find(".shared.") == std::string::npos &&
+                        op.find(".local.") == std::string::npos && op.find(".const.") == std::string::npos) {
+                        std::size_t addr_at = op.rfind("ld.", 0) == 0 ? op_at + 2 : op_at + 1;
+                        if (addr_at < tokens.size()) {
+                            char space = rewrite_address(tokens[addr_at]);
+                            const char* name = space == 's' ? ".shared" : space == 'l' ? ".local" : space == 'g' ? ".global" : nullptr;
+                            if (name) {
+                                auto dot = op.find('.');
+                                op.insert(dot == std::string::npos ? op.size() : dot, name);
+                                tokens[op_at] = op;
+                            }
+                        }
+                    } else if (op_at + 1 < tokens.size() && ptxplus_memory(tokens[op_at + 1]) &&
+                               op.rfind("st.", 0) != 0 && op.rfind("bra", 0) != 0) {
+                        memory_dest = tokens[op_at + 1];
+                        tokens[op_at + 1] = "%ptxdst";
+                    }
+                    instruction.clear();
+                    for (std::size_t i = 0; i < tokens.size(); ++i) {
+                        if (i) instruction.push_back(' ');
+                        instruction += tokens[i];
+                    }
+                }
+            }
+            std::istringstream in(instruction);
             std::string opcode, a, b, c, pred, pred_flag;
             bool pred_neg = false;
             in >> opcode;
@@ -1170,16 +1286,35 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             auto address_value = [&](unsigned tid, const std::string& text) {
                 std::string inner = address_reg(text);
                 std::int64_t offset = 0;
+                auto inc_at = inner.find("+=");
+                std::string inc_text;
+                if (inc_at != std::string::npos) {
+                    inc_text = inner.substr(inc_at + 2);
+                    inner.resize(inc_at);
+                }
                 auto split = inner.find_first_of("+-");
+                std::string rest;
                 if (split != std::string::npos) {
-                    offset = static_cast<std::int64_t>(number(inner.substr(split + 1)));
-                    if (inner[split] == '-') offset = -offset;
+                    rest = inner.substr(split + 1);
+                    if (rest.empty() || rest[0] != '%') {
+                        offset = static_cast<std::int64_t>(number(rest));
+                        if (inner[split] == '-') offset = -offset;
+                    }
                     inner.resize(split);
+                }
+                if (!inc_text.empty()) {
+                    if (inner.empty() || inner[0] != '%') throw std::runtime_error("invalid PTXPlus postincrement");
+                    std::uint64_t add = (!inc_text.empty() && inc_text[0] == '%') ? read_reg(state[tid], inc_text) : number(inc_text);
+                    ptx_increments.push_back({tid, inner, add});
                 }
                 std::uint64_t base_address = 0;
                 if (!inner.empty() && inner[0] == '%') base_address = read_reg(state[tid], inner);
                 else if (symbol_address && symbol_address->count(inner)) base_address = symbol_address->at(inner);
                 else base_address = number(inner);
+                if (!rest.empty() && rest[0] == '%') {
+                    auto other = read_reg(state[tid], rest);
+                    return address_reg(text)[split] == '-' ? base_address - other : base_address + other;
+                }
                 return static_cast<std::uint64_t>(static_cast<std::int64_t>(base_address) + offset);
             };
 
@@ -6331,6 +6466,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }
+            if (!memory_dest.empty()) {
+                ByteSpace* space = memory_dest[0] == 's' ? &shared : memory_dest[0] == 'l' ? &local : &memory;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = ptxplus_address(state[tid], memory_dest, tid);
+                    auto key = address;
+                    if (memory_dest[0] == 'l')
+                        key = ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address);
+                    auto value = read_reg(state[tid], "%ptxdst");
+                    if (ptx_space_width < 8) value = static_cast<std::uint32_t>(value);
+                    store_bytes(*space, key, value, ptx_space_width);
+                }
+            }
+            for (const auto& inc : ptx_increments)
+                state[inc.tid].reg[inc.reg] = read_reg(state[inc.tid], inc.reg) + inc.add;
             warps[w].insts.push_back(std::move(inst));
             bool live = false;
             for (unsigned lane = 0; lane < lanes; ++lane) live = live || !state[base + lane].done;
