@@ -264,6 +264,13 @@ std::string operand_register(std::string text) {
 
 const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
 bool ftz_active = false;
+bool sat_active = false;
+
+float saturate_f32(float value) {
+    if (std::isnan(value) || value < 0.0f) return 0.0f;
+    if (value > 1.0f) return 1.0f;
+    return value;
+}
 
 float flush_f32(float value) {
     std::uint32_t bits = 0;
@@ -1617,6 +1624,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 opcode.erase(ftz_at, 4);
                 ftz_active = true;
             }
+            sat_active = false;
+            auto sat_at = opcode.find(".sat");
+            if (sat_at != std::string::npos && opcode.find(".satfinite") == std::string::npos &&
+                opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
+                opcode.erase(sat_at, 4);
+                sat_active = true;
+            }
+            if (opcode == "fma.rz.f32") opcode = "fma.rn.f32";
+            else if (opcode == "mad.rz.f32") opcode = "mad.f32";
+            else if (opcode == "ret.uni") opcode = "ret";
             if (opcode == "add.rn.f32") opcode = "add.f32";
             else if (opcode == "sub.rn.f32") opcode = "sub.f32";
             else if (opcode == "mul.rn.f32") opcode = "mul.f32";
@@ -3826,6 +3843,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                   opcode == "div.f32" || opcode == "div.rn.f32" || opcode == "div.approx.f32" ? lhs / rhs :
                                   opcode == "min.f32" ? std::min(lhs, rhs) :
                                   opcode == "max.f32" ? std::max(lhs, rhs) : lhs / rhs;
+                    if (sat_active) value = saturate_f32(value);
                     state[tid].reg[a] = float_bits(value);
                 }
                 inst.dest = {reg_id(a)};
@@ -4061,6 +4079,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     auto value = float_operand(state[tid], b, tid, threads) * float_operand(state[tid], c, tid, threads) +
                                  float_operand(state[tid], addend, tid, threads);
+                    if (sat_active) value = saturate_f32(value);
                     state[tid].reg[a] = float_bits(value);
                 }
                 inst.dest = {reg_id(a)};

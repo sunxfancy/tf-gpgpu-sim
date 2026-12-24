@@ -191,6 +191,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accept brace register lists with or without spaces, `mov.s32`, and identity conversions `cvt.u32.u32`, `cvt.s32.s32`, and `cvt.b32.b32`.
 - Accept negated and absolute-value source operands, and immediate values as store and atomic sources.
 - Execute `bfind.shiftamt`, `div.full.f32`, and `mov.b64`.
+- Saturate f32 `add`, `mul`, `mad`, and `fma` results to the range 0 through 1, and accept `fma.rz.f32`, `mad.rz.f32`, and `ret.uni`.
 
 ### Added
 
