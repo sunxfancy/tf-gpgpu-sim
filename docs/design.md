@@ -12,7 +12,7 @@
 | [model.cpp](../src/model.cpp) | 保存周期规则的标量实现。`--verify` 用它对照计算图的逐周期输出。 |
 | [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
 | [main.cpp](../src/main.cpp) | 解析参数，维护各 warp 的指令游标、当前周期与完成条件，并打印结果。 |
-| [runtime.cpp](../src/runtime.cpp) | 读取 `.launch` 脚本，分配设备内存、写入初值、启动 PTX，并检查读回结果。设备内存在多次启动之间保留。 |
+| [runtime.cpp](../src/runtime.cpp) | 读取 `.launch` 脚本，分配和释放设备内存，做主机到设备和设备间拷贝、按字节填充，启动 PTX，并检查读回结果。设备内存在多次启动之间保留。 |
 
 ## 一个周期的含义
 

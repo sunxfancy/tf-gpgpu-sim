@@ -12,7 +12,7 @@ C++17 reads dynamic warp instruction streams. TensorFlow expresses readiness and
 | [model.cpp](../src/model.cpp) | Holds the scalar cycle rules. `--verify` compares the graph output against this reference every cycle. |
 | [graph.cpp](../src/graph.cpp) | Uses the TensorFlow C ABI from C++ to build a graph and session for a fixed warp count and reuse them each cycle. |
 | [main.cpp](../src/main.cpp) | Parses arguments, owns instruction cursors, cycle progression and termination, and prints the result. |
-| [runtime.cpp](../src/runtime.cpp) | Reads a `.launch` script, allocates device memory, stores initial values, launches PTX, and checks values read back. Device memory stays live across launches. |
+| [runtime.cpp](../src/runtime.cpp) | Reads a `.launch` script, allocates and frees device memory, copies from the host and between device buffers, fills bytes, launches PTX, and checks values read back. Device memory stays live across launches. |
 
 ## Cycle semantics
 

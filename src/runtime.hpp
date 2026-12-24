@@ -6,6 +6,6 @@
 #include <vector>
 
 // Execute a host launch script and return one warp trace per kernel launch.
-// The script allocates device memory, copies bytes, launches PTX, and checks
-// values read back from device memory.
+// The script allocates and frees device memory, copies bytes, fills memory,
+// launches PTX, and checks values read back from device memory.
 std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path);

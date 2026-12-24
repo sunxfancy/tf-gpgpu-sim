@@ -8,6 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 namespace {
 std::uint64_t number(const std::string& text) {
@@ -69,7 +70,15 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
     const auto base = std::filesystem::path(path).parent_path();
     PtxMemory memory;
     std::unordered_map<std::string, std::uint64_t> allocations;
+    std::unordered_map<std::string, std::uint64_t> sizes;
     std::uint64_t next_address = 0x10000;
+    auto require = [&](const std::string& name, std::uint64_t offset, std::uint64_t bytes) {
+        auto found = allocations.find(name);
+        if (found == allocations.end()) throw std::runtime_error("unknown allocation " + name);
+        if (offset + bytes < offset || offset + bytes > sizes[name])
+            throw std::runtime_error("runtime access is outside " + name);
+        return found->second + offset;
+    };
     std::vector<std::vector<WarpTrace>> kernels;
     std::string line;
     while (std::getline(file, line)) {
@@ -84,13 +93,49 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
             auto bytes = number(bytes_text);
             if (!bytes || allocations.count(name)) throw std::runtime_error("invalid malloc");
             allocations[name] = next_address;
+            sizes[name] = bytes;
             next_address += (bytes + 255) & ~std::uint64_t(255);
         } else if (op == "store") {
             std::string name, offset_text, value_text;
             if (!(in >> name >> offset_text >> value_text)) throw std::runtime_error("invalid store");
+            store_word(memory, require(name, number(offset_text), 4), number(value_text));
+        } else if (op == "h2d") {
+            std::string name, offset_text, value_text;
+            if (!(in >> name >> offset_text)) throw std::runtime_error("invalid h2d");
+            auto offset = number(offset_text);
+            while (in >> value_text) {
+                store_word(memory, require(name, offset, 4), number(value_text));
+                offset += 4;
+            }
+        } else if (op == "memset") {
+            std::string name, value_text;
+            if (!(in >> name >> value_text)) throw std::runtime_error("invalid memset");
+            auto value = number(value_text);
+            if (value > 255) throw std::runtime_error("invalid memset");
+            auto base_address = require(name, 0, sizes[name]);
+            for (std::uint64_t i = 0; i < sizes[name]; ++i)
+                memory.global[base_address + i] = static_cast<std::uint8_t>(value);
+        } else if (op == "memcpy") {
+            std::string dst, dst_off, src, src_off, bytes_text;
+            if (!(in >> dst >> dst_off >> src >> src_off >> bytes_text)) throw std::runtime_error("invalid memcpy");
+            auto bytes = number(bytes_text);
+            auto dst_address = require(dst, number(dst_off), bytes);
+            auto src_address = require(src, number(src_off), bytes);
+            std::vector<std::uint8_t> copy(bytes);
+            for (std::uint64_t i = 0; i < bytes; ++i) {
+                auto found = memory.global.find(src_address + i);
+                if (found == memory.global.end()) throw std::runtime_error("runtime copy from uninitialized device memory");
+                copy[i] = found->second;
+            }
+            for (std::uint64_t i = 0; i < bytes; ++i) memory.global[dst_address + i] = copy[i];
+        } else if (op == "free") {
+            std::string name;
+            if (!(in >> name)) throw std::runtime_error("invalid free");
             auto found = allocations.find(name);
             if (found == allocations.end()) throw std::runtime_error("unknown allocation " + name);
-            store_word(memory, found->second + number(offset_text), number(value_text));
+            for (std::uint64_t i = 0; i < sizes[name]; ++i) memory.global.erase(found->second + i);
+            allocations.erase(found);
+            sizes.erase(name);
         } else if (op == "launch") {
             std::string kernel;
             if (!(in >> kernel)) throw std::runtime_error("invalid launch");
@@ -119,9 +164,7 @@ std::vector<std::vector<WarpTrace>> execute_launch(const std::string& path) {
         } else if (op == "expect") {
             std::string name, offset_text, value_text;
             if (!(in >> name >> offset_text >> value_text)) throw std::runtime_error("invalid expect");
-            auto found = allocations.find(name);
-            if (found == allocations.end()) throw std::runtime_error("unknown allocation " + name);
-            if (load_word(memory, found->second + number(offset_text)) != number(value_text))
+            if (load_word(memory, require(name, number(offset_text), 4)) != number(value_text))
                 throw std::runtime_error("runtime result mismatch");
         } else {
             throw std::runtime_error("unknown runtime command " + op);
