@@ -772,6 +772,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::string, std::uint64_t> symbols;
     std::unordered_map<std::uint64_t, std::string> opaque;
     std::uint64_t shared_next = 0;
+    bool ptxplus_kernel = false;
+    std::vector<std::pair<std::string, unsigned>> param_decls;
+    auto note_params = [&](const std::string& text) {
+        std::size_t pos = 0;
+        while ((pos = text.find(".param", pos)) != std::string::npos) {
+            auto type_start = text.find('.', pos + 6);
+            if (type_start == std::string::npos) break;
+            auto type_end = text.find_first_of(" \t\r\n", type_start);
+            if (type_end == std::string::npos) break;
+            auto name_start = text.find_first_not_of(" \t\r\n", type_end);
+            if (name_start == std::string::npos) break;
+            auto name_end = text.find_first_of(" \t\r\n,)", name_start);
+            std::string type = text.substr(type_start, type_end - type_start);
+            std::string name = text.substr(name_start, name_end - name_start);
+            unsigned bytes = type == ".u64" || type == ".b64" || type == ".s64" || type == ".f64" ? 8u : 4u;
+            if (!name.empty()) param_decls.push_back({name, bytes});
+            pos = name_end == std::string::npos ? text.size() : name_end;
+        }
+    };
     std::uint64_t local_next = 0;
     std::uint64_t const_next = 0;
     std::uint64_t global_next = 0x10000;
@@ -781,6 +800,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     if (launch && !launch->entry.empty()) kernel_name = launch->entry;
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
+        if (line.find('$') != std::string::npos) ptxplus_kernel = true;
+        if (line.rfind(".version", 0) == 0 && line.find('+') != std::string::npos) ptxplus_kernel = true;
+        if (line.find(".param") != std::string::npos) note_params(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) {
             std::istringstream in(line.substr(18));
             read_dims(in, ntid_x, ntid_y, ntid_z, "gpusim.threads");
@@ -1033,6 +1055,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned cta_y = (cta / grid_x) % grid_y;
     unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
+    if (ptxplus_kernel) {
+        std::uint64_t offset = 0;
+        for (const auto& decl : param_decls) {
+            offset = (offset + decl.second - 1) / decl.second * decl.second;
+            auto found = params.find(decl.first);
+            std::uint64_t value = found == params.end() ? 0 : found->second;
+            store_bytes(shared, 0x10 + offset, value, decl.second);
+            offset += decl.second;
+        }
+    }
     ptx_shared_space = &shared;
     ptx_global_space = &memory;
     ptx_local_space = &local;
@@ -1067,6 +1099,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         thread.ntid_z = ntid_z;
         thread.gridid = gridid;
         thread.shared_size = static_cast<unsigned>(shared_next);
+    }
+    if (ptxplus_kernel) {
+        for (unsigned tid = 0; tid < threads; ++tid) {
+            unsigned tid_x = tid % ntid_x;
+            unsigned tid_y = (tid / ntid_x) % ntid_y;
+            unsigned tid_z = tid / (ntid_x * ntid_y);
+            state[tid].reg["%r0"] = tid_x + (tid_y << 16) + (tid_z << 26);
+        }
     }
     std::vector<WarpTrace> warps((threads + 31) / 32);
     for (unsigned w = 0; w < warps.size(); ++w) {

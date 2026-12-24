@@ -181,6 +181,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accept PTXPlus `$` registers and `s[]`, `g[]`, and `l[]` memory operands.
 - Execute PTXPlus `.lo` and `.hi` register halves and constant-bank operands.
 - Execute PTXPlus `.ff64`, `.bb64`, and `.bb128` operands stored across 32-bit registers.
+- Initialize PTXPlus `$r0` from the thread index and copy kernel parameters into shared memory.
 
 ### Added
 
