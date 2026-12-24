@@ -172,7 +172,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<int> collect_for(n, -1);
     std::vector<int> collect_done(n, 0);
     L2Cache l2(config.l2_lines, config.l2_banks);
-    Dram dram(config.dram_banks);
+    Dram dram(config.dram_banks, config.dram_channels);
     Interconnect xbar;
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
     std::vector<int> last_issued(sms, -1);

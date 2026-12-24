@@ -36,6 +36,7 @@ SimConfig load_config(const std::string& path) {
         else if (key == "const_lines") config.const_lines = integer(key, value, false);
         else if (key == "tex_lines") config.tex_lines = integer(key, value, false);
         else if (key == "dram_banks") config.dram_banks = integer(key, value, false);
+        else if (key == "dram_channels") config.dram_channels = integer(key, value, false);
         else if (key == "reg_banks") config.reg_banks = integer(key, value, false);
         else if (key == "icache_lines") config.icache_lines = integer(key, value, true);
         else if (key == "leakage") config.leakage = integer(key, value, true);
