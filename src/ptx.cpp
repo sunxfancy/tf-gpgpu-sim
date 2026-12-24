@@ -980,6 +980,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     }
     std::vector<std::size_t> tpc(threads, start_pc);
     std::vector<std::vector<std::size_t>> returns(threads);
+    std::vector<std::vector<std::size_t>> breaks(threads);
     std::vector<char> warp_done(warps.size(), 0);
     std::vector<char> signaled_barrier(warps.size(), 0);
     std::vector<unsigned> signaled_id(warps.size(), 0);
@@ -1189,6 +1190,29 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
+                }
+            } else if (opcode == "ssy") {
+                if (in >> a) {
+                    if (!a.empty() && a.back() == ',') a.pop_back();
+                    if (!labels.count(a)) throw std::runtime_error("unknown PTX label " + a);
+                }
+            } else if (opcode == "breakaddr") {
+                next(a);
+                auto found = labels.find(a);
+                if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    breaks[tid].push_back(found->second);
+                }
+            } else if (opcode == "break") {
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) {
+                        tpc[tid] = pc + 1;
+                        continue;
+                    }
+                    if (breaks[tid].empty()) throw std::runtime_error("PTX break with an empty break stack");
+                    tpc[tid] = breaks[tid].back();
+                    breaks[tid].pop_back();
                 }
             } else if (opcode == "bra" || opcode == "bra.uni") {
                 next(a);
@@ -6124,7 +6148,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
             if (opcode != "bra" && opcode != "bra.uni" && opcode != "brx.idx" && opcode != "brx.idx.uni" &&
                 opcode != "call" && opcode != "call.uni" && opcode != "callp" && opcode != "callp.uni" &&
-                opcode != "ret" && opcode != "retp") {
+                opcode != "ret" && opcode != "retp" && opcode != "break") {
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }

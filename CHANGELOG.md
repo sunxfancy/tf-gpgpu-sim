@@ -175,6 +175,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Split the PTX instruction dispatcher so the Windows compiler can build the longer opcode chain.
 - Execute sparse block-scaled `.kind::mxf4` and `.kind::mxf4nvf4` `mma.sp` for `.e2m1` inputs.
 - Execute PTXPlus `callp` and `retp`, including predicated calls.
+- Execute PTXPlus `breakaddr` and `break`, and accept `ssy`.
 
 ### Added
 
