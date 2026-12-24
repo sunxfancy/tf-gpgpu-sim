@@ -364,6 +364,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "shfl.idx.b32" || opcode == "shfl.up.b32" || opcode == "shfl.down.b32" ||
+                       opcode == "shfl.bfly.b32" || opcode == "shfl.sync.idx.b32" || opcode == "shfl.sync.up.b32" ||
+                       opcode == "shfl.sync.down.b32" || opcode == "shfl.sync.bfly.b32") {
+                next(a); next(b); next(c);
+                std::string clamp_text, mask_text;
+                next(clamp_text);
+                if (opcode.rfind("shfl.sync.", 0) == 0) next(mask_text);
+                std::unordered_map<unsigned, std::uint64_t> incoming;
+                for (unsigned tid : active) incoming[tid] = read_reg(state[tid], b);
+                unsigned clamp = static_cast<unsigned>(operand(state[active.front()], clamp_text, active.front(), threads)) & 31u;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    unsigned lane = tid - base;
+                    unsigned delta = static_cast<unsigned>(operand(state[tid], c, tid, threads));
+                    unsigned source = lane;
+                    if (opcode.find(".idx.") != std::string::npos) source = delta & 31u;
+                    else if (opcode.find(".up.") != std::string::npos) source = lane >= delta ? lane - delta : lane;
+                    else if (opcode.find(".down.") != std::string::npos) source = lane + delta;
+                    else source = lane ^ delta;
+                    unsigned source_tid = base + source;
+                    bool valid = source <= clamp && source < lanes && incoming.count(source_tid);
+                    state[tid].reg[a] = valid ? incoming[source_tid] : incoming[tid];
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred") {
                 next(a); next(b);
                 bool negate = !b.empty() && b[0] == '!';

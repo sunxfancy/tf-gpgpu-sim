@@ -26,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute f32 arithmetic and constant-memory loads in the PTX subset.
 - Give each SM a 4-line constant cache for constant-memory loads.
 - Execute per-thread local memory and warp vote instructions.
+- Execute warp shuffle instructions, including the sync forms.
 
 ### Added
 
