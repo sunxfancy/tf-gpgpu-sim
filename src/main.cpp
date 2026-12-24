@@ -3,6 +3,7 @@
 #include "cache.hpp"
 #include "dram.hpp"
 #include "graph.hpp"
+#include "l2.hpp"
 #include "model.hpp"
 #include "ptx.hpp"
 #include "shared.hpp"
@@ -51,10 +52,10 @@ int register_ready(const Instruction& inst, const std::unordered_map<unsigned, i
     return ready;
 }
 
-int memory_latency(const Instruction& inst, const L1Cache& cache, const Dram& dram) {
+int memory_latency(const Instruction& inst, const L1Cache& cache, const L2Cache& l2, const Dram& dram) {
     if (inst.kind == 'S') return shared_latency(inst);
     if (inst.kind == 'B') return 1;
-    return cache.latency(inst, dram);
+    return cache.latency(inst, l2, dram);
 }
 
 struct Cta {
@@ -117,6 +118,7 @@ int simulate(const char* path, bool verify, bool dump) {
     constexpr int kCtasPerSm = 1;
     const int sms = grouped ? kSms : 1;
     std::vector<L1Cache> caches(sms);
+    L2Cache l2;
     Dram dram;
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
     std::vector<int> last_issued(sms, -1);
@@ -172,7 +174,7 @@ int simulate(const char* path, bool verify, bool dump) {
             // Grouped traces stall on register dependencies. Plain traces keep
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
-            mem_latency[i] = memory_latency(inst, caches[sm[i]], dram);
+            mem_latency[i] = memory_latency(inst, caches[sm[i]], l2, dram);
         }
         // Each SM issues at most one ready warp per cycle, round-robin.
         // Plain traces keep the earlier rule that every ready warp may issue.
@@ -204,9 +206,9 @@ int simulate(const char* path, bool verify, bool dump) {
         for (int i = 0; i < n; ++i) {
             if (!step.issued[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
-            int latency = memory_latency(inst, caches[sm[i]], dram);
+            int latency = memory_latency(inst, caches[sm[i]], l2, dram);
             done[i] = std::max(done[i], cycle + latency);
-            caches[sm[i]].install(inst, dram);
+            caches[sm[i]].install(inst, l2, dram);
             if (inst.grouped)
                 for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
             pc[i] += 1;

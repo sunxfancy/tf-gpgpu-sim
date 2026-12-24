@@ -12,13 +12,19 @@ std::unordered_set<std::uint64_t> unique_lines(const Instruction& inst) {
 }
 }
 
-int L1Cache::latency(const Instruction& inst, const Dram& dram) const {
+int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const {
     if (inst.kind != 'M') return 1;
     if (!inst.grouped || inst.addresses.empty()) return 3;
     int cycles = 0;
-    for (auto line : unique_lines(inst))
-        // A miss also pays 4 cycles to the memory partition and 4 cycles back.
-        cycles += lines_.count(line) ? 3 : dram.latency(line) + 8;
+    for (auto line : unique_lines(inst)) {
+        if (lines_.count(line)) {
+            cycles += 3;
+            continue;
+        }
+        // A miss pays 4 cycles to the memory partition, 8 cycles in L2, and 4 cycles back.
+        // An L2 miss also pays the DRAM latency for that line.
+        cycles += 16 + (l2.contains(line) ? 0 : dram.latency(line));
+    }
     return cycles;
 }
 
@@ -33,10 +39,13 @@ void L1Cache::touch(std::uint64_t line) {
     lines_[line] = lru_.begin();
 }
 
-void L1Cache::install(const Instruction& inst, Dram& dram) {
+void L1Cache::install(const Instruction& inst, L2Cache& l2, Dram& dram) {
     if (inst.kind != 'M' || !inst.grouped) return;
     for (auto line : unique_lines(inst)) {
-        if (!lines_.count(line)) dram.access(line);
+        if (!lines_.count(line)) {
+            if (!l2.contains(line)) dram.access(line);
+            l2.install(line);
+        }
         touch(line);
     }
 }

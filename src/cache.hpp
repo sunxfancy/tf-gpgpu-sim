@@ -2,17 +2,18 @@
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
 #include "dram.hpp"
+#include "l2.hpp"
 #include "trace.hpp"
 #include <cstdint>
 #include <list>
 #include <unordered_map>
 
 // Fully associative L1 with 4 lines of 128 bytes. A hit costs 3 cycles per
-// line. A miss pays the DRAM latency for that line and installs the line.
+// line. A miss checks the shared L2, then DRAM, and installs the line.
 class L1Cache {
 public:
-    int latency(const Instruction& inst, const Dram& dram) const;
-    void install(const Instruction& inst, Dram& dram);
+    int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const;
+    void install(const Instruction& inst, L2Cache& l2, Dram& dram);
 
 private:
     static constexpr int kLines = 4;
