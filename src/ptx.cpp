@@ -236,6 +236,32 @@ void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, co
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads);
+
+bool take_operand_mod(std::string& text, bool& negate, bool& absolute) {
+    negate = false;
+    absolute = false;
+    if (text.size() >= 3 && text.front() == '|' && text.back() == '|') {
+        absolute = true;
+        text = text.substr(1, text.size() - 2);
+    }
+    if (text.size() >= 2 && text.front() == '-' &&
+        (text[1] == '%' || text[1] == '|' || text[1] == 's' || text[1] == 'g' || text[1] == 'l' || text[1] == 'c')) {
+        negate = true;
+        text.erase(text.begin());
+        if (text.size() >= 3 && text.front() == '|' && text.back() == '|') {
+            absolute = true;
+            text = text.substr(1, text.size() - 2);
+        }
+    }
+    return negate || absolute;
+}
+
+std::string operand_register(std::string text) {
+    bool negate = false, absolute = false;
+    take_operand_mod(text, negate, absolute);
+    return text;
+}
+
 const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
 bool ftz_active = false;
 
@@ -471,6 +497,13 @@ double nearest_even(double value) {
 }
 
 double double_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    bool negate = false, absolute = false;
+    if (take_operand_mod(text, negate, absolute)) {
+        double value = double_operand(thread, text, tid, threads);
+        if (absolute) value = std::fabs(value);
+        if (negate) value = -value;
+        return value;
+    }
     if (ptxplus_memory(text)) return bits_double(ptxplus_load(thread, text, tid));
     if (!text.empty() && (text[0] == '%' || special_reg(text)))
         return bits_double(operand(thread, text, tid, threads));
@@ -483,6 +516,13 @@ double double_operand(const Thread& thread, std::string text, unsigned tid, unsi
 }
 
 float float_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    bool negate = false, absolute = false;
+    if (take_operand_mod(text, negate, absolute)) {
+        float value = float_operand(thread, text, tid, threads);
+        if (absolute) value = std::fabs(value);
+        if (negate) value = -value;
+        return ftz_active ? flush_f32(value) : value;
+    }
     if (ptxplus_memory(text)) {
         float value = bits_float(ptxplus_load(thread, text, tid));
         return ftz_active ? flush_f32(value) : value;
@@ -508,6 +548,21 @@ float half_operand(const Thread& thread, std::string text, unsigned tid, unsigne
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    bool negate = false, absolute = false;
+    if (take_operand_mod(text, negate, absolute)) {
+        auto value = operand(thread, text, tid, threads);
+        if (absolute) {
+            if ((value >> 32) == 0 || (value >> 32) == 0xffffffffu) {
+                auto narrowed = static_cast<std::int32_t>(value);
+                value = static_cast<std::uint32_t>(narrowed < 0 ? -narrowed : narrowed);
+            } else {
+                auto signed_value = static_cast<std::int64_t>(value);
+                if (signed_value < 0) value = static_cast<std::uint64_t>(-signed_value);
+            }
+        }
+        if (negate) value = static_cast<std::uint64_t>(-static_cast<std::int64_t>(value));
+        return value;
+    }
     if (ptxplus_memory(text)) return ptxplus_load(thread, text, tid);
     if (text == "%tid.x") return tid % thread.ntid_x;
     if (text == "%tid.y") return (tid / thread.ntid_x) % thread.ntid_y;
@@ -6738,7 +6793,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     inst.src.push_back(reg_id(address_base(address_text)));
                 for (const auto& reg : regs) {
                     if (load) inst.dest.push_back(reg_id(reg));
-                    else inst.src.push_back(reg_id(reg));
+                    else {
+                        auto name = operand_register(reg);
+                        if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
+                    }
                 }
                 auto& space = local_space ? local : shared_space ? shared : const_space ? constant : memory;
                 for (unsigned tid : active) {
@@ -6758,7 +6816,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 local_space ? "PTX load from uninitialized local address"
                                             : "PTX load from uninitialized address");
                         } else {
-                            auto value = read_reg(state[tid], regs[lane]);
+                            auto value = operand(state[tid], regs[lane], tid, threads);
                             if (elem < 8) value = static_cast<std::uint32_t>(value) & ((elem == 4) ? 0xffffffffu : (elem == 2 ? 0xffffu : 0xffu));
                             store_bytes(space, at, value, elem);
                         }
@@ -6796,8 +6854,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.width = wide ? 8 : 4;
                 if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
                     inst.src.push_back(reg_id(address_base(address_text)));
-                if (cas) inst.src.push_back(reg_id(compare_text));
-                inst.src.push_back(reg_id(value_text));
+                if (cas) {
+                    auto name = operand_register(compare_text);
+                    if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
+                }
+                {
+                    auto name = operand_register(value_text);
+                    if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
+                }
                 if (!dest.empty()) inst.dest = {reg_id(dest)};
                 auto& space = local_atom ? shared : memory;
                 for (unsigned tid : active) {
@@ -6806,14 +6870,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     inst.addresses.push_back(address);
                     const unsigned width = wide ? 8 : 4;
                     auto old = load_bytes(space, address, width, false, "PTX atomic on uninitialized address");
-                    auto value = read_reg(state[tid], value_text);
+                    auto value = operand(state[tid], value_text, tid, threads);
                     if (!wide) {
                         old = static_cast<std::uint32_t>(old);
                         value = static_cast<std::uint32_t>(value);
                     }
                     auto updated = old;
                     if (cas) {
-                        auto compare = read_reg(state[tid], compare_text);
+                        auto compare = operand(state[tid], compare_text, tid, threads);
                         if (!wide) compare = static_cast<std::uint32_t>(compare);
                         if (old == compare) updated = value;
                     } else if (opcode.find(".add.") != std::string::npos && opcode.find(".f32") != std::string::npos) {

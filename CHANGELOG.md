@@ -189,6 +189,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute the cuobjdump special-function spellings `sin.f32`, `cos.f32`, `rcp.f32`, and the `.half` forms of `mov`, `add`, `mul`, `rcp`, and `mul24`.
 - Execute cuobjdump conversion forms, including `cvt.rz` and `cvt.rn` to integers, `cvt.f32.s32`, and same-width signed and unsigned integer conversions.
 - Accept brace register lists with or without spaces, `mov.s32`, and identity conversions `cvt.u32.u32`, `cvt.s32.s32`, and `cvt.b32.b32`.
+- Accept negated and absolute-value source operands, and immediate values as store and atomic sources.
 
 ### Added
 
