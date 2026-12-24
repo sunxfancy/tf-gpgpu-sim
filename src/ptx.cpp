@@ -218,12 +218,13 @@ bool label_line(const std::string& line, std::string& name, std::string& rest) {
 }
 }
 
-std::vector<WarpTrace> run_ptx(const std::string& path) {
+std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
     unsigned grid_x = 1, grid_y = 1, grid_z = 1;
     ByteSpace memory;
+    if (launch && launch->memory) memory = launch->memory->global;
     ByteSpace shared;
     ByteSpace constant;
     ByteSpace local;
@@ -320,6 +321,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 program.push_back(line);
             }
         }
+    }
+    if (launch && launch->set_threads) {
+        ntid_x = launch->threads[0];
+        ntid_y = launch->threads[1];
+        ntid_z = launch->threads[2];
+    }
+    if (launch && launch->set_grid) {
+        grid_x = launch->grid[0];
+        grid_y = launch->grid[1];
+        grid_z = launch->grid[2];
+    }
+    if (launch) {
+        for (const auto& param : launch->params) params[param.first] = param.second;
     }
     unsigned threads = ntid_x * ntid_y * ntid_z;
     unsigned grid = grid_x * grid_y * grid_z;
@@ -930,5 +944,6 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
         if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
             throw std::runtime_error("PTX result mismatch");
     }
+    if (launch && launch->memory) launch->memory->global = std::move(memory);
     return launched;
 }

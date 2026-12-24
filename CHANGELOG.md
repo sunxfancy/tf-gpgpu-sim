@@ -43,6 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute or, not, negate, select, high multiply, arithmetic shift, and extra compares.
 - Make PTX memory byte-addressable and execute 8-bit, 16-bit, signed, and vector loads and stores.
 - Load SM count, CTA capacity, MSHR count, cache sizes, and DRAM banks from `--config`.
+- Add a `.launch` runtime that allocates device memory, launches PTX, and checks readback.
 
 ### Added
 

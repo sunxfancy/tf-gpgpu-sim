@@ -2,8 +2,25 @@
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
 #include "trace.hpp"
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+// Device memory that survives across kernel launches.
+struct PtxMemory {
+    std::unordered_map<std::uint64_t, std::uint8_t> global;
+};
+
+// Optional launch overrides. A missing field keeps the value from the PTX file.
+struct PtxLaunch {
+    bool set_threads = false;
+    bool set_grid = false;
+    unsigned threads[3] = {1, 1, 1};
+    unsigned grid[3] = {1, 1, 1};
+    std::unordered_map<std::string, std::uint64_t> params;
+    PtxMemory* memory = nullptr;
+};
 
 // Execute the documented PTX subset and return the dynamic warp trace.
 // Supported instructions: mov.u32, mov.u64, mov.f32, cvt.f32.u32, cvt.u32.f32,
@@ -23,4 +40,4 @@
 // call, call.uni, ret, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
 // Special registers: %tid.x, %ntid.x, %ctaid.x, %nctaid.x.
-std::vector<WarpTrace> run_ptx(const std::string& path);
+std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch = nullptr);
