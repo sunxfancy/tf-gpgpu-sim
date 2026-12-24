@@ -25,9 +25,9 @@ Cycles start at zero. Inputs are the current cycle, next instruction class per w
 6. Coalesced lines look up a 4-line fully associative L1. A hit costs 3 cycles per line. A miss then crosses the interconnect and one of 4 DRAM banks: 4 cycles out, 4 cycles back, 10 cycles if the row is already open, or 30 cycles to open a different row. A `.trace` memory instruction has no addresses and still occupies the slot for 3 cycles.
 7. Shared memory uses 32 banks of 4-byte words. Latency is the largest number of distinct addresses in one bank, and at least 1 cycle. Threads that touch the same address broadcast and count once. Shared accesses do not occupy the global memory slot.
 8. `bar.sync` holds a warp until every unfinished warp in the same CTA has reached the same barrier. The barrier itself takes 1 cycle.
-9. Grouped traces and PTX use one SM scheduler. Each cycle it issues at most one ready warp, in round-robin order. A plain `.trace` still lets every ready warp issue in the same cycle.
+9. Grouped traces and PTX use two SMs. Each SM issues at most one ready warp per cycle, in round-robin order, and keeps its own L1 and memory slot. Each SM admits one CTA at a time. Extra CTAs wait until an SM frees its slot. A plain `.trace` still lets every ready warp issue in the same cycle and shares one memory slot.
 
-If two warps request memory at cycle 0, the winner occupies the slot until cycle 3. The other warp can issue at cycle 3. All CTAs are treated as resident together. CTA coordinates and warp IDs identify input groups and do not determine physical SM placement.
+If two warps on the same SM request memory at cycle 0, the first warp occupies that SM's slot. Warps on different SMs may each issue a memory request in the same cycle.
 
 ## Trace compatibility
 
@@ -37,7 +37,7 @@ The entry point accepts one file. Decompress compressed inputs first. Multi-kern
 
 ## Validation and performance plan
 
-The CTest cases passed on this Linux x64 host with GCC and the TensorFlow 2.10 CPU SDK. The synthetic grouped fixture contains two CTAs and exercises all three address encodings. It reports `cycles=44 issued=5 warps=2`. With `--verify`, both implementations receive identical inputs and their outputs are compared every cycle. Interoperability with real NVBit traces, cycle correlation with Accel-Sim or hardware, and R9700 performance remain unverified. [Grouped fixture](../examples/contention.traceg) · [Test definitions](../CMakeLists.txt)
+The CTest cases passed on this Linux x64 host with GCC and the TensorFlow 2.10 CPU SDK. The synthetic grouped fixture contains two CTAs and exercises all three address encodings. It reports `cycles=42 issued=5 warps=2`. With `--verify`, both implementations receive identical inputs and their outputs are compared every cycle. Interoperability with real NVBit traces, cycle correlation with Accel-Sim or hardware, and R9700 performance remain unverified. [Grouped fixture](../examples/contention.traceg) · [Test definitions](../CMakeLists.txt)
 
 The host currently calls SessionRun once per cycle and reads back state. The next experiment should compare dynamic instruction counts and per-warp order on the same real trace, then measure single-instance latency and multi-configuration throughput separately. If host dispatch dominates, move multiple cycles into the graph. If arbitration dominates, implement a custom GPU operation behind the same input/output contract. CUDA is an option on NVIDIA. The R9700 path requires validation of the TensorFlow/ROCm and HIP custom-op toolchain. Whole-region XLA compilation also needs a suitable lowering or custom call. [TensorFlow custom ops](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom calls](https://openxla.org/xla/custom_call)
 

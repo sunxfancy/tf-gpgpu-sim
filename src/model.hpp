@@ -11,10 +11,12 @@ int opcode_from_kind(char kind);
 // opcode[i]: 0 exhausted, 1 compute, 2 global memory, 3 shared memory, 4 barrier.
 // Ready compute and barrier warps issue together and become ready at cycle + 1.
 // Ready shared-memory warps issue together and become ready at cycle + mem_latency[i].
-// Ready global-memory requests arbitrate by ascending warp index. The winner and the
-// memory slot both become ready at cycle + mem_latency[i] when memory_free <= cycle.
+// Ready global-memory requests arbitrate by ascending warp index within one SM.
+// The winner and that SM's slot both become ready at cycle + mem_latency[i]
+// when memory_free[i] <= cycle. memory_free and sm are indexed by warp.
 Step scalar_step(int cycle,
                  const std::vector<int>& opcode,
                  const std::vector<int>& ready,
-                 int memory_free,
-                 const std::vector<int>& mem_latency);
+                 const std::vector<int>& memory_free,
+                 const std::vector<int>& mem_latency,
+                 const std::vector<int>& sm);

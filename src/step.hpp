@@ -6,5 +6,5 @@
 struct Step {
     std::vector<int> issued;
     std::vector<int> ready;
-    int memory_free;
+    std::vector<int> memory_free;
 };
