@@ -4433,6 +4433,117 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         state[base + lane].reg[dest[i]] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(sum)));
                     }
                 }
+            } else if ((opcode.rfind("mma.sp.sync.aligned.m16n8k128.row.col.kind::mxf4", 0) == 0 ||
+                        opcode.rfind("mma.sp::ordered_metadata.sync.aligned.m16n8k128.row.col.kind::mxf4", 0) == 0) &&
+                       opcode.find(".block_scale") != std::string::npos &&
+                       opcode.find(".e2m1.e2m1.f32.") != std::string::npos &&
+                       opcode.size() >= 6 &&
+                       (opcode.compare(opcode.size() - 6, 6, ".ue8m0") == 0 ||
+                        opcode.compare(opcode.size() - 6, 6, ".ue4m3") == 0)) {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool nv = opcode.find(".kind::mxf4nvf4.") != std::string::npos;
+                const bool plain = opcode.find(".kind::mxf4.") != std::string::npos;
+                if (nv == plain) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool scale4 = opcode.find(".scale_vec::4X.") != std::string::npos;
+                const bool scale2 = opcode.find(".scale_vec::2X.") != std::string::npos ||
+                                    (plain && opcode.find(".scale_vec::") == std::string::npos);
+                const bool ue4 = opcode.compare(opcode.size() - 6, 6, ".ue4m3") == 0;
+                if ((!scale2 && !scale4) || (scale2 && scale4) || (plain && (scale4 || ue4)) ||
+                    (nv && opcode.find(".scale_vec::") == std::string::npos) || (ue4 && !scale4))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                auto clean = [](std::string text) {
+                    std::string out;
+                    for (char ch : text)
+                        if (ch != '{' && ch != '}' && ch != ',') out.push_back(ch);
+                    return out;
+                };
+                std::string meta, selector_text, scale_a, byte_a, thread_a, scale_b, byte_b, thread_b;
+                next(meta); next(selector_text);
+                next(scale_a); next(byte_a); next(thread_a); next(scale_b); next(byte_b); next(thread_b);
+                if (number(selector_text) != 0) throw std::runtime_error("invalid sparse mma selector");
+                const unsigned byte_id_a = static_cast<unsigned>(number(clean(byte_a)));
+                const unsigned thread_id_a = static_cast<unsigned>(number(clean(thread_a)));
+                const unsigned byte_id_b = static_cast<unsigned>(number(clean(byte_b)));
+                const unsigned thread_id_b = static_cast<unsigned>(number(clean(thread_b)));
+                const unsigned chunks = scale4 ? 4u : 2u;
+                if (thread_id_a > 1 || thread_id_b > 3 ||
+                    (scale4 && (byte_id_a != 0 || byte_id_b != 0)) ||
+                    (scale2 && ((byte_id_a != 0 && byte_id_a != 2) || (byte_id_b != 0 && byte_id_b != 2))))
+                    throw std::runtime_error("invalid mma scale selector");
+                if (dest.size() != 4 || cf.size() != 4 || af.size() != 4 || bf.size() != 4)
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                if (!meta.empty() && meta[0] == '%') inst.src.push_back(reg_id(meta));
+                if (!scale_a.empty() && scale_a[0] == '%') inst.src.push_back(reg_id(scale_a));
+                if (!scale_b.empty() && scale_b[0] == '%') inst.src.push_back(reg_id(scale_b));
+                unsigned base = active.front() - (active.front() % 32);
+                auto element = [&](unsigned lane, const std::string& reg, unsigned index) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return e2m1_to_float((bits >> (4 * index)) & 0xfu);
+                };
+                auto index_of = [&](unsigned group, unsigned row, unsigned chunk_col, unsigned which) {
+                    unsigned tid = group * 4 + (chunk_col >= 64 ? 2u : 0u) + (row >= 8 ? 1u : 0u);
+                    unsigned local = (chunk_col % 64) / 8;
+                    auto bits = static_cast<std::uint32_t>(state[base + tid].reg[meta]);
+                    return (bits >> (local * 4 + which * 2)) & 3u;
+                };
+                auto scale_value = [&](unsigned lane, const std::string& reg, unsigned byte) {
+                    auto bits = static_cast<std::uint32_t>(operand(state[base + lane], reg, base + lane, threads));
+                    auto raw = static_cast<std::uint8_t>((bits >> (8 * byte)) & 0xffu);
+                    return ue4 ? ue4m3_to_float(raw) : ue8m0_to_float(raw);
+                };
+                float a[16][128] = {};
+                float b[128][8] = {};
+                float scale_a_row[16][4] = {};
+                float scale_b_col[4][8] = {};
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 32; ++i) {
+                        unsigned row = (i < 8 || (i >= 16 && i < 24)) ? group : group + 8;
+                        unsigned first = tidg * 16 + (i >= 16 ? 64u : 0u);
+                        unsigned chunk_col = first + ((i & 7u) / 4u) * 8;
+                        unsigned pair = index_of(group, row, chunk_col, (i & 3u) / 2u);
+                        unsigned column = chunk_col + pair * 2 + (i & 1u);
+                        a[row][column] = element(lane, af[i / 8], i & 7);
+                    }
+                    for (unsigned i = 0; i < 32; ++i) {
+                        unsigned row = tidg * 8 + (i & 7) + (i / 8) * 32;
+                        b[row][group] = element(lane, bf[i / 8], i & 7);
+                    }
+                    const bool owns_a = thread_id_a == 0 ? tidg < 2 : tidg >= 2;
+                    if (owns_a) {
+                        unsigned row = group + (tidg & 1u) * 8;
+                        for (unsigned chunk = 0; chunk < chunks; ++chunk)
+                            scale_a_row[row][chunk] = scale_value(lane, scale_a, byte_id_a + chunk);
+                    }
+                    if (tidg == thread_id_b) {
+                        for (unsigned chunk = 0; chunk < chunks; ++chunk)
+                            scale_b_col[chunk][group] = scale_value(lane, scale_b, byte_id_b + chunk);
+                    }
+                }
+                const unsigned chunk_k = 128u / chunks;
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        for (unsigned k = 0; k < 128; ++k) {
+                            unsigned chunk = k / chunk_k;
+                            sum = std::fma(a[row][k] * scale_a_row[row][chunk],
+                                           b[k][col] * scale_b_col[chunk][col], sum);
+                        }
+                        state[base + lane].reg[dest[i]] = float_bits(sum);
+                    }
+                }
             } else if ((opcode.rfind("mma.sp.sync.aligned.m16n8k64.row.col.kind::mxf8f6f4.block_scale", 0) == 0 ||
                         opcode.rfind("mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.kind::mxf8f6f4.block_scale", 0) == 0) &&
                        opcode.size() >= 6 && opcode.compare(opcode.size() - 6, 6, ".ue8m0") == 0) {
