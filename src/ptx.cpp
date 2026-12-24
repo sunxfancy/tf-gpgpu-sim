@@ -515,7 +515,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
     std::unordered_map<std::uint64_t, std::uint64_t> surface;
     unsigned tex_width = 0;
+    unsigned tex_height = 0;
     unsigned surf_width = 0;
+    unsigned surf_height = 0;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
@@ -555,6 +557,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             store_bytes(memory, number(address), stored, word_width(stored));
         } else if (line.rfind("// gpusim.texwidth ", 0) == 0) {
             tex_width = static_cast<unsigned>(number(trim(line.substr(19))));
+        } else if (line.rfind("// gpusim.texheight ", 0) == 0) {
+            tex_height = static_cast<unsigned>(number(trim(line.substr(20))));
         } else if (line.rfind("// gpusim.tex2 ", 0) == 0) {
             std::istringstream in(line.substr(15));
             std::string x, y, value;
@@ -563,6 +567,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             texture[number(y) * tex_width + number(x)] = number(value);
         } else if (line.rfind("// gpusim.surfwidth ", 0) == 0) {
             surf_width = static_cast<unsigned>(number(trim(line.substr(20))));
+        } else if (line.rfind("// gpusim.surfheight ", 0) == 0) {
+            surf_height = static_cast<unsigned>(number(trim(line.substr(21))));
         } else if (line.rfind("// gpusim.surf2 ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string x, y, value;
@@ -1697,6 +1703,70 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else {
                         surface[index] = operand(state[tid], value_text, tid, threads);
                     }
+                }
+            } else if (opcode.rfind("suq.", 0) == 0 || opcode.rfind("txq.", 0) == 0) {
+                const bool surface_query = opcode.rfind("suq.", 0) == 0;
+                if (opcode.size() < 8 || opcode.compare(opcode.size() - 4, 4, ".b32") != 0)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::string query = opcode.substr(4, opcode.size() - 8);
+                const bool level = query.rfind("level.", 0) == 0;
+                if (level) query = query.substr(6);
+                if (surface_query && level) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                next(a);
+                next(b);
+                std::string lod_text;
+                if (level) next(lod_text);
+                if (b.size() < 3 || b.front() != '[' || b.back() != ']')
+                    throw std::runtime_error("invalid PTX query operand");
+                inst.kind = 'A';
+                inst.dest = {reg_id(a)};
+                auto ref = b.substr(1, b.size() - 2);
+                if (!ref.empty() && ref[0] == '%') inst.src.push_back(reg_id(ref));
+                if (!lod_text.empty() && lod_text[0] == '%') inst.src.push_back(reg_id(lod_text));
+                const auto& elems = surface_query ? surface : texture;
+                unsigned width = surface_query ? surf_width : tex_width;
+                unsigned height = surface_query ? surf_height : tex_height;
+                if (!width) {
+                    for (const auto& item : elems) width = std::max(width, static_cast<unsigned>(item.first) + 1u);
+                }
+                if (!height) {
+                    if (!width) height = 0;
+                    else if (!(surface_query ? surf_width : tex_width)) height = elems.empty() ? 0u : 1u;
+                    else {
+                        for (const auto& item : elems)
+                            height = std::max(height, static_cast<unsigned>(item.first / width) + 1u);
+                    }
+                }
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    unsigned lod = level ? static_cast<unsigned>(operand(state[tid], lod_text, tid, threads)) : 0u;
+                    std::uint32_t value = 0;
+                    if (query == "width") value = lod ? 0u : width;
+                    else if (query == "height") value = lod ? 0u : height;
+                    else if (query == "depth") value = lod ? 0u : 1u;
+                    else if (level) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    else if (query == "channel_data_type") value = 3;
+                    else if (query == "channel_order") value = 0;
+                    else if (query == "array_size" || query == "num_mipmap_levels" || query == "num_samples") value = 0;
+                    else if (query == "memory_layout") {
+                        if (!surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                        value = 1;
+                    } else if (query == "normalized_coords") {
+                        if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                        value = 0;
+                    } else if (query == "force_unnormalized_coords") {
+                        if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                        value = 1;
+                    } else if (query == "filter_mode") {
+                        if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                        value = 0;
+                    } else if (query == "addr_mode_0" || query == "addr_mode_1" || query == "addr_mode_2") {
+                        if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                        value = 3;
+                    } else {
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                    state[tid].reg[a] = value;
                 }
             } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32") {
                 next(a); next(b);

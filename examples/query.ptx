@@ -1,0 +1,56 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.tex2 0 0 5
+// gpusim.tex2 1 0 6
+// gpusim.tex2 0 1 7
+// gpusim.tex2 1 1 8
+// gpusim.surfwidth 2
+// gpusim.surf2 0 0 11
+// gpusim.surf2 1 1 13
+// gpusim.expect 0x1900 2
+// gpusim.expect 0x1904 2
+// gpusim.expect 0x1908 1
+// gpusim.expect 0x190c 3
+// gpusim.expect 0x1910 0
+// gpusim.expect 0x1914 2
+// gpusim.expect 0x1918 2
+// gpusim.expect 0x191c 1
+// gpusim.expect 0x1920 0
+
+.visible .entry query_attrs()
+{
+    .reg .u32 %r<10>;
+    .reg .u64 %rd<2>;
+    txq.width.b32 %r1, [tex];
+    txq.height.b32 %r2, [tex];
+    txq.depth.b32 %r3, [tex];
+    txq.channel_data_type.b32 %r4, [tex];
+    txq.level.width.b32 %r5, [tex], 1;
+    suq.width.b32 %r6, [surf];
+    suq.height.b32 %r7, [surf];
+    suq.memory_layout.b32 %r8, [surf];
+    suq.array_size.b32 %r9, [surf];
+    mov.u64 %rd1, 0x1900;
+    st.global.u32 [%rd1], %r1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r8;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r9;
+    exit;
+}
