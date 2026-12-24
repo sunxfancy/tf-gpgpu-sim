@@ -67,12 +67,18 @@ int instruction_energy(char kind) {
     throw std::runtime_error("invalid instruction kind");
 }
 
+bool special_function(const std::string& opcode) {
+    return opcode == "div.u32" || opcode == "div.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
+           opcode == "div.f32" || opcode == "div.f64";
+}
+
 int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,
                    const TexCache& texture, const L2Cache& l2, const Dram& dram, const Interconnect& xbar) {
     if (inst.kind == 'S') return shared_latency(inst);
     if (inst.kind == 'B') return 1;
     if (inst.kind == 'C') return constant.latency(inst, dram, xbar);
     if (inst.kind == 'T') return texture.latency(inst, dram, xbar);
+    if (inst.kind == 'A') return special_function(inst.opcode) ? 4 : 1;
     return cache.latency(inst, l2, dram, xbar);
 }
 

@@ -56,6 +56,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Resolve constant symbols, register-plus-offset addresses, and more parameter loads.
 - Queue L1, constant, texture, and instruction-cache misses on one shared interconnect.
 - Queue L2 lookups per bank so a later lookup waits for that bank.
+- Give division and remainder a 4-cycle special-function latency.
 
 ### Added
 

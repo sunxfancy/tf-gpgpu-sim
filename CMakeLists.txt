@@ -117,6 +117,8 @@ add_test(NAME addr COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/addr.ptx
 set_tests_properties(addr PROPERTIES PASS_REGULAR_EXPRESSION "cycles=93 issued=9 warps=1")
 add_test(NAME l2_bank COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/l2bank.traceg" --verify --config "${CMAKE_CURRENT_SOURCE_DIR}/examples/l2-bank.config")
 set_tests_properties(l2_bank PROPERTIES PASS_REGULAR_EXPRESSION "cycles=51 issued=4 warps=2")
+add_test(NAME sfu COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/sfu.ptx" --verify)
+set_tests_properties(sfu PROPERTIES PASS_REGULAR_EXPRESSION "cycles=53 issued=6 warps=1")
 
 if(UNIX)
   if(APPLE)
