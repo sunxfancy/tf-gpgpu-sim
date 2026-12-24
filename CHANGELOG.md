@@ -185,6 +185,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accept PTXPlus `l0[]` local operands, dual predicate destinations, and inverted plain predicates.
 - Load `.const` declarations with initializers, including a second constant bank, and read `%halfclock`.
 - Call device functions with parameter arguments and return values.
+- Fetch a texture with the vector form `tex.1d.v4.f32.s32` emitted for cuobjdump TEX.
 
 ### Added
 

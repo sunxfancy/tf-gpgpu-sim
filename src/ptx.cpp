@@ -3329,26 +3329,43 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     state[tid].reg[a] = value;
                 }
-            } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32") {
-                next(a); next(b);
+            } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32" ||
+                       opcode.rfind("tex.1d.v4.", 0) == 0 || opcode.rfind("tex.2d.v4.", 0) == 0) {
+                const bool vector_tex = opcode.find(".v4.") != std::string::npos;
+                const bool two_d = opcode.find(".2d.") != std::string::npos;
+                const bool float_tex = opcode.find(".f32.") != std::string::npos ||
+                                       (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0);
+                std::vector<std::string> dests, coords;
                 std::string y_text;
-                if (opcode == "tex.2d.u32") next(y_text);
+                if (vector_tex) {
+                    parse_list(dests);
+                    next(b);
+                    parse_list(coords);
+                    if (dests.empty() || coords.empty()) throw std::runtime_error("invalid PTX texture operand");
+                    a = dests.front();
+                    b = coords.front();
+                    if (two_d && coords.size() > 1) y_text = coords[1];
+                } else {
+                    next(a); next(b);
+                    if (two_d) next(y_text);
+                }
                 inst.kind = 'T';
                 inst.width = 4;
-                inst.dest = {reg_id(a)};
+                if (!a.empty() && a != "_" && a[0] == '%') inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto index = operand(state[tid], b, tid, threads);
-                    if (opcode == "tex.2d.u32") {
+                    if (two_d) {
                         if (!tex_width) throw std::runtime_error("tex.2d needs gpusim.texwidth");
                         index = operand(state[tid], y_text, tid, threads) * tex_width + index;
                     }
                     inst.addresses.push_back(index * 4);
                     auto found = texture.find(index);
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
-                    state[tid].reg[a] = found->second;
+                    if (!a.empty() && a != "_")
+                        state[tid].reg[a] = float_tex ? float_bits(static_cast<float>(found->second)) : found->second;
                 }
             } else if (opcode == "cvt.rna.tf32.f32") {
                 next(a); next(b);

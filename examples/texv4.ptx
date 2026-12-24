@@ -1,0 +1,18 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.tex 0 11
+// gpusim.tex 1 13
+// gpusim.expect 0x3100 0x41500000
+
+.visible .entry tex_vector()
+{
+    .reg .u32 %r<3>;
+    .reg .f32 %f<2>;
+    mov.u32 %r1, 1;
+    tex.1d.v4.f32.s32 {%f1, _, _, _}, tex, {%r1, _, _, _};
+    st.global.f32 [0x3100], %f1;
+    exit;
+}
