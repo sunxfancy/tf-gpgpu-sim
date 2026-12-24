@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
+
 ### Added
 
 - BSD 3-Clause license, third-party notices, and community health files.

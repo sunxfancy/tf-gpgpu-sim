@@ -7,7 +7,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/FetchTensorFlow.cmake")
 find_path(TF_INCLUDE tensorflow/c/c_api.h HINTS "${TENSORFLOW_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
 find_library(TF_LIBRARY tensorflow HINTS "${TENSORFLOW_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 
-add_executable(gpusim src/main.cpp src/graph.cpp src/traceg.cpp)
+add_executable(gpusim src/main.cpp src/graph.cpp src/model.cpp src/trace.cpp src/traceg.cpp)
 target_compile_features(gpusim PRIVATE cxx_std_17)
 target_include_directories(gpusim PRIVATE "${TF_INCLUDE}")
 target_link_libraries(gpusim PRIVATE "${TF_LIBRARY}")
