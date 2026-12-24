@@ -39,6 +39,11 @@ SimConfig load_config(const std::string& path) {
         else if (key == "reg_banks") config.reg_banks = integer(key, value, false);
         else if (key == "icache_lines") config.icache_lines = integer(key, value, true);
         else if (key == "leakage") config.leakage = integer(key, value, true);
+        else if (key == "scheduler") {
+            if (value != "rr" && value != "gto")
+                throw std::runtime_error("invalid config value for scheduler");
+            config.scheduler = value;
+        }
         else throw std::runtime_error("unknown config key " + key);
     }
     return config;

@@ -176,6 +176,8 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     Interconnect xbar;
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
     std::vector<int> last_issued(sms, -1);
+    std::vector<int> issued_at(n, -1);
+    const bool greedy = config.scheduler == "gto";
     std::vector<int> occupied(sms, 0);
     std::vector<int> slot(sms, 0);
     std::vector<std::vector<int>> mshr(sms);
@@ -283,22 +285,45 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                 }
             }
         }
-        // Each SM issues at most one ready warp per cycle, round-robin.
-        // Plain traces keep the earlier rule that every ready warp may issue.
+        // Each SM issues at most one ready warp per cycle.
+        // Round-robin rotates after the last issued warp. Greedy-then-oldest
+        // keeps that warp while it can issue, then takes the warp that has
+        // waited longest. Plain traces keep the earlier rule that every
+        // ready warp may issue.
         if (grouped) {
             std::vector<int> chosen(sms, -1);
+            auto eligible = [&](int i, int s) {
+                if (warp_sm[i] != s || !opcode[i] || cycle < ready[i]) return false;
+                if (opcode[i] == 2 && cycle < free[i]) return false;
+                if (opcode[i] == 2 && caches[s].miss(warps[i].insts[pc[i]]) &&
+                    static_cast<int>(mshr[s].size()) >= kMshr)
+                    return false;
+                return true;
+            };
             for (int s = 0; s < sms; ++s) {
-                for (int step = 1; step <= n; ++step) {
-                    int i = (last_issued[s] + step) % n;
-                    if (warp_sm[i] != s || !opcode[i] || cycle < ready[i]) continue;
-                    if (opcode[i] == 2 && cycle < free[i]) continue;
-                    if (opcode[i] == 2 && caches[s].miss(warps[i].insts[pc[i]]) &&
-                        static_cast<int>(mshr[s].size()) >= kMshr)
-                        continue;
-                    chosen[s] = i;
-                    break;
+                if (greedy) {
+                    int last = last_issued[s];
+                    if (last >= 0 && eligible(last, s)) chosen[s] = last;
+                    else {
+                        for (int i = 0; i < n; ++i) {
+                            if (!eligible(i, s)) continue;
+                            if (chosen[s] < 0 || issued_at[i] < issued_at[chosen[s]] ||
+                                (issued_at[i] == issued_at[chosen[s]] && i < chosen[s]))
+                                chosen[s] = i;
+                        }
+                    }
+                } else {
+                    for (int step = 1; step <= n; ++step) {
+                        int i = (last_issued[s] + step) % n;
+                        if (!eligible(i, s)) continue;
+                        chosen[s] = i;
+                        break;
+                    }
                 }
-                if (chosen[s] >= 0) last_issued[s] = chosen[s];
+                if (chosen[s] >= 0) {
+                    last_issued[s] = chosen[s];
+                    issued_at[chosen[s]] = cycle;
+                }
             }
             for (int i = 0; i < n; ++i) {
                 bool keep = false;

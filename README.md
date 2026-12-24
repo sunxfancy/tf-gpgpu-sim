@@ -32,7 +32,7 @@ ctest --test-dir build --output-on-failure
 
 ## 实现边界
 
-src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。分组 trace 和 PTX 路径包含寄存器记分牌、合并访存、L1、L2、互连、DRAM、共享内存 bank 冲突、CTA 屏障，两个 SM，以及每个 SM 每周期只发射一个 warp、同时只接纳一个 CTA。PTX 只覆盖文档中的子集。warp 内部分支会串行执行两条路径。`.launch` 脚本可以分配设备内存、启动 PTX 并检查读回结果。主机程序可以调用 CUDA 驱动子集来分配内存、拷贝字节、启动 PTX 并读回结果。完整 PTX/SASS、与真实 CUDA 程序的对接和详细功耗模型尚未实现。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
+src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。分组 trace 和 PTX 路径包含寄存器记分牌、合并访存、L1、L2、互连、DRAM、共享内存 bank 冲突、CTA 屏障，两个 SM，以及每个 SM 每周期只发射一个 warp、同时只接纳一个 CTA。默认按轮询调度，配置可以改成贪心再最老。PTX 只覆盖文档中的子集。warp 内部分支会串行执行两条路径。`.launch` 脚本可以分配设备内存、启动 PTX 并检查读回结果。主机程序可以调用 CUDA 驱动子集来分配内存、拷贝字节、启动 PTX 并读回结果。完整 PTX/SASS、与真实 CUDA 程序的对接和详细功耗模型尚未实现。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
 
 
 ## Accel-Sim 输入

@@ -18,6 +18,7 @@ struct SimConfig {
     int reg_banks = 4;
     int icache_lines = 0;
     int leakage = 2;
+    std::string scheduler = "rr";
 };
 
 SimConfig load_config(const std::string& path);
