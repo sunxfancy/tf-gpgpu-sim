@@ -13,6 +13,7 @@ struct SimConfig {
     int l1_assoc = 0;
     int l2_lines = 8;
     int l2_banks = 4;
+    int l2_assoc = 0;
     int const_lines = 4;
     int tex_lines = 4;
     int dram_banks = 4;

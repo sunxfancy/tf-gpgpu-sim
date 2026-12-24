@@ -78,6 +78,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 1D and 2D surface loads and stores through the texture cache.
 - Report register-file, cache, and interconnect activity counts.
 - Make L1 cache associativity configurable.
+- Make L2 cache associativity configurable.
 
 ### Added
 
