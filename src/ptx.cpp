@@ -787,10 +787,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         state[tid].reg[a] = float_bits(opcode == "rcp.approx.f32" ? 1.0f / value : std::sqrt(value));
                     } else {
                         auto value = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                        if (opcode == "clz.b32")
-                            state[tid].reg[a] = value ? static_cast<unsigned>(__builtin_clz(value)) : 32u;
-                        else if (opcode == "popc.b32")
-                            state[tid].reg[a] = static_cast<unsigned>(__builtin_popcount(value));
+                        if (opcode == "clz.b32") {
+                            unsigned zeros = 0;
+                            if (!value) zeros = 32;
+                            else while ((value & 0x80000000u) == 0) {
+                                value <<= 1;
+                                ++zeros;
+                            }
+                            state[tid].reg[a] = zeros;
+                        } else if (opcode == "popc.b32") {
+                            unsigned ones = 0;
+                            for (; value; value &= value - 1) ++ones;
+                            state[tid].reg[a] = ones;
+                        }
                         else {
                             std::uint32_t reversed = 0;
                             for (int bit = 0; bit < 32; ++bit)
