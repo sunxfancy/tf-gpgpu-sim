@@ -2182,6 +2182,116 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 for (unsigned tid : active) state[tid].reg[a] = reduced;
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode.rfind("wmma.load.", 0) == 0 || opcode.rfind("wmma.store.", 0) == 0 ||
+                       opcode.rfind("wmma.mma.", 0) == 0) {
+                if (active.size() != 32) throw std::runtime_error("wmma requires a full warp");
+                const bool load = opcode.rfind("wmma.load.", 0) == 0;
+                const bool store = opcode.rfind("wmma.store.", 0) == 0;
+                const bool shared_space = opcode.find(".shared") != std::string::npos;
+                const bool global_space = opcode.find(".global") != std::string::npos;
+                if ((load || store) && opcode.find(".m16n16k16") == std::string::npos)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (!load && !store && opcode.find(".m16n16k16") == std::string::npos)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                unsigned base = active.front() - (active.front() % 32);
+                auto& space = shared_space || !global_space ? shared : memory;
+                if (load || store) {
+                    std::vector<std::string> regs;
+                    std::string address_text, stride_text;
+                    if (load) {
+                        parse_list(regs);
+                        next(address_text);
+                    } else {
+                        next(address_text);
+                        parse_list(regs);
+                    }
+                    if (in >> stride_text) {
+                        if (!stride_text.empty() && stride_text.back() == ',') stride_text.pop_back();
+                    }
+                    const bool f32 = opcode.find(".f32") != std::string::npos;
+                    const bool matrix_c = opcode.find(".c.") != std::string::npos || opcode.find(".d.") != std::string::npos;
+                    const unsigned expect_regs = matrix_c ? (f32 ? 8u : 4u) : 8u;
+                    if (regs.size() != expect_regs) throw std::runtime_error("invalid wmma fragment");
+                    const bool row = opcode.find(".row") != std::string::npos;
+                    unsigned stride = stride_text.empty() ? 16u : static_cast<unsigned>(number(stride_text));
+                    auto address = address_value(base, address_text);
+                    inst.kind = shared_space || !global_space ? 'S' : 'M';
+                    inst.width = f32 ? 4 : 2;
+                    inst.addresses.push_back(address);
+                    for (const auto& reg : regs) {
+                        if (load) inst.dest.push_back(reg_id(reg));
+                        else inst.src.push_back(reg_id(reg));
+                    }
+                    for (unsigned lane = 0; lane < 32; ++lane) {
+                        unsigned tid = base + lane;
+                        unsigned count = matrix_c ? 8u : 16u;
+                        for (unsigned i = 0; i < count; ++i) {
+                            unsigned linear = (lane * count + i) % 256;
+                            unsigned row_index = linear / 16;
+                            unsigned col_index = linear % 16;
+                            unsigned lead = row ? row_index : col_index;
+                            unsigned follow = row ? col_index : row_index;
+                            auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * (f32 ? 4u : 2u);
+                            if (load) {
+                                if (f32) {
+                                    auto bits = load_bytes(space, at, 4, false, "PTX load from uninitialized address");
+                                    state[tid].reg[regs[i]] = bits;
+                                } else {
+                                    auto bits = load_bytes(space, at, 2, false, "PTX load from uninitialized address");
+                                    auto& slot = state[tid].reg[regs[i / 2]];
+                                    if ((i & 1) == 0) slot = bits;
+                                    else slot |= bits << 16;
+                                }
+                            } else if (lane * count + i < 256) {
+                                if (f32) {
+                                    store_bytes(space, at, state[tid].reg[regs[i]], 4);
+                                } else {
+                                    auto bits = state[tid].reg[regs[i / 2]];
+                                    store_bytes(space, at, (i & 1) ? bits >> 16 : bits, 2);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    std::vector<std::string> dest, af, bf, cf;
+                    parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                    const bool f32 = opcode.find(".f32.f32") != std::string::npos || opcode.rfind(".f32") == opcode.size() - 4;
+                    if (dest.size() != (f32 ? 8u : 4u) || cf.size() != dest.size() || af.size() != 8 || bf.size() != 8)
+                        throw std::runtime_error("invalid wmma fragment");
+                    inst.kind = 'A';
+                    float a[16][16] = {};
+                    float b[16][16] = {};
+                    for (unsigned lane = 0; lane < 32; ++lane) {
+                        for (unsigned i = 0; i < 16; ++i) {
+                            unsigned linear = (lane * 16 + i) % 256;
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[af[i / 2]]);
+                            a[linear / 16][linear % 16] = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                            bits = static_cast<std::uint32_t>(state[base + lane].reg[bf[i / 2]]);
+                            b[linear / 16][linear % 16] = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                        }
+                    }
+                    for (unsigned lane = 0; lane < 32; ++lane) {
+                        for (unsigned i = 0; i < 8; ++i) {
+                            unsigned linear = lane * 8 + i;
+                            unsigned row = linear / 16;
+                            unsigned col = linear % 16;
+                            float sum = 0;
+                            if (f32) sum = bits_float(state[base + lane].reg[cf[i]]);
+                            else {
+                                auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
+                                sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                            }
+                            for (unsigned k = 0; k < 16; ++k) sum += a[row][k] * b[k][col];
+                            if (f32) state[base + lane].reg[dest[i]] = float_bits(sum);
+                            else {
+                                auto& slot = state[base + lane].reg[dest[i / 2]];
+                                auto half = float_to_half(sum);
+                                if ((i & 1) == 0) slot = half;
+                                else slot |= static_cast<std::uint32_t>(half) << 16;
+                            }
+                        }
+                    }
+                }
             } else if (opcode == "cp.async.commit_group" || opcode == "cp.async.wait_group" ||
                        opcode == "cp.async.wait_all") {
                 if (opcode == "cp.async.wait_group") {
