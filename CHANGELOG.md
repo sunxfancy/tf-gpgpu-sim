@@ -184,6 +184,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Initialize PTXPlus `$r0` from the thread index and copy kernel parameters into shared memory.
 - Accept PTXPlus `l0[]` local operands, dual predicate destinations, and inverted plain predicates.
 - Load `.const` declarations with initializers, including a second constant bank, and read `%halfclock`.
+- Call device functions with parameter arguments and return values.
 
 ### Added
 

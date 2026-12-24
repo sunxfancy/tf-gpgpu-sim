@@ -803,6 +803,43 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::uint64_t local_next = 0;
     std::uint64_t const_next = 0;
     std::uint64_t global_next = 0x10000;
+    struct FuncSig {
+        std::string ret;
+        std::vector<std::string> args;
+    };
+    std::unordered_map<std::string, FuncSig> funcs;
+    std::string pending_sig;
+    std::string pending_sig_name;
+    auto finish_sig = [&]() {
+        if (pending_sig_name.empty()) return;
+        FuncSig sig;
+        auto open = pending_sig.find('(');
+        auto name_at = pending_sig.find(pending_sig_name);
+        if (open != std::string::npos && name_at != std::string::npos && open < name_at) {
+            auto close = pending_sig.find(')', open);
+            if (close != std::string::npos) {
+                std::string ret = pending_sig.substr(open, close - open);
+                auto named = ret.find_last_of(" \t");
+                if (named != std::string::npos) sig.ret = ret.substr(named + 1);
+            }
+        }
+        std::size_t pos = 0;
+        bool skipped_ret = sig.ret.empty();
+        while ((pos = pending_sig.find(".param", pos)) != std::string::npos) {
+            auto type_end = pending_sig.find_first_of(" \t", pending_sig.find('.', pos + 6));
+            if (type_end == std::string::npos) break;
+            auto name_start = pending_sig.find_first_not_of(" \t", type_end);
+            if (name_start == std::string::npos) break;
+            auto name_end = pending_sig.find_first_of(" \t,)", name_start);
+            std::string pname = pending_sig.substr(name_start, name_end - name_start);
+            if (!skipped_ret) skipped_ret = true;
+            else if (!pname.empty()) sig.args.push_back(pname);
+            pos = name_end == std::string::npos ? pending_sig.size() : name_end;
+        }
+        funcs[pending_sig_name] = std::move(sig);
+        pending_sig.clear();
+        pending_sig_name.clear();
+    };
     std::string pending_entry;
     std::string pending_targets;
     std::string kernel_name;
@@ -811,7 +848,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         line = trim(line);
         if (line.find('$') != std::string::npos) ptxplus_kernel = true;
         if (line.rfind(".version", 0) == 0 && line.find('+') != std::string::npos) ptxplus_kernel = true;
-        if (line.find(".param") != std::string::npos) note_params(line);
+        if (line.find(".func") == std::string::npos && line.find(".param") != std::string::npos &&
+            (line.find(".entry") != std::string::npos || line.rfind(".param", 0) == 0))
+            note_params(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) {
             std::istringstream in(line.substr(18));
             read_dims(in, ntid_x, ntid_y, ntid_z, "gpusim.threads");
@@ -1005,13 +1044,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
         } else if (line.find(".func") != std::string::npos || line.find(".entry") != std::string::npos) {
             std::string name = line;
-            auto paren = name.find('(');
+            auto paren = name.rfind('(');
             if (paren != std::string::npos) name = name.substr(0, paren);
-            auto space = name.find_last_of(" \t");
+            name = trim(name);
+            auto space = name.find_last_of(" \t)");
             if (space != std::string::npos) name = name.substr(space + 1);
             pending_entry = name;
+            pending_sig_name = name;
+            pending_sig = line;
+            int depth = 0;
+            for (char ch : pending_sig) depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+            if (depth == 0 && pending_sig.find('(') != std::string::npos) finish_sig();
             if (line.find(".entry") != std::string::npos && (!launch || launch->entry.empty()))
                 kernel_name = name;
+        } else if (!pending_sig_name.empty()) {
+            pending_sig += " " + line;
+            int depth = 0;
+            for (char ch : pending_sig) depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
+            if (depth == 0) finish_sig();
         } else if (!line.empty() && (line.rfind(".branchtargets", 0) == 0 ||
                    (line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
                     line != "(" && line != ")" && line != ");"))) {
@@ -1169,6 +1219,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     }
     std::vector<std::size_t> tpc(threads, start_pc);
     std::vector<std::vector<std::size_t>> returns(threads);
+    std::vector<std::vector<std::unordered_map<std::string, std::uint64_t>>> frames(threads);
+    std::vector<std::vector<std::string>> ret_dest(threads);
+    for (unsigned tid = 0; tid < threads; ++tid) frames[tid].push_back({});
     std::vector<std::vector<std::size_t>> breaks(threads);
     std::vector<char> warp_done(warps.size(), 0);
     std::vector<char> signaled_barrier(warps.size(), 0);
@@ -1770,6 +1823,38 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     if (returns[tid].empty()) state[tid].done = true;
                     else {
+                        if (frames[tid].size() > 1) {
+                            auto callee = frames[tid].back();
+                            frames[tid].pop_back();
+                            if (!ret_dest[tid].empty()) {
+                                std::string dest = ret_dest[tid].back();
+                                ret_dest[tid].pop_back();
+                                std::string ret_name;
+                                auto func_at = callee.find("__funcname");
+                                if (func_at != callee.end()) {
+                                    auto sig = funcs.end();
+                                    (void)sig;
+                                }
+                                std::uint64_t value = 0;
+                                bool have = false;
+                                for (const auto& item : callee) {
+                                    if (item.first.rfind("__", 0) == 0) continue;
+                                    value = item.second;
+                                    have = true;
+                                }
+                                // The return parameter is stored under its declared name.
+                                for (const auto& func : funcs) {
+                                    if (!func.second.ret.empty() && callee.count(func.second.ret)) {
+                                        value = callee[func.second.ret];
+                                        have = true;
+                                    }
+                                }
+                                if (have && !dest.empty()) {
+                                    if (dest[0] == '%') state[tid].reg[dest] = value;
+                                    else frames[tid].back()[dest] = value;
+                                }
+                            }
+                        }
                         tpc[tid] = returns[tid].back();
                         returns[tid].pop_back();
                     }
@@ -1777,13 +1862,51 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "call" || opcode == "call.uni" || opcode == "callp" || opcode == "callp.uni") {
                 next(a);
                 if (!a.empty() && a.back() == ';') a.pop_back();
+                std::string ret_name;
+                if (!a.empty() && a.front() == '(') {
+                    ret_name = a.substr(1);
+                    if (!ret_name.empty() && ret_name.back() == ')') ret_name.pop_back();
+                    next(a);
+                }
+                std::vector<std::string> actuals;
+                std::string extra;
+                if (in >> extra) {
+                    if (!extra.empty() && extra.back() == ';') extra.pop_back();
+                    if (!extra.empty() && extra.front() == '(') {
+                        if (extra == "(") next(extra);
+                        else extra.erase(extra.begin());
+                        while (true) {
+                            bool end = !extra.empty() && extra.back() == ')';
+                            if (end) extra.pop_back();
+                            if (!extra.empty()) actuals.push_back(extra);
+                            if (end) break;
+                            next(extra);
+                        }
+                    }
+                }
                 auto found = entries.find(a);
                 if (found == entries.end()) throw std::runtime_error("unknown PTX function " + a);
+                auto sig = funcs.find(a);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) {
                         tpc[tid] = pc + 1;
                         continue;
                     }
+                    std::unordered_map<std::string, std::uint64_t> frame;
+                    if (sig != funcs.end()) {
+                        if (!actuals.empty() && actuals.size() != sig->second.args.size())
+                            throw std::runtime_error("PTX call argument count mismatch");
+                        for (std::size_t i = 0; i < actuals.size() && i < sig->second.args.size(); ++i) {
+                            const auto& actual = actuals[i];
+                            std::uint64_t value = 0;
+                            if (!actual.empty() && actual[0] == '%') value = read_reg(state[tid], actual);
+                            else if (frames[tid].back().count(actual)) value = frames[tid].back()[actual];
+                            else value = number(actual);
+                            frame[sig->second.args[i]] = value;
+                        }
+                    }
+                    frames[tid].push_back(std::move(frame));
+                    ret_dest[tid].push_back(ret_name);
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
                 }
@@ -1954,12 +2077,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode.rfind("st.param.", 0) == 0) {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    frames[tid].back()[param_name(a)] = operand(state[tid], b, tid, threads);
+                }
             } else if (opcode.rfind("ld.param.", 0) == 0) {
                 next(a); next(b);
-                auto found = params.find(param_name(b));
-                if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + param_name(b));
-                for (unsigned tid : active)
-                    if (enabled(tid)) state[tid].reg[a] = found->second;
+                std::string pname = param_name(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto local = frames[tid].back().find(pname);
+                    if (local != frames[tid].back().end() && pname != "__funcname") state[tid].reg[a] = local->second;
+                    else {
+                        auto found = params.find(pname);
+                        if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + pname);
+                        state[tid].reg[a] = found->second;
+                    }
+                }
                 inst.dest = {reg_id(a)};
             } else if (opcode.rfind("set.", 0) == 0 &&
                        (opcode.find(".u32.") != std::string::npos || opcode.find(".s32.") != std::string::npos) &&

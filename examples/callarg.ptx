@@ -1,0 +1,30 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3000 8
+
+.func (.param .b32 retval) bump (
+    .param .b32 input
+)
+{
+    .reg .b32 %r<2>;
+    ld.param.b32 %r1, [input];
+    add.u32 %r1, %r1, 1;
+    st.param.b32 [retval], %r1;
+    ret;
+}
+
+.visible .entry call_with_args()
+{
+    .reg .b32 %r<3>;
+    .param .b32 in;
+    .param .b32 out;
+    mov.u32 %r1, 7;
+    st.param.b32 [in], %r1;
+    call (out), bump, (in);
+    ld.param.b32 %r2, [out];
+    st.global.u32 [0x3000], %r2;
+    exit;
+}
