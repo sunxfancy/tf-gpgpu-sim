@@ -30,7 +30,7 @@
 
 ## Trace 兼容范围
 
-简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mul.wide.u32`、`add.u64`、`add.u32`、`sub.u64`、`and.b32`、`xor.b32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`bra`、`ld.global.u32`、`st.global.u32`、`ld.shared.u32`、`st.shared.u32`、`bar.sync` 和 `exit`。同一 warp 内的分支必须一致。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mul.wide.u32`、`add.u64`、`add.u32`、`sub.u64`、`and.b32`、`xor.b32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`bra`、`ld.global.u32`、`st.global.u32`、`ld.shared.u32`、`st.shared.u32`、`bar.sync` 和 `exit`。同一 warp 内线程走到不同 PC 时，先执行较低的 PC，再执行另一条路径，并在 PC 重新一致后汇合。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
 
 当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
 

@@ -29,7 +29,7 @@ ctest --test-dir build --output-on-failure
 
 ## Implementation scope
 
-src/trace.cpp reads both `.trace` and `.traceg`. src/model.cpp provides the scalar cycle reference. src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. Local verification uses the TensorFlow 2.10 CPU SDK. Grouped traces and the PTX path include a register scoreboard, coalescing, L1, interconnect, DRAM, shared-memory bank conflicts and CTA barriers. PTX covers the documented subset, and a branch must be uniform within a warp. Full PTX/SASS, multi-CTA scheduling, divergence reconvergence, the CUDA runtime and the power model are not implemented yet. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
+src/trace.cpp reads both `.trace` and `.traceg`. src/model.cpp provides the scalar cycle reference. src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. Local verification uses the TensorFlow 2.10 CPU SDK. Grouped traces and the PTX path include a register scoreboard, coalescing, L1, interconnect, DRAM, shared-memory bank conflicts and CTA barriers. PTX covers the documented subset. A divergent branch serializes the two paths inside the warp. Full PTX/SASS, multi-CTA scheduling, the CUDA runtime and the power model are not implemented yet. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
 
 
 ## Accel-Sim input

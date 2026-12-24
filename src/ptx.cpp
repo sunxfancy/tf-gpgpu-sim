@@ -121,7 +121,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
         return id;
     };
 
-    std::vector<std::size_t> vpc(warps.size(), 0);
+    std::vector<std::size_t> tpc(threads, 0);
     std::vector<char> warp_done(warps.size(), 0);
     std::vector<char> at_barrier(warps.size(), 0);
     std::vector<unsigned> barrier_id(warps.size(), 0);
@@ -145,25 +145,37 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             for (unsigned other = 0; other < warps.size(); ++other) {
                 if (warp_done[other] || !at_barrier[other] || barrier_id[other] != barrier_id[w]) continue;
                 at_barrier[other] = 0;
-                vpc[other] += 1;
+                unsigned base = other * 32;
+                unsigned lanes = std::min(32u, threads - base);
+                for (unsigned lane = 0; lane < lanes; ++lane)
+                    if (!state[base + lane].done) tpc[base + lane] += 1;
             }
         }
         if (arrived) continue;
 
         for (unsigned w = 0; w < warps.size(); ++w) {
             if (warp_done[w] || at_barrier[w]) continue;
-            if (vpc[w] >= program.size()) throw std::runtime_error("PTX kernel did not exit");
             unsigned base = w * 32;
             unsigned lanes = std::min(32u, threads - base);
-            std::vector<unsigned> active;
+            std::size_t pc = program.size();
             for (unsigned lane = 0; lane < lanes; ++lane)
-                if (!state[base + lane].done) active.push_back(base + lane);
+                if (!state[base + lane].done) pc = std::min(pc, tpc[base + lane]);
+            if (pc == program.size()) {
+                warp_done[w] = 1;
+                continue;
+            }
+            if (pc >= program.size()) throw std::runtime_error("PTX kernel did not exit");
+            std::vector<unsigned> active;
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                unsigned tid = base + lane;
+                if (!state[tid].done && tpc[tid] == pc) active.push_back(tid);
+            }
             if (active.empty()) {
                 warp_done[w] = 1;
                 continue;
             }
 
-            std::istringstream in(program[vpc[w]]);
+            std::istringstream in(program[pc]);
             std::string opcode, a, b, c, pred;
             bool pred_neg = false;
             in >> opcode;
@@ -189,33 +201,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
 
             Instruction inst;
             inst.grouped = true;
-            inst.pc = vpc[w];
+            inst.pc = pc;
             inst.opcode = opcode;
             inst.kind = 'A';
             for (unsigned tid : active) inst.mask |= 1u << (tid - base);
             if (!pred.empty()) inst.src.push_back(reg_id(pred));
 
-            std::size_t next_pc = vpc[w] + 1;
             if (opcode == "exit") {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].done = true;
             } else if (opcode == "bra") {
                 next(a);
-                bool taken = false, decided = false;
-                for (unsigned tid : active) {
-                    bool go = enabled(tid);
-                    if (!decided) {
-                        taken = go;
-                        decided = true;
-                    } else if (go != taken) {
-                        throw std::runtime_error("divergent PTX branch");
-                    }
-                }
-                if (taken) {
-                    auto found = labels.find(a);
-                    if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
-                    next_pc = found->second;
-                }
+                auto found = labels.find(a);
+                if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
+                for (unsigned tid : active)
+                    tpc[tid] = enabled(tid) ? found->second : pc + 1;
             } else if (opcode == "mov.u32") {
                 next(a); next(b);
                 for (unsigned tid : active)
@@ -283,6 +283,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 }
             } else if (opcode == "bar.sync") {
                 next(a);
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    unsigned tid = base + lane;
+                    if (!state[tid].done && tpc[tid] != pc)
+                        throw std::runtime_error("divergent PTX barrier");
+                }
                 inst.kind = 'B';
                 inst.barrier = static_cast<unsigned>(number(a));
                 warps[w].insts.push_back(std::move(inst));
@@ -292,8 +297,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
+            if (opcode != "bra") {
+                for (unsigned tid : active)
+                    if (!state[tid].done) tpc[tid] = pc + 1;
+            }
             warps[w].insts.push_back(std::move(inst));
-            vpc[w] = next_pc;
             bool live = false;
             for (unsigned lane = 0; lane < lanes; ++lane) live = live || !state[base + lane].done;
             if (!live) warp_done[w] = 1;
