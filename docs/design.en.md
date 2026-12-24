@@ -21,7 +21,8 @@ Cycles start at zero. Inputs are the current cycle, next instruction class per w
 2. The graph takes the minimum candidate index among ready memory requests, using warp encounter order. If the slot is available, the winning warp and slot both become available three cycles later.
 3. The graph returns an issue mask, updated readiness and the slot release time. C++ advances only the cursors of issuing warps. Reported cycles include the latency of the last instruction.
 4. A `.traceg` uses a register scoreboard. A warp cannot issue while a source or destination register is still reserved by an unfinished instruction. A later instruction with no register dependence may issue before an earlier memory instruction completes. A `.trace` has no register fields, so a warp still waits for its previous instruction to finish.
-5. A `.traceg` memory instruction coalesces addresses into 128-byte lines. Each distinct line is one transaction, and the memory slot stays busy for `3 * transactions` cycles. A `.trace` memory instruction has no addresses and still occupies the slot for 3 cycles.
+5. A `.traceg` memory instruction coalesces addresses into 128-byte lines. Each distinct line is one transaction.
+6. Coalesced lines look up a 4-line fully associative L1. A hit costs 3 cycles per line. A miss costs 20 cycles per line and installs the line. A `.trace` memory instruction has no addresses and still occupies the slot for 3 cycles.
 
 If two warps request memory at cycle 0, the winner occupies the slot until cycle 3. The other warp can issue at cycle 3. All CTAs are treated as resident together. CTA coordinates and warp IDs identify input groups and do not determine physical SM placement.
 
