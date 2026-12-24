@@ -164,9 +164,25 @@ CUresult cuCtxSynchronize() {
     return context_created ? CUDA_SUCCESS : CUDA_ERROR_NOT_INITIALIZED;
 }
 
+std::size_t allocated_bytes() {
+    std::size_t used = 0;
+    for (const auto& item : allocations) used += item.second;
+    return used;
+}
+
+CUresult cuMemGetInfo(std::size_t* free_bytes, std::size_t* total_bytes) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!free_bytes || !total_bytes) return CUDA_ERROR_INVALID_VALUE;
+    auto used = allocated_bytes();
+    *total_bytes = kDeviceMemory;
+    *free_bytes = used < kDeviceMemory ? kDeviceMemory - used : 0;
+    return CUDA_SUCCESS;
+}
+
 CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes) {
     if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
     if (!device || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    if (bytes > kDeviceMemory - allocated_bytes()) return CUDA_ERROR_INVALID_VALUE;
     *device = next_address;
     allocations[*device] = bytes;
     next_address += (bytes + 255) & ~CUdeviceptr(255);
@@ -438,6 +454,11 @@ cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags) {
 
 cudaError_t cudaFreeHost(void* pointer) {
     return remember(cuMemFreeHost(pointer) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaMemGetInfo(std::size_t* free_bytes, std::size_t* total_bytes) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemGetInfo(free_bytes, total_bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind) {

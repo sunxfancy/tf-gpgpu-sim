@@ -64,6 +64,18 @@ int main(int argc, char** argv) {
             std::cerr << "device property mismatch\n";
             return 1;
         }
+        std::size_t free_bytes = 0;
+        std::size_t total_bytes = 0;
+        check(cudaMemGetInfo(&free_bytes, &total_bytes), "cudaMemGetInfo");
+        if (total_bytes != (1ull << 30) || free_bytes != total_bytes - 16) {
+            std::cerr << "memory info mismatch\n";
+            return 1;
+        }
+        void* too_big = nullptr;
+        if (cudaMalloc(&too_big, total_bytes) == cudaSuccess) {
+            std::cerr << "oversized allocation succeeded\n";
+            return 1;
+        }
         void* pinned = nullptr;
         check(cudaMallocHost(&pinned, 8), "cudaMallocHost");
         auto* pinned_words = static_cast<std::uint32_t*>(pinned);
