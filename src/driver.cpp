@@ -44,6 +44,12 @@ struct Event {
 };
 std::unordered_map<CUevent, Event> events;
 long long simulated_cycles = 0;
+cudaError_t last_error = cudaSuccess;
+
+cudaError_t remember(cudaError_t error) {
+    if (error != cudaSuccess) last_error = error;
+    return error;
+}
 
 bool known_stream(CUstream stream) {
     return !stream || streams.count(stream);
@@ -160,6 +166,33 @@ CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes) {
             auto found = memory.global.find(device + i);
             if (found == memory.global.end()) throw std::runtime_error("CUDA copy from uninitialized device memory");
             dest[i] = found->second;
+        }
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
+CUresult cuMemsetD8(CUdeviceptr device, unsigned char value, std::size_t bytes) {
+    try {
+        if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+        require_range(device, bytes);
+        for (std::size_t i = 0; i < bytes; ++i) memory.global[device + i] = value;
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
+CUresult cuMemsetD32(CUdeviceptr device, unsigned value, std::size_t count) {
+    try {
+        if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+        require_range(device, count * 4);
+        for (std::size_t i = 0; i < count; ++i) {
+            memory.global[device + i * 4] = static_cast<std::uint8_t>(value);
+            memory.global[device + i * 4 + 1] = static_cast<std::uint8_t>(value >> 8);
+            memory.global[device + i * 4 + 2] = static_cast<std::uint8_t>(value >> 16);
+            memory.global[device + i * 4 + 3] = static_cast<std::uint8_t>(value >> 24);
         }
         return CUDA_SUCCESS;
     } catch (const std::exception& error) {
@@ -381,7 +414,29 @@ cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes) {
 }
 
 cudaError_t cudaDeviceSynchronize() {
-    return cuCtxSynchronize() == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    return remember(cuCtxSynchronize() == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGetDeviceCount(int* count) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuDeviceGetCount(count) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaSetDevice(int device) {
+    if (ensure_runtime() != cudaSuccess || device != 0) return remember(cudaErrorInvalidValue);
+    return cudaSuccess;
+}
+
+cudaError_t cudaGetDevice(int* device) {
+    if (!device || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    *device = 0;
+    return cudaSuccess;
+}
+
+cudaError_t cudaGetLastError() {
+    cudaError_t error = last_error;
+    last_error = cudaSuccess;
+    return error;
 }
 
 cudaError_t cudaStreamCreate(cudaStream_t* stream) {

@@ -31,6 +31,20 @@ int main(int argc, char** argv) {
         check(cudaMalloc(&pointer, 8), "cudaMalloc");
         check(cudaMalloc(&scratch, 8), "cudaMalloc");
         check(cudaMemset(scratch, 0, 8), "cudaMemset");
+        int devices = 0;
+        int current = -1;
+        check(cudaGetDeviceCount(&devices), "cudaGetDeviceCount");
+        check(cudaSetDevice(0), "cudaSetDevice");
+        check(cudaGetDevice(&current), "cudaGetDevice");
+        auto scratch_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(scratch));
+        check(cuMemsetD32(scratch_address, 0x2a, 2), "cuMemsetD32");
+        std::uint32_t filled[2] = {};
+        check(cudaMemcpy(filled, scratch, sizeof(filled), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaGetLastError(), "cudaGetLastError");
+        if (devices != 1 || current != 0 || filled[0] != 0x2a || filled[1] != 0x2a) {
+            std::cerr << "device query mismatch\n";
+            return 1;
+        }
         cudaStream_t stream = nullptr;
         cudaEvent_t start = nullptr;
         cudaEvent_t stop = nullptr;
