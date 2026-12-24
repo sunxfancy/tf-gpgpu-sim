@@ -15,6 +15,7 @@ struct Instruction {
     std::vector<unsigned> dest;
     std::vector<unsigned> src;
     unsigned width = 0;
+    unsigned barrier = 0;
     std::vector<std::uint64_t> addresses;
 };
 

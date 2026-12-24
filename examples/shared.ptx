@@ -1,0 +1,22 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.expect.smem 0x0 2
+// gpusim.expect.smem 0x80 1
+
+.visible .entry shared_swap()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<3>;
+    mov.u32 %r1, %tid.x;
+    mul.wide.u32 %rd1, %r1, 128;
+    st.shared.u32 [%rd1], %r1;
+    bar.sync 0;
+    sub.u64 %rd2, 128, %rd1;
+    ld.shared.u32 %r2, [%rd2];
+    add.u32 %r3, %r2, 1;
+    st.shared.u32 [%rd1], %r3;
+    exit;
+}

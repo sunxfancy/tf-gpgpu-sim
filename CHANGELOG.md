@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Send L1 misses to a 4-bank DRAM model with row hits and row conflicts.
 - Execute a small PTX subset and time the resulting dynamic trace.
 - Add 4-cycle interconnect latency each way on L1 misses.
+- Model shared-memory bank conflicts and CTA barriers, and execute uniform PTX branches.
 
 ### Added
 

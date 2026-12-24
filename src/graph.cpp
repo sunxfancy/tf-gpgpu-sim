@@ -71,6 +71,7 @@ struct CycleGraph::Impl {
         auto latency = input("mem_latency", false);
         inputs = {cycle, opcode, ready, free, latency};
         auto zero = number("zero", 0), one = number("one", 1), two = number("two", 2);
+        auto three = number("three", 3), four = number("four", 4);
         auto sentinel = number("sentinel", n);
         std::vector<int> ids(n);
         std::iota(ids.begin(), ids.end(), 0);
@@ -78,6 +79,8 @@ struct CycleGraph::Impl {
         auto eligible = node("LessEqual","eligible",{ready,cycle});
         auto alu = node("Equal","alu",{opcode,one});
         auto mem = node("Equal","mem",{opcode,two});
+        auto shared = node("Equal","shared",{opcode,three});
+        auto barrier = node("Equal","barrier",{opcode,four});
         auto request = node("LogicalAnd","request",{eligible,mem});
         auto candidates = node("SelectV2","candidates",{request,id,sentinel});
         auto winner = node("Min","lowest_id",{candidates,zero});
@@ -85,17 +88,22 @@ struct CycleGraph::Impl {
         auto selected = node("Equal","selected",{id,winner});
         auto grant = node("LogicalAnd","grant",{selected,available});
         auto issue_alu = node("LogicalAnd","issue_alu",{alu,eligible});
-        auto issue = node("LogicalOr","issued",{issue_alu,grant});
+        auto issue_shared = node("LogicalAnd","issue_shared",{shared,eligible});
+        auto issue_barrier = node("LogicalAnd","issue_barrier",{barrier,eligible});
+        auto issue_local = node("LogicalOr","issue_local",{issue_alu,issue_barrier});
+        auto issue_open = node("LogicalOr","issue_open",{issue_local,issue_shared});
+        auto issue = node("LogicalOr","issued",{issue_open,grant});
         auto next = node("AddV2","next_cycle",{cycle,one});
         auto mem_done = node("AddV2","memory_completion",{cycle,latency});
         auto granted_latency = node("SelectV2","granted_latency",{grant,latency,zero});
         auto winner_latency = node("Max","winner_latency",{granted_latency,zero});
         auto done = node("AddV2","slot_completion",{cycle,winner_latency});
-        auto alu_ready = node("SelectV2","alu_ready",{issue_alu,next,ready});
+        auto local_ready = node("SelectV2","local_ready",{issue_local,next,ready});
+        auto timed = node("LogicalOr","timed_issue",{grant,issue_shared});
         auto has_request = node("Less","has_request",{winner,sentinel});
         auto reserve = node("LogicalAnd","reserve",{has_request,available});
         outputs = {node("SelectV2","issue_mask",{issue,one,zero}),
-                   node("SelectV2","next_ready",{grant,mem_done,alu_ready}),
+                   node("SelectV2","next_ready",{timed,mem_done,local_ready}),
                    node("SelectV2","next_free",{reserve,done,free})};
         auto* options = TF_NewSessionOptions();
         session = TF_NewSession(graph.get(), options, status.get());

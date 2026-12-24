@@ -23,12 +23,14 @@
 4. `.traceg` 使用寄存器记分牌：源寄存器或目的寄存器仍被未完成指令占用时，该 warp 本周期不能发射。没有寄存器依赖的后续指令可以在前一条访存完成前发射。`.trace` 没有寄存器字段，仍按上一条指令完成后再发射。
 5. `.traceg` 访存按 128 字节线合并。同一条线只算一次事务。
 6. 合并后的线进入 4 路全相联 L1。命中每条线 3 周期。未命中再经过互连访问 4 个 DRAM bank：去程 4 周期，回程 4 周期，已打开的行 10 周期，需要打开新行 30 周期。没有地址的 `.trace` 访存仍占用 3 个周期。
+7. 共享内存按 32 个 bank、每字 4 字节计。延迟等于同一 bank 上不同地址的最大个数，至少 1 周期。同一地址的多个线程按广播计一次。共享访存不占用全局访存槽。
+8. `bar.sync` 让 warp 等到同一 CTA 中尚未结束的 warp 都到达同一屏障后再继续。屏障本身占 1 周期。
 
 例如，若两个 warp 在周期 0 请求访存，首个 warp 占用槽至周期 3，第二个 warp 可以在周期 3 当即发射。模型把所有 CTA 的 warp 同时视为常驻；CTA 坐标与 warp 编号用于读取分组，不决定实际 SM 放置。
 
 ## Trace 兼容范围
 
-简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mul.wide.u32`、`add.u64`、`add.u32`、`ld.global.u32`、`st.global.u32` 和 `exit`。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mul.wide.u32`、`add.u64`、`add.u32`、`sub.u64`、`and.b32`、`xor.b32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`bra`、`ld.global.u32`、`st.global.u32`、`ld.shared.u32`、`st.shared.u32`、`bar.sync` 和 `exit`。同一 warp 内的分支必须一致。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
 
 当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
 

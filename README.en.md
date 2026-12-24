@@ -29,12 +29,12 @@ ctest --test-dir build --output-on-failure
 
 ## Implementation scope
 
-src/trace.cpp reads both `.trace` and `.traceg`. src/model.cpp provides the scalar cycle reference. src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. Local verification uses the TensorFlow 2.10 CPU SDK. PTX/SASS decoding, caches, DRAM, interconnects and per-register scoreboarding are outside the current model. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
+src/trace.cpp reads both `.trace` and `.traceg`. src/model.cpp provides the scalar cycle reference. src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFlow C ABI. src/main.cpp handles program counters and cycle progression. The current correctness baseline makes one SessionRun call per cycle. Local verification uses the TensorFlow 2.10 CPU SDK. Grouped traces and the PTX path include a register scoreboard, coalescing, L1, interconnect, DRAM, shared-memory bank conflicts and CTA barriers. PTX covers the documented subset, and a branch must be uniform within a warp. Full PTX/SASS, multi-CTA scheduling, divergence reconvergence, the CUDA runtime and the power model are not implemented yet. Graph-side cycle loops and custom GPU operations are future extensions. GPU performance has yet to be measured.
 
 
 ## Accel-Sim input
 
-Run `gpusim examples/contention.traceg --verify` on one decompressed, CTA- and warp-grouped text kernel trace. The reader follows the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc) and accepts tracer versions 3–5. It handles optional source lines and list, base-stride and base-delta addresses. Memory width selects M or A. Warp priority follows file order and all CTAs are resident together. PCs, addresses, mnemonics, registers and masks do not affect timing. The example is synthetic. Decompress files before use. Command lists, binary tracez and v6 extensions are outside this reader's scope.
+Run `gpusim examples/contention.traceg --verify` on one decompressed, CTA- and warp-grouped text kernel trace. The reader follows the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc) and accepts tracer versions 3–5. It handles optional source lines and list, base-stride and base-delta addresses. Memory width selects M or A. Warp priority follows file order and all CTAs are resident together. Registers, addresses and masks feed the scoreboard, coalescing, cache and DRAM timing. The example is synthetic. Decompress files before use. Command lists, binary tracez and v6 extensions are outside this reader's scope.
 
 ## License
 

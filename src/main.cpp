@@ -5,6 +5,7 @@
 #include "graph.hpp"
 #include "model.hpp"
 #include "ptx.hpp"
+#include "shared.hpp"
 #include "trace.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -51,7 +52,31 @@ int register_ready(const Instruction& inst, const std::unordered_map<unsigned, i
 }
 
 int memory_latency(const Instruction& inst, const L1Cache& cache, const Dram& dram) {
+    if (inst.kind == 'S') return shared_latency(inst);
+    if (inst.kind == 'B') return 1;
     return cache.latency(inst, dram);
+}
+
+bool same_cta(const WarpTrace& left, const WarpTrace& right) {
+    return left.block_x == right.block_x && left.block_y == right.block_y &&
+           left.block_z == right.block_z;
+}
+
+bool waiting_at_barrier(const WarpTrace& warp, int pc) {
+    return static_cast<size_t>(pc) < warp.insts.size() && warp.insts[pc].kind == 'B';
+}
+
+bool barrier_released(const std::vector<WarpTrace>& warps, const std::vector<int>& pc, int warp) {
+    if (!waiting_at_barrier(warps[warp], pc[warp])) return true;
+    unsigned id = warps[warp].insts[pc[warp]].barrier;
+    for (size_t other = 0; other < warps.size(); ++other) {
+        if (!same_cta(warps[warp], warps[other])) continue;
+        if (static_cast<size_t>(pc[other]) >= warps[other].insts.size()) continue;
+        if (!waiting_at_barrier(warps[other], pc[other]) ||
+            warps[other].insts[pc[other]].barrier != id)
+            return false;
+    }
+    return true;
 }
 
 int simulate(const char* path, bool verify, bool dump) {
@@ -74,6 +99,9 @@ int simulate(const char* path, bool verify, bool dump) {
             if (static_cast<size_t>(pc[i]) >= warps[i].insts.size()) continue;
             const auto& inst = warps[i].insts[pc[i]];
             opcode[i] = opcode_from_kind(inst.kind);
+            // A warp stays at bar.sync until every unfinished warp in its CTA
+            // has reached the same barrier.
+            if (!barrier_released(warps, pc, i)) opcode[i] = 0;
             // Grouped traces stall on register dependencies. Plain traces keep
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
@@ -101,6 +129,7 @@ int simulate(const char* path, bool verify, bool dump) {
             ready = step.ready;
         free = step.memory_free;
         ++cycle;
+        if (cycle > 10000000) throw std::runtime_error("simulation exceeded cycle limit");
     }
     const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
                           warps.front().insts.front().grouped) ? done : ready;
