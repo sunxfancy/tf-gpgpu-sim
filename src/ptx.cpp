@@ -793,7 +793,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                                                opcode.compare(opcode.size() - 4, 4, ".u64") == 0 ||
                                                opcode.compare(opcode.size() - 4, 4, ".s64") == 0 ||
                                                opcode.compare(opcode.size() - 4, 4, ".f32") == 0 ||
-                                               opcode.compare(opcode.size() - 4, 4, ".f64") == 0))) {
+                                               opcode.compare(opcode.size() - 4, 4, ".f64") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".f16") == 0))) {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -809,6 +810,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f64") == 0) {
                         auto lhs = double_operand(state[tid], b, tid, threads);
                         auto rhs = double_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f16") == 0) {
+                        auto lhs = half_operand(state[tid], b, tid, threads);
+                        auto rhs = half_operand(state[tid], c, tid, threads);
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -993,10 +1002,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                        opcode == "setp.ge.f32" || opcode == "setp.gt.f32" || opcode == "setp.lt.f32" ||
                        opcode == "setp.le.f32" || opcode == "setp.eq.f32" || opcode == "setp.ne.f32" ||
                        opcode == "setp.ge.f64" || opcode == "setp.gt.f64" || opcode == "setp.lt.f64" ||
-                       opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64") {
+                       opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64" ||
+                       opcode == "setp.ge.f16" || opcode == "setp.gt.f16" || opcode == "setp.lt.f16" ||
+                       opcode == "setp.le.f16" || opcode == "setp.eq.f16" || opcode == "setp.ne.f16") {
                 next(a); next(b); next(c);
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
+                const bool fp16 = opcode.find(".f16") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     bool value = false;
@@ -1011,6 +1023,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     } else if (fp64) {
                         auto lhs = double_operand(state[tid], b, tid, threads);
                         auto rhs = double_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (fp16) {
+                        auto lhs = half_operand(state[tid], b, tid, threads);
+                        auto rhs = half_operand(state[tid], c, tid, threads);
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :

@@ -105,6 +105,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute rounded f64 divide, reciprocal, and reciprocal square root.
 - Execute f16 conversion, add, subtract, multiply, and fused multiply-add.
 - Execute f16 min, max, abs, neg, and integer conversions.
+- Compare f16 values with `setp` and `set.u32`.
 
 ### Added
 
