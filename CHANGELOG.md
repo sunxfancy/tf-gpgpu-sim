@@ -34,6 +34,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Load and store 64-bit values in global, shared, local, and constant memory.
 - Execute PTX device-function calls and returns.
 - Execute mad, min, max, absolute value, and remainder.
+- Execute f64 arithmetic and 1D texture loads.
 
 ### Added
 

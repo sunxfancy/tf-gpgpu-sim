@@ -84,6 +84,29 @@ float bits_float(std::uint64_t bits) {
     return value;
 }
 
+std::uint64_t double_bits(double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+double bits_double(std::uint64_t bits) {
+    double value = 0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+double double_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (!text.empty() && (text[0] == '%' || special_reg(text)))
+        return bits_double(operand(thread, text, tid, threads));
+    if (text.size() > 2 && text[0] == '0' && (text[1] == 'd' || text[1] == 'D'))
+        return bits_double(number("0x" + text.substr(2)));
+    char* end = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (!end || *end != '\0') throw std::runtime_error("invalid PTX double");
+    return value;
+}
+
 float float_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
     if (!text.empty() && (text[0] == '%' || special_reg(text)))
         return bits_float(operand(thread, text, tid, threads));
@@ -146,6 +169,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::unordered_map<std::uint64_t, std::uint64_t> shared;
     std::unordered_map<std::uint64_t, std::uint64_t> constant;
     std::unordered_map<std::uint64_t, std::uint64_t> local;
+    std::unordered_map<std::uint64_t, std::uint64_t> texture;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
@@ -174,6 +198,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
             memory[number(address)] = number(value);
+        } else if (line.rfind("// gpusim.tex ", 0) == 0) {
+            std::istringstream in(line.substr(14));
+            std::string address, value;
+            if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.tex line");
+            texture[number(address)] = number(value);
         } else if (line.rfind("// gpusim.const ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string address, value;
@@ -436,6 +465,51 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "mov.f64") {
+                next(a); next(b);
+                for (unsigned tid : active)
+                    if (enabled(tid)) state[tid].reg[a] = double_bits(double_operand(state[tid], b, tid, threads));
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvt.f64.f32" || opcode == "cvt.f32.f64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.f64.f32")
+                        state[tid].reg[a] = double_bits(float_operand(state[tid], b, tid, threads));
+                    else
+                        state[tid].reg[a] = float_bits(static_cast<float>(double_operand(state[tid], b, tid, threads)));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "add.f64" || opcode == "sub.f64" || opcode == "mul.f64" || opcode == "div.f64") {
+                next(a); next(b); next(c);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = double_operand(state[tid], b, tid, threads);
+                    auto rhs = double_operand(state[tid], c, tid, threads);
+                    double value = opcode == "add.f64" ? lhs + rhs :
+                                   opcode == "sub.f64" ? lhs - rhs :
+                                   opcode == "mul.f64" ? lhs * rhs : lhs / rhs;
+                    state[tid].reg[a] = double_bits(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "tex.1d.u32") {
+                next(a); next(b);
+                inst.kind = 'M';
+                inst.width = 4;
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto index = operand(state[tid], b, tid, threads);
+                    inst.addresses.push_back(index * 4);
+                    auto found = texture.find(index);
+                    if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
+                    state[tid].reg[a] = found->second;
+                }
             } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32" ||
                        opcode == "min.f32" || opcode == "max.f32") {
                 next(a); next(b); next(c);
