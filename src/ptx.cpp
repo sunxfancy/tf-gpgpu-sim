@@ -179,6 +179,64 @@ double bits_double(std::uint64_t bits) {
     return value;
 }
 
+float half_to_float(std::uint16_t half) {
+    std::uint32_t sign = (half >> 15) & 1u;
+    std::uint32_t exp = (half >> 10) & 0x1fu;
+    std::uint32_t mant = half & 0x3ffu;
+    std::uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) bits = sign << 31;
+        else {
+            exp = 1;
+            while ((mant & 0x400u) == 0) {
+                mant <<= 1;
+                --exp;
+            }
+            mant &= 0x3ffu;
+            bits = (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = (sign << 31) | 0x7f800000u | (mant << 13);
+    } else {
+        bits = (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13);
+    }
+    float value = 0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+std::uint16_t float_to_half(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    std::uint32_t sign = (bits >> 16) & 0x8000u;
+    std::uint32_t raw_exp = (bits >> 23) & 0xffu;
+    std::uint32_t mant = bits & 0x7fffffu;
+    if (raw_exp == 0xff) return static_cast<std::uint16_t>(sign | 0x7c00u | (mant ? 0x200u : 0u));
+    int exp = static_cast<int>(raw_exp) - 127 + 15;
+    if (exp >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+    if (exp <= 0) {
+        if (exp < -10) return static_cast<std::uint16_t>(sign);
+        mant |= 0x800000u;
+        int shift = 14 - exp;
+        std::uint32_t half_mant = mant >> shift;
+        std::uint32_t remainder = mant & ((1u << shift) - 1u);
+        std::uint32_t halfway = 1u << (shift - 1);
+        if (remainder > halfway || (remainder == halfway && (half_mant & 1u))) ++half_mant;
+        return static_cast<std::uint16_t>(sign | half_mant);
+    }
+    std::uint32_t half_mant = mant >> 13;
+    std::uint32_t remainder = mant & 0x1fffu;
+    if (remainder > 0x1000u || (remainder == 0x1000u && (half_mant & 1u))) {
+        ++half_mant;
+        if (half_mant == 0x400u) {
+            half_mant = 0;
+            ++exp;
+            if (exp >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+        }
+    }
+    return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10) | half_mant);
+}
+
 std::int32_t trunc_to_s32(double value) {
     if (std::isnan(value)) return 0;
     if (value >= 2147483648.0) return std::numeric_limits<std::int32_t>::max();
@@ -225,6 +283,12 @@ float float_operand(const Thread& thread, std::string text, unsigned tid, unsign
     float value = std::strtof(text.c_str(), &end);
     if (!end || *end != '\0') throw std::runtime_error("invalid PTX float");
     return value;
+}
+
+float half_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (!text.empty() && (text[0] == '%' || special_reg(text)))
+        return half_to_float(static_cast<std::uint16_t>(operand(thread, text, tid, threads)));
+    return float_operand(thread, text, tid, threads);
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
@@ -1237,6 +1301,45 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
                     state[tid].reg[a] = found->second;
                 }
+            } else if (opcode == "cvt.f32.f16" || opcode == "cvt.f16.f32" || opcode == "cvt.rn.f16.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.f32.f16")
+                        state[tid].reg[a] = float_bits(half_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else
+                        state[tid].reg[a] = float_to_half(float_operand(state[tid], b, tid, threads));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "add.f16" || opcode == "add.rn.f16" || opcode == "sub.f16" || opcode == "sub.rn.f16" ||
+                       opcode == "mul.f16" || opcode == "mul.rn.f16") {
+                next(a); next(b); next(c);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float lhs = half_operand(state[tid], b, tid, threads);
+                    float rhs = half_operand(state[tid], c, tid, threads);
+                    float value = opcode.rfind("add.", 0) == 0 ? lhs + rhs :
+                                  opcode.rfind("sub.", 0) == 0 ? lhs - rhs : lhs * rhs;
+                    state[tid].reg[a] = float_to_half(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "fma.rn.f16") {
+                next(a); next(b); next(c);
+                std::string addend;
+                next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float value = half_operand(state[tid], b, tid, threads) * half_operand(state[tid], c, tid, threads) +
+                                  half_operand(state[tid], addend, tid, threads);
+                    state[tid].reg[a] = float_to_half(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32" ||
                        opcode == "div.rn.f32" || opcode == "div.approx.f32" ||
                        opcode == "min.f32" || opcode == "max.f32") {

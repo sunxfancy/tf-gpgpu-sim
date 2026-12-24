@@ -1,0 +1,30 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x940 0x40400000
+// gpusim.expect 0x944 0x40c00000
+// gpusim.expect 0x948 0x40e00000
+
+.visible .entry f16ops()
+{
+    .reg .b16 %h<8>;
+    .reg .f32 %f<4>;
+    .reg .u64 %rd<2>;
+    cvt.rn.f16.f32 %h1, 1.0;
+    cvt.rn.f16.f32 %h2, 2.0;
+    add.rn.f16 %h3, %h1, %h2;
+    mul.rn.f16 %h4, %h2, %h3;
+    fma.rn.f16 %h5, %h2, %h3, %h1;
+    cvt.f32.f16 %f1, %h3;
+    cvt.f32.f16 %f2, %h4;
+    cvt.f32.f16 %f3, %h5;
+    mov.u64 %rd1, 0x940;
+    st.global.f32 [%rd1], %f1;
+    mov.u64 %rd1, 0x944;
+    st.global.f32 [%rd1], %f2;
+    mov.u64 %rd1, 0x948;
+    st.global.f32 [%rd1], %f3;
+    exit;
+}
