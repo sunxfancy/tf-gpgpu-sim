@@ -1,0 +1,102 @@
+.version 7.8
+.target sm_90
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1900 0x4010000000000000
+// gpusim.expect 0x1908 0x4020000000000000
+// gpusim.expect 0x1910 0x4010000000000000
+// gpusim.expect 0x1918 0x4042000000000000
+// gpusim.expect 0x1920 0x4020000000000000
+// gpusim.expect 0x1928 0x4052000000000000
+// gpusim.expect 0x1930 0x4030000000000000
+// gpusim.expect 0x1938 0x4062000000000000
+
+.visible .entry tensor_mma_f64()
+{
+    .reg .u32 %tid, %group, %value, %high;
+    .reg .f64 %fd<16>;
+    .reg .u64 %rdst;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    setp.ne.u32 %p1, %tid, 0;
+
+    // m8n8k4: A(row, k) = row+1 and B(k, col) = col+1.
+    add.u32 %value, %group, 1;
+    cvt.rn.f64.u32 %fd0, %value;
+    cvt.rn.f64.u32 %fd1, %value;
+    mov.f64 %fd2, 0d0000000000000000;
+    mov.f64 %fd3, 0d0000000000000000;
+    mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {%fd4, %fd5}, {%fd0}, {%fd1}, {%fd2, %fd3};
+    @%p1 bra K4;
+    // Thread 0 row 0: col 0 is 4, col 1 is 8.
+    mov.u64 %rdst, 0x1900;
+    st.global.f64 [%rdst], %fd4;
+    mov.u64 %rdst, 0x1908;
+    st.global.f64 [%rdst], %fd5;
+
+K4:
+    add.u32 %value, %group, 1;
+    add.u32 %high, %group, 9;
+    cvt.rn.f64.u32 %fd0, %value;
+    cvt.rn.f64.u32 %fd1, %high;
+    cvt.rn.f64.u32 %fd2, %value;
+    mov.f64 %fd4, 0d0000000000000000;
+    mov.f64 %fd5, 0d0000000000000000;
+    mov.f64 %fd6, 0d0000000000000000;
+    mov.f64 %fd7, 0d0000000000000000;
+    mma.sync.aligned.m16n8k4.row.col.f64.f64.f64.f64.rn {%fd8, %fd9, %fd10, %fd11}, {%fd0, %fd1}, {%fd2}, {%fd4, %fd5, %fd6, %fd7};
+    @%p1 bra K8;
+    // Thread 0: row 0 col 0 is 4, row 8 col 0 is 36.
+    mov.u64 %rdst, 0x1910;
+    st.global.f64 [%rdst], %fd8;
+    mov.u64 %rdst, 0x1918;
+    st.global.f64 [%rdst], %fd10;
+
+K8:
+    cvt.rn.f64.u32 %fd0, %value;
+    cvt.rn.f64.u32 %fd1, %high;
+    mov.f64 %fd2, %fd0;
+    mov.f64 %fd3, %fd1;
+    cvt.rn.f64.u32 %fd4, %value;
+    mov.f64 %fd5, %fd4;
+    mov.f64 %fd8, 0d0000000000000000;
+    mov.f64 %fd9, 0d0000000000000000;
+    mov.f64 %fd10, 0d0000000000000000;
+    mov.f64 %fd11, 0d0000000000000000;
+    mma.sync.aligned.m16n8k8.row.col.f64.f64.f64.f64.rn {%fd12, %fd13, %fd14, %fd15}, {%fd0, %fd1, %fd2, %fd3}, {%fd4, %fd5}, {%fd8, %fd9, %fd10, %fd11};
+    @%p1 bra K16;
+    // Thread 0: row 0 col 0 is 8, row 8 col 0 is 72.
+    mov.u64 %rdst, 0x1920;
+    st.global.f64 [%rdst], %fd12;
+    mov.u64 %rdst, 0x1928;
+    st.global.f64 [%rdst], %fd14;
+
+K16:
+    cvt.rn.f64.u32 %fd0, %value;
+    cvt.rn.f64.u32 %fd1, %high;
+    mov.f64 %fd2, %fd0;
+    mov.f64 %fd3, %fd1;
+    mov.f64 %fd4, %fd0;
+    mov.f64 %fd5, %fd1;
+    mov.f64 %fd6, %fd0;
+    mov.f64 %fd7, %fd1;
+    cvt.rn.f64.u32 %fd8, %value;
+    mov.f64 %fd9, %fd8;
+    mov.f64 %fd10, %fd8;
+    mov.f64 %fd11, %fd8;
+    mov.f64 %fd12, 0d0000000000000000;
+    mov.f64 %fd13, 0d0000000000000000;
+    mov.f64 %fd14, 0d0000000000000000;
+    mov.f64 %fd15, 0d0000000000000000;
+    mma.sync.aligned.m16n8k16.row.col.f64.f64.f64.f64.rn {%fd12, %fd13, %fd14, %fd15}, {%fd0, %fd1, %fd2, %fd3, %fd4, %fd5, %fd6, %fd7}, {%fd8, %fd9, %fd10, %fd11}, {%fd12, %fd13, %fd14, %fd15};
+    @%p1 bra DONE;
+    // Thread 0: row 0 col 0 is 16, row 8 col 0 is 144.
+    mov.u64 %rdst, 0x1930;
+    st.global.f64 [%rdst], %fd12;
+    mov.u64 %rdst, 0x1938;
+    st.global.f64 [%rdst], %fd14;
+DONE:
+    exit;
+}

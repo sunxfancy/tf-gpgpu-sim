@@ -3924,6 +3924,62 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
+            } else if (opcode.rfind("mma.sync.aligned.", 0) == 0 &&
+                       opcode.find(".row.col.f64.f64.f64.f64") != std::string::npos &&
+                       (opcode.find(".m8n8k4.") != std::string::npos || opcode.find(".m16n8k4.") != std::string::npos ||
+                        opcode.find(".m16n8k8.") != std::string::npos || opcode.find(".m16n8k16.") != std::string::npos)) {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                std::string stem = opcode;
+                if (stem.size() >= 3 && stem.compare(stem.size() - 3, 3, ".rn") == 0) stem.resize(stem.size() - 3);
+                if (stem.size() < 16 || stem.compare(stem.size() - 16, 16, ".f64.f64.f64.f64") != 0)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool m8 = stem.find(".m8n8k4.") != std::string::npos;
+                const unsigned kdim = m8 ? 4u : stem.find(".m16n8k16.") != std::string::npos ? 16u
+                                              : stem.find(".m16n8k8.") != std::string::npos ? 8u : 4u;
+                const unsigned aregs = m8 ? 1u : kdim == 16 ? 8u : kdim == 8 ? 4u : 2u;
+                const unsigned bregs = m8 ? 1u : kdim == 16 ? 4u : kdim == 8 ? 2u : 1u;
+                const unsigned cregs = m8 ? 2u : 4u;
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                if (dest.size() != cregs || cf.size() != cregs || af.size() != aregs || bf.size() != bregs)
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                double a[16][16] = {};
+                double b[16][8] = {};
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    if (m8) {
+                        a[group][tidg] = bits_double(state[base + lane].reg[af[0]]);
+                        b[tidg][group] = bits_double(state[base + lane].reg[bf[0]]);
+                    } else {
+                        for (unsigned i = 0; i < aregs; ++i) {
+                            unsigned row = (i & 1u) ? group + 8 : group;
+                            unsigned col = tidg + (i / 2) * 4;
+                            a[row][col] = bits_double(state[base + lane].reg[af[i]]);
+                        }
+                        for (unsigned i = 0; i < bregs; ++i) {
+                            unsigned row = tidg + i * 4;
+                            b[row][group] = bits_double(state[base + lane].reg[bf[i]]);
+                        }
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < cregs; ++i) {
+                        unsigned row = m8 ? group : (i < 2 ? group : group + 8);
+                        unsigned col = tidg * 2 + (i & 1u);
+                        double sum = bits_double(state[base + lane].reg[cf[i]]);
+                        for (unsigned k = 0; k < kdim; ++k) sum = std::fma(a[row][k], b[k][col], sum);
+                        state[base + lane].reg[dest[i]] = double_bits(sum);
+                    }
+                }
             } else if (opcode.rfind("mma.sync.aligned.m8n8k4.", 0) == 0 &&
                        opcode.find(".f16.f16.") != std::string::npos) {
                 if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
