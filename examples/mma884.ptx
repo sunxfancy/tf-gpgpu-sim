@@ -3,21 +3,61 @@
 .address_size 64
 
 // gpusim.threads 32
-// gpusim.expect 0x1200 0x44004400
-// gpusim.expect 0x1204 0x40800000
+// gpusim.expect 0x1200 0x48004400
+// gpusim.expect 0x1204 0x4c004a00
+// gpusim.expect 0x1208 0x4e004d00
+// gpusim.expect 0x120c 0x50004f00
+// gpusim.expect 0x1210 0x40800000
+// gpusim.expect 0x1214 0x41000000
+// gpusim.expect 0x1218 0x41400000
+// gpusim.expect 0x121c 0x41c00000
+// gpusim.expect 0x1220 0x41a00000
+// gpusim.expect 0x1224 0x41c00000
+// gpusim.expect 0x1228 0x42700000
+// gpusim.expect 0x122c 0x42900000
+// gpusim.expect 0x1230 0x48004400
+// gpusim.expect 0x1234 0x4c004a00
+// gpusim.expect 0x1238 0x4e004d00
+// gpusim.expect 0x123c 0x50004f00
+// gpusim.expect 0x1240 0x40800000
+// gpusim.expect 0x1244 0x41000000
+// gpusim.expect 0x1248 0x41400000
+// gpusim.expect 0x124c 0x41c00000
+// gpusim.expect 0x1250 0x41a00000
+// gpusim.expect 0x1254 0x41c00000
+// gpusim.expect 0x1258 0x42700000
+// gpusim.expect 0x125c 0x42900000
 
 .visible .entry tensor_mma884()
 {
-    .reg .b32 %r<8>;
+    .reg .b32 %r<16>;
     .reg .f32 %f<10>;
-    .reg .u32 %tid;
+    .reg .u32 %tid, %tmp, %row;
     .reg .b16 %h;
-    .reg .pred %p1;
+    .reg .pred %p1, %p2;
     mov.u32 %tid, %tid.x;
-    mov.u32 %r1, 0x3c003c00;
-    mov.u32 %r2, 0x3c003c00;
-    mov.u32 %r3, 0x3c003c00;
-    mov.u32 %r4, 0x3c003c00;
+
+    // Row-major A: each element of a fragment row is row+1.
+    and.b32 %row, %tid, 3;
+    setp.ge.u32 %p1, %tid, 16;
+    @%p1 add.u32 %row, %row, 4;
+    add.u32 %tmp, %row, 1;
+    cvt.rn.f16.u32 %h, %tmp;
+    cvt.u32.u16 %r1, %h;
+    shl.b32 %tmp, %r1, 16;
+    or.b32 %r1, %r1, %tmp;
+    mov.b32 %r2, %r1;
+
+    // Column-major B: each lane holds one column whose entries are the column index plus one.
+    and.b32 %tmp, %tid, 3;
+    setp.ge.u32 %p1, %tid, 16;
+    @%p1 add.u32 %tmp, %tmp, 4;
+    add.u32 %tmp, %tmp, 1;
+    cvt.rn.f16.u32 %h, %tmp;
+    cvt.u32.u16 %r3, %h;
+    shl.b32 %row, %r3, 16;
+    or.b32 %r3, %r3, %row;
+    mov.b32 %r4, %r3;
     mov.u32 %r5, 0;
     mov.u32 %r6, 0;
     mov.u32 %r7, 0;
@@ -33,9 +73,76 @@
     mov.f32 %f8, 0f00000000;
     mma.sync.aligned.m8n8k4.row.col.f32.f16.f16.f32 {%f1, %f2, %f3, %f4, %f5, %f6, %f7, %f8}, {%r1, %r2}, {%r3, %r4}, {%f1, %f2, %f3, %f4, %f5, %f6, %f7, %f8};
     setp.ne.u32 %p1, %tid, 0;
-    @%p1 bra DONE;
+    @%p1 bra COLFRAG;
     st.global.b32 [0x1200], %r5;
-    st.global.f32 [0x1204], %f1;
+    st.global.b32 [0x1204], %r6;
+    st.global.b32 [0x1208], %r7;
+    st.global.b32 [0x120c], %r8;
+    st.global.f32 [0x1210], %f1;
+    st.global.f32 [0x1214], %f2;
+    st.global.f32 [0x1218], %f3;
+    st.global.f32 [0x121c], %f4;
+    st.global.f32 [0x1220], %f5;
+    st.global.f32 [0x1224], %f6;
+    st.global.f32 [0x1228], %f7;
+    st.global.f32 [0x122c], %f8;
+COLFRAG:
+    // Column-major fragments of the same matrices.
+    setp.lt.u32 %p2, %tid, 16;
+    @%p2 bra ACOL;
+    mov.u32 %r9, 0x46004500;
+    mov.u32 %r10, 0x48004700;
+    bra ACOLEDONE;
+ACOL:
+    mov.u32 %r9, 0x40003c00;
+    mov.u32 %r10, 0x44004200;
+ACOLEDONE:
+    and.b32 %tmp, %tid, 3;
+    setp.ge.u32 %p1, %tid, 16;
+    @%p1 add.u32 %tmp, %tmp, 4;
+    add.u32 %tmp, %tmp, 1;
+    cvt.rn.f16.u32 %h, %tmp;
+    cvt.u32.u16 %r11, %h;
+    shl.b32 %row, %r11, 16;
+    or.b32 %r11, %r11, %row;
+    mov.b32 %r12, %r11;
+    mov.u32 %r13, 0;
+    mov.u32 %r14, 0;
+    mov.u32 %r15, 0;
+    mov.u32 %r5, 0;
+    mma.sync.aligned.m8n8k4.col.col.f16.f16.f16.f16 {%r13, %r14, %r15, %r5}, {%r9, %r10}, {%r11, %r12}, {%r13, %r14, %r15, %r5};
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mov.f32 %f4, 0f00000000;
+    mov.f32 %f5, 0f00000000;
+    mov.f32 %f6, 0f00000000;
+    mov.f32 %f7, 0f00000000;
+    mov.f32 %f8, 0f00000000;
+    setp.lt.u32 %p2, %tid, 16;
+    @%p2 bra BROW;
+    mov.u32 %r3, 0x46004500;
+    mov.u32 %r4, 0x48004700;
+    bra BROWDONE;
+BROW:
+    mov.u32 %r3, 0x40003c00;
+    mov.u32 %r4, 0x44004200;
+BROWDONE:
+    mma.sync.aligned.m8n8k4.col.row.f32.f16.f16.f32 {%f1, %f2, %f3, %f4, %f5, %f6, %f7, %f8}, {%r9, %r10}, {%r3, %r4}, {%f1, %f2, %f3, %f4, %f5, %f6, %f7, %f8};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    st.global.b32 [0x1230], %r13;
+    st.global.b32 [0x1234], %r14;
+    st.global.b32 [0x1238], %r15;
+    st.global.b32 [0x123c], %r5;
+    st.global.f32 [0x1240], %f1;
+    st.global.f32 [0x1244], %f2;
+    st.global.f32 [0x1248], %f3;
+    st.global.f32 [0x124c], %f4;
+    st.global.f32 [0x1250], %f5;
+    st.global.f32 [0x1254], %f6;
+    st.global.f32 [0x1258], %f7;
+    st.global.f32 [0x125c], %f8;
 DONE:
     exit;
 }

@@ -346,7 +346,7 @@ set_tests_properties(sured PROPERTIES PASS_REGULAR_EXPRESSION "cycles=55 issued=
 add_test(NAME mmaf16 COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/mmaf16.ptx" --verify)
 set_tests_properties(mmaf16 PROPERTIES PASS_REGULAR_EXPRESSION "cycles=123 issued=78 warps=1")
 add_test(NAME mma884 COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/mma884.ptx" --verify)
-set_tests_properties(mma884 PROPERTIES PASS_REGULAR_EXPRESSION "cycles=70 issued=24 warps=1")
+set_tests_properties(mma884 PROPERTIES PASS_REGULAR_EXPRESSION "cycles=149 issued=99 warps=1")
 
 if(UNIX)
   if(APPLE)

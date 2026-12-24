@@ -3927,15 +3927,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode.rfind("mma.sync.aligned.m8n8k4.", 0) == 0 &&
                        opcode.find(".f16.f16.") != std::string::npos) {
                 if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
-                const bool a_row = opcode.find(".row.") != std::string::npos;
-                const bool b_col = opcode.find(".col.") != std::string::npos;
-                const bool f32_accum = opcode.find(".f32.f16.f16.f32") != std::string::npos;
-                const bool f16_accum = opcode.find(".f16.f16.f16.f16") != std::string::npos;
-                if ((!a_row && opcode.find(".col.") == std::string::npos) ||
-                    (!b_col && opcode.find(".row.col.") == std::string::npos && opcode.find(".col.col.") == std::string::npos &&
-                     opcode.find(".row.row.") == std::string::npos && opcode.find(".col.row.") == std::string::npos) ||
-                    (!f32_accum && !f16_accum))
+                const auto layouts = opcode.find(".m8n8k4.");
+                if (layouts == std::string::npos) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::string rest = opcode.substr(layouts + 8);
+                const bool a_row = rest.rfind("row.", 0) == 0;
+                const bool a_col = rest.rfind("col.", 0) == 0;
+                if (!a_row && !a_col) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                rest = rest.substr(4);
+                const bool b_row = rest.rfind("row.", 0) == 0;
+                const bool b_col = rest.rfind("col.", 0) == 0;
+                const bool f32_accum = opcode.size() >= 16 && opcode.compare(opcode.size() - 16, 16, ".f32.f16.f16.f32") == 0;
+                const bool f16_accum = opcode.size() >= 16 && opcode.compare(opcode.size() - 16, 16, ".f16.f16.f16.f16") == 0;
+                if ((!b_row && !b_col) || (!f32_accum && !f16_accum))
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
+                (void)a_col;
+                (void)b_row;
                 std::vector<std::string> dest, af, bf, cf;
                 parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
                 const unsigned accum_regs = f32_accum ? 8u : 4u;
