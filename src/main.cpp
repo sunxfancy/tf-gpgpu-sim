@@ -4,10 +4,10 @@
 #include "model.hpp"
 #include "trace.hpp"
 #include <algorithm>
-#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -34,6 +34,17 @@ void dump_trace(const std::vector<WarpTrace>& warps) {
     }
 }
 
+int register_ready(const Instruction& inst, const std::unordered_map<unsigned, int>& board) {
+    int ready = 0;
+    auto consider = [&](unsigned reg) {
+        auto it = board.find(reg);
+        if (it != board.end()) ready = std::max(ready, it->second);
+    };
+    for (unsigned reg : inst.src) consider(reg);
+    for (unsigned reg : inst.dest) consider(reg);
+    return ready;
+}
+
 int simulate(const char* path, bool verify, bool dump) {
     const auto warps = load_trace(path);
     const auto trace = warp_kinds(warps);
@@ -42,14 +53,19 @@ int simulate(const char* path, bool verify, bool dump) {
     for (const auto& warp : trace) total += warp.size();
     const int n = static_cast<int>(trace.size());
     CycleGraph graph(n);
-    std::vector<int> pc(n), ready(n), opcode(n);
+    std::vector<int> pc(n), ready(n), opcode(n), done(n);
+    std::vector<std::unordered_map<unsigned, int>> board(n);
     int cycle = 0, free = 0;
     size_t issued = 0;
     while (issued < total) {
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
-            if (static_cast<size_t>(pc[i]) < trace[i].size())
-                opcode[i] = opcode_from_kind(trace[i][pc[i]]);
+            if (static_cast<size_t>(pc[i]) >= warps[i].insts.size()) continue;
+            const auto& inst = warps[i].insts[pc[i]];
+            opcode[i] = opcode_from_kind(inst.kind);
+            // Grouped traces stall on register dependencies. Plain traces keep
+            // the previous rule that a warp waits for its last instruction.
+            if (inst.grouped) ready[i] = register_ready(inst, board[i]);
         }
         auto step = graph.run(cycle, opcode, ready, free);
         if (verify) {
@@ -59,14 +75,23 @@ int simulate(const char* path, bool verify, bool dump) {
                 throw std::runtime_error("Graph mismatch at cycle " + std::to_string(cycle));
         }
         for (int i = 0; i < n; ++i) {
-            pc[i] += step.issued[i];
-            issued += step.issued[i];
+            if (!step.issued[i]) continue;
+            const auto& inst = warps[i].insts[pc[i]];
+            int latency = inst.kind == 'M' ? 3 : 1;
+            done[i] = cycle + latency;
+            if (inst.grouped)
+                for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
+            pc[i] += 1;
+            issued += 1;
         }
-        ready = std::move(step.ready);
+        if (warps.empty() || warps.front().insts.empty() || !warps.front().insts.front().grouped)
+            ready = step.ready;
         free = step.memory_free;
         ++cycle;
     }
-    std::cout << "cycles=" << *std::max_element(ready.begin(), ready.end())
+    const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
+                          warps.front().insts.front().grouped) ? done : ready;
+    std::cout << "cycles=" << *std::max_element(finish.begin(), finish.end())
               << " issued=" << issued << " warps=" << n << '\n';
     return 0;
 }
