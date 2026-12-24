@@ -17,7 +17,8 @@ int L1Cache::latency(const Instruction& inst, const Dram& dram) const {
     if (!inst.grouped || inst.addresses.empty()) return 3;
     int cycles = 0;
     for (auto line : unique_lines(inst))
-        cycles += lines_.count(line) ? 3 : dram.latency(line);
+        // A miss also pays 4 cycles to the memory partition and 4 cycles back.
+        cycles += lines_.count(line) ? 3 : dram.latency(line) + 8;
     return cycles;
 }
 

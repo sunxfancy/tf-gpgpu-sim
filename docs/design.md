@@ -22,7 +22,7 @@
 3. 图输出发射掩码、新的就绪周期和访存槽释放周期。C++ 只推进成功发射的 warp 游标。完成周期包含最后一条指令的延迟。
 4. `.traceg` 使用寄存器记分牌：源寄存器或目的寄存器仍被未完成指令占用时，该 warp 本周期不能发射。没有寄存器依赖的后续指令可以在前一条访存完成前发射。`.trace` 没有寄存器字段，仍按上一条指令完成后再发射。
 5. `.traceg` 访存按 128 字节线合并。同一条线只算一次事务。
-6. 合并后的线进入 4 路全相联 L1。命中每条线 3 周期。未命中再访问 4 个 DRAM bank：命中已打开的行 10 周期，需要打开新行 30 周期。没有地址的 `.trace` 访存仍占用 3 个周期。
+6. 合并后的线进入 4 路全相联 L1。命中每条线 3 周期。未命中再经过互连访问 4 个 DRAM bank：去程 4 周期，回程 4 周期，已打开的行 10 周期，需要打开新行 30 周期。没有地址的 `.trace` 访存仍占用 3 个周期。
 
 例如，若两个 warp 在周期 0 请求访存，首个 warp 占用槽至周期 3，第二个 warp 可以在周期 3 当即发射。模型把所有 CTA 的 warp 同时视为常驻；CTA 坐标与 warp 编号用于读取分组，不决定实际 SM 放置。
 
@@ -34,7 +34,7 @@
 
 ## 验证与性能路线
 
-本机 Linux x64 与 GCC、TensorFlow 2.10 CPU SDK 上，CTest 已通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=36 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
+本机 Linux x64 与 GCC、TensorFlow 2.10 CPU SDK 上，CTest 已通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=44 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
 
 当前每周期调用一次 SessionRun 并回传状态。下一步可先用同一份真实 trace 检查动态指令数和每个 warp 的顺序，再分别测单实例耗时与多配置吞吐。若瓶颈来自主机调度，可将多周期循环移入图；若集中在仲裁，可保留相同输入输出契约并实现 GPU 自定义算子。NVIDIA 路径可用 CUDA；R9700 路径需先验证 TensorFlow/ROCm 与 HIP 算子工具链。若要求整个区域经 XLA 编译，还需提供对应的 lowering 或 custom call。[TensorFlow 自定义算子](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom call](https://openxla.org/xla/custom_call)
 
