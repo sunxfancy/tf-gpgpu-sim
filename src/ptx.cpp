@@ -18,6 +18,7 @@ namespace {
 struct Thread {
     std::unordered_map<std::string, std::uint64_t> reg;
     bool done = false;
+    bool carry = false;
     unsigned cta_x = 0, cta_y = 0, cta_z = 0;
     unsigned ncta_x = 1, ncta_y = 1, ncta_z = 1;
     unsigned ntid_x = 1, ntid_y = 1, ntid_z = 1;
@@ -1245,6 +1246,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "add.cc.u32" || opcode == "addc.u32" || opcode == "addc.cc.u32" ||
+                       opcode == "sub.cc.u32" || opcode == "subc.u32" || opcode == "subc.cc.u32") {
+                next(a); next(b); next(c);
+                const bool subtract = opcode.rfind("sub", 0) == 0;
+                const bool use_carry = opcode.find("addc", 0) == 0 || opcode.find("subc", 0) == 0;
+                const bool write_carry = opcode.find(".cc.") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    std::uint32_t carry_in = use_carry && state[tid].carry ? 1u : 0u;
+                    std::uint64_t wide = subtract ? static_cast<std::uint64_t>(lhs) - rhs - carry_in
+                                                  : static_cast<std::uint64_t>(lhs) + rhs + carry_in;
+                    state[tid].reg[a] = static_cast<std::uint32_t>(wide);
+                    if (write_carry && !subtract) state[tid].carry = wide > 0xffffffffull;
+                    if (write_carry && subtract)
+                        state[tid].carry = static_cast<std::uint64_t>(lhs) < static_cast<std::uint64_t>(rhs) + carry_in;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "mul.wide.u32" || opcode == "mul.wide.s32" || opcode == "mul.lo.u32" || opcode == "mul.lo.s32" ||
                        opcode == "add.u64" || opcode == "add.u32" || opcode == "add.s32" ||
                        opcode == "sub.u64" || opcode == "sub.u32" || opcode == "sub.s32" ||

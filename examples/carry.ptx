@@ -1,0 +1,28 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xf00 0
+// gpusim.expect 0xf04 1
+// gpusim.expect 0xf08 0xffffffff
+// gpusim.expect 0xf0c 0
+
+.visible .entry carry_math()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<2>;
+    add.cc.u32 %r1, 0xffffffff, 1;
+    addc.u32 %r2, 0, 0;
+    sub.cc.u32 %r3, 0, 1;
+    subc.u32 %r4, 1, 0;
+    mov.u64 %rd1, 0xf00;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xf04;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0xf08;
+    st.global.u32 [%rd1], %r3;
+    mov.u64 %rd1, 0xf0c;
+    st.global.u32 [%rd1], %r4;
+    exit;
+}
