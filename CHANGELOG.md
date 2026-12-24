@@ -158,6 +158,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `mma.sync` for f64 inputs with shapes `.m8n8k4`, `.m16n8k4`, `.m16n8k8`, and `.m16n8k16`.
 - Execute single-bit `mma.sync` with `xor.popc` and `and.popc`.
 - Execute FP8 `mma.sync` for `.e4m3` and `.e5m2` inputs.
+- Execute sparse `mma.sp` for f16 and bf16 inputs.
 
 ### Added
 

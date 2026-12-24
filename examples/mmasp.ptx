@@ -1,0 +1,125 @@
+.version 7.1
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1c00 0x42700000
+// gpusim.expect 0x1c04 0x44070000
+// gpusim.expect 0x1c08 0x42700000
+// gpusim.expect 0x1c0c 0x44070000
+// gpusim.expect 0x1c10 0x43780000
+// gpusim.expect 0x1c14 0x450b8000
+
+.visible .entry tensor_mma_sp()
+{
+    .reg .u32 %tid, %group, %tig, %row, %value;
+    .reg .b32 %ra<4>, %rb<4>, %re;
+    .reg .f32 %f<4>;
+    .reg .b16 %h;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+
+    // Each 4-wide chunk keeps positions 0 and 1. A row r holds r+1.
+    add.u32 %row, %group, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    shl.b32 %ra0, %value, 16;
+    or.b32 %ra0, %ra0, %value;
+    add.u32 %row, %group, 9;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    shl.b32 %ra1, %value, 16;
+    or.b32 %ra1, %ra1, %value;
+
+    // Pack B from the fragment rows. B(k, col) = k+1.
+    // b0 and b1 are rows tidg*2 and tidg*2+1; b2 and b3 add 8.
+    mad.lo.u32 %row, %tig, 2, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    add.u32 %row, %row, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %rb0, %h;
+    shl.b32 %rb0, %rb0, 16;
+    or.b32 %rb0, %rb0, %value;
+    mad.lo.u32 %row, %tig, 2, 9;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    add.u32 %row, %row, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %rb1, %h;
+    shl.b32 %rb1, %rb1, 16;
+    or.b32 %rb1, %rb1, %value;
+
+    // Selector 0 reads metadata from thread 0 of each group.
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    mma.sp.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%f0, %f1, %f2, %f3}, {%ra0, %ra1}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SEL1;
+    // Row 0 keeps eight ones and B sums to 60. Row 8 multiplies that by 9.
+    mov.u64 %rdst, 0x1c00;
+    st.global.f32 [%rdst], %f0;
+    mov.u64 %rdst, 0x1c04;
+    st.global.f32 [%rdst], %f2;
+
+SEL1:
+    setp.eq.u32 %p2, %tig, 1;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%f0, %f1, %f2, %f3}, {%ra0, %ra1}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %re, 0x1;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K32;
+    mov.u64 %rdst, 0x1c08;
+    st.global.f32 [%rdst], %f0;
+    mov.u64 %rdst, 0x1c0c;
+    st.global.f32 [%rdst], %f2;
+
+K32:
+    mov.b32 %ra2, %ra0;
+    mov.b32 %ra3, %ra1;
+    mad.lo.u32 %row, %tig, 2, 17;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    add.u32 %row, %row, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %rb2, %h;
+    shl.b32 %rb2, %rb2, 16;
+    or.b32 %rb2, %rb2, %value;
+    mad.lo.u32 %row, %tig, 2, 25;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %value, %h;
+    add.u32 %row, %row, 1;
+    cvt.rn.f16.u32 %h, %row;
+    cvt.u32.u16 %rb3, %h;
+    shl.b32 %rb3, %rb3, 16;
+    or.b32 %rb3, %rb3, %value;
+    // k32 selector 0: thread 0 holds row group, thread 1 holds row group+8.
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0x44444444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0x44444444;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+    mma.sp.sync.aligned.m16n8k32.row.col.f32.f16.f16.f32 {%f0, %f1, %f2, %f3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%f0, %f1, %f2, %f3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // Row 0 keeps sixteen ones and B sums to 248. Row 8 multiplies that by 9.
+    mov.u64 %rdst, 0x1c10;
+    st.global.f32 [%rdst], %f0;
+    mov.u64 %rdst, 0x1c14;
+    st.global.f32 [%rdst], %f2;
+DONE:
+    exit;
+}
