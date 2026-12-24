@@ -88,6 +88,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 64-bit carry arithmetic and `madc`.
 - Execute `slct`, `copysign`, and `testp`.
 - Execute 64-bit bit operations and `szext`.
+- Execute 64-bit logic, shifts, min, max, and multiply.
 
 ### Added
 
