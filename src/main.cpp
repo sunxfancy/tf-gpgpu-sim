@@ -141,7 +141,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<int> icache_done(sms, 0);
     std::vector<std::uint64_t> icache_line(sms, 0);
     std::vector<char> icache_fill(sms, 0);
-    L2Cache l2(config.l2_lines);
+    L2Cache l2(config.l2_lines, config.l2_banks);
     Dram dram(config.dram_banks);
     Interconnect xbar;
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
@@ -193,6 +193,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                           pending.end());
         }
         dram.begin_cycle(cycle);
+        l2.begin_cycle(cycle);
         xbar.begin_cycle(cycle);
         for (int s = 0; s < sms; ++s) {
             if (icache_fill[s] && cycle >= icache_done[s]) {

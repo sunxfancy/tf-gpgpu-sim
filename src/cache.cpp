@@ -25,7 +25,7 @@ bool writes_memory(const Instruction& inst) {
 }
 
 int writeback_cost(std::uint64_t line, const L2Cache& l2, const Dram& dram) {
-    return 16 + (l2.contains(line) ? 0 : dram.latency(line));
+    return l2.bank_wait(line) + 16 + (l2.contains(line) ? 0 : dram.latency(line));
 }
 }
 
@@ -51,7 +51,7 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
         // A miss pays 4 cycles to the memory partition, 8 cycles in L2, and 4 cycles back.
         // An L2 miss also pays the DRAM latency for that line.
         missed = true;
-        cycles += 16 + (l2.contains(line) ? 0 : dram.latency(line) + l2.eviction_cost(line, dram));
+        cycles += l2.bank_wait(line) + 16 + (l2.contains(line) ? 0 : dram.latency(line) + l2.eviction_cost(line, dram));
         if (static_cast<int>(order.size()) == kLines) {
             auto victim = order.back();
             if (dirty.count(victim))
@@ -95,8 +95,10 @@ void L1Cache::access_dram(const Instruction& inst, L2Cache& l2, Dram& dram) {
         if (static_cast<int>(lru.size()) == kLines && dirty.count(lru.back())) {
             auto victim = lru.back();
             if (!l2.contains(victim)) dram.access(victim);
+            l2.access(victim);
             l2.access_dram(victim, dram);
         }
+        l2.access(line);
         if (!l2.contains(line)) dram.access(line);
         l2.access_dram(line, dram);
         if (static_cast<int>(lru.size()) == kLines) {
