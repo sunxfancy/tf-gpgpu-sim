@@ -105,6 +105,17 @@ std::uint64_t mul_hi_u64(std::uint64_t lhs, std::uint64_t rhs) {
     return high + (cross0 >> 32) + (cross1 >> 32) + (mid >> 32);
 }
 
+template <typename T>
+bool unordered_compare(const std::string& opcode, T lhs, T rhs) {
+    if (std::isnan(lhs) || std::isnan(rhs)) return true;
+    if (opcode.find(".geu.") != std::string::npos) return lhs >= rhs;
+    if (opcode.find(".gtu.") != std::string::npos) return lhs > rhs;
+    if (opcode.find(".ltu.") != std::string::npos) return lhs < rhs;
+    if (opcode.find(".leu.") != std::string::npos) return lhs <= rhs;
+    if (opcode.find(".neu.") != std::string::npos) return lhs != rhs;
+    return lhs == rhs;
+}
+
 std::int32_t sat_s32(std::int64_t value) {
     if (value > std::numeric_limits<std::int32_t>::max()) return std::numeric_limits<std::int32_t>::max();
     if (value < std::numeric_limits<std::int32_t>::min()) return std::numeric_limits<std::int32_t>::min();
@@ -994,10 +1005,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].reg[a] = found->second;
                 inst.dest = {reg_id(a)};
-            } else if (opcode.rfind("set.", 0) == 0 && opcode.find(".u32.") != std::string::npos &&
+            } else if (opcode.rfind("set.", 0) == 0 &&
+                       (opcode.find(".u32.") != std::string::npos || opcode.find(".s32.") != std::string::npos) &&
                        (opcode.find(".eq.") != std::string::npos || opcode.find(".ne.") != std::string::npos ||
                         opcode.find(".lt.") != std::string::npos || opcode.find(".le.") != std::string::npos ||
-                        opcode.find(".gt.") != std::string::npos || opcode.find(".ge.") != std::string::npos) &&
+                        opcode.find(".gt.") != std::string::npos || opcode.find(".ge.") != std::string::npos ||
+                        opcode.find(".equ.") != std::string::npos || opcode.find(".neu.") != std::string::npos ||
+                        opcode.find(".ltu.") != std::string::npos || opcode.find(".leu.") != std::string::npos ||
+                        opcode.find(".gtu.") != std::string::npos || opcode.find(".geu.") != std::string::npos) &&
                        (opcode.size() >= 4 && (opcode.compare(opcode.size() - 4, 4, ".u32") == 0 ||
                                                opcode.compare(opcode.size() - 4, 4, ".s32") == 0 ||
                                                opcode.compare(opcode.size() - 4, 4, ".u64") == 0 ||
@@ -1012,7 +1027,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
                         auto lhs = float_operand(state[tid], b, tid, threads);
                         auto rhs = float_operand(state[tid], c, tid, threads);
-                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                        if (opcode.find(".equ.") != std::string::npos || opcode.find(".neu.") != std::string::npos ||
+                            opcode.find(".ltu.") != std::string::npos || opcode.find(".leu.") != std::string::npos ||
+                            opcode.find(".gtu.") != std::string::npos || opcode.find(".geu.") != std::string::npos)
+                            value = unordered_compare(opcode, lhs, rhs);
+                        else value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :
@@ -1020,7 +1039,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f64") == 0) {
                         auto lhs = double_operand(state[tid], b, tid, threads);
                         auto rhs = double_operand(state[tid], c, tid, threads);
-                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                        if (opcode.find(".equ.") != std::string::npos || opcode.find(".neu.") != std::string::npos ||
+                            opcode.find(".ltu.") != std::string::npos || opcode.find(".leu.") != std::string::npos ||
+                            opcode.find(".gtu.") != std::string::npos || opcode.find(".geu.") != std::string::npos)
+                            value = unordered_compare(opcode, lhs, rhs);
+                        else value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :
@@ -1201,6 +1224,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "setp.nan.f32" || opcode == "setp.num.f32" ||
+                       opcode == "setp.nan.f64" || opcode == "setp.num.f64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool nan = opcode.find(".f64") != std::string::npos
+                                   ? std::isnan(double_operand(state[tid], b, tid, threads))
+                                   : std::isnan(float_operand(state[tid], b, tid, threads));
+                    state[tid].reg[a] = (opcode.find(".nan.") != std::string::npos ? nan : !nan) ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "setp.ge.u32" || opcode == "setp.gt.u32" || opcode == "setp.lt.u32" ||
                        opcode == "setp.le.u32" || opcode == "setp.eq.u32" || opcode == "setp.ne.u32" ||
                        opcode == "setp.ge.s32" || opcode == "setp.gt.s32" || opcode == "setp.lt.s32" ||
@@ -1215,6 +1250,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64" ||
                        opcode == "setp.ge.f16" || opcode == "setp.gt.f16" || opcode == "setp.lt.f16" ||
                        opcode == "setp.le.f16" || opcode == "setp.eq.f16" || opcode == "setp.ne.f16" ||
+                       opcode == "setp.equ.f32" || opcode == "setp.neu.f32" || opcode == "setp.ltu.f32" ||
+                       opcode == "setp.leu.f32" || opcode == "setp.gtu.f32" || opcode == "setp.geu.f32" ||
+                       opcode == "setp.equ.f64" || opcode == "setp.neu.f64" || opcode == "setp.ltu.f64" ||
+                       opcode == "setp.leu.f64" || opcode == "setp.gtu.f64" || opcode == "setp.geu.f64" ||
                        opcode == "setp.ge.u16" || opcode == "setp.gt.u16" || opcode == "setp.lt.u16" ||
                        opcode == "setp.le.u16" || opcode == "setp.eq.u16" || opcode == "setp.ne.u16" ||
                        opcode == "setp.ge.s16" || opcode == "setp.gt.s16" || opcode == "setp.lt.s16" ||
@@ -1223,13 +1262,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
                 const bool fp16 = opcode.find(".f16") != std::string::npos;
+                const bool unordered = opcode.find(".equ.") != std::string::npos || opcode.find(".neu.") != std::string::npos ||
+                                       opcode.find(".ltu.") != std::string::npos || opcode.find(".leu.") != std::string::npos ||
+                                       opcode.find(".gtu.") != std::string::npos || opcode.find(".geu.") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     bool value = false;
                     if (fp) {
                         auto lhs = float_operand(state[tid], b, tid, threads);
                         auto rhs = float_operand(state[tid], c, tid, threads);
-                        value = opcode == "setp.ge.f32" ? lhs >= rhs :
+                        if (unordered) value = unordered_compare(opcode, lhs, rhs);
+                        else value = opcode == "setp.ge.f32" ? lhs >= rhs :
                                 opcode == "setp.gt.f32" ? lhs > rhs :
                                 opcode == "setp.lt.f32" ? lhs < rhs :
                                 opcode == "setp.le.f32" ? lhs <= rhs :
@@ -1237,7 +1280,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (fp64) {
                         auto lhs = double_operand(state[tid], b, tid, threads);
                         auto rhs = double_operand(state[tid], c, tid, threads);
-                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                        if (unordered) value = unordered_compare(opcode, lhs, rhs);
+                        else value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :

@@ -131,6 +131,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accept scoped PTX loads, stores, atomics, and reductions, plus `fence` and cache-level `prefetch.global`.
 - Execute 16-bit integer PTX arithmetic, logic, compares, selects, and conversions.
 - Execute `mul24`, `mad24`, and saturating signed 32-bit add, subtract, and multiply-add.
+- Execute unordered f32 and f64 compares, including `nan` and `num`.
 
 ### Added
 
