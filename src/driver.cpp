@@ -412,6 +412,21 @@ CUresult cuEventDestroy(CUevent event) {
     return CUDA_SUCCESS;
 }
 
+CUresult cuEventQuery(CUevent event) {
+    auto found = events.find(event);
+    if (found == events.end()) return CUDA_ERROR_INVALID_HANDLE;
+    // Recorded work has already finished, because a launch or copy returns only after it completes.
+    return found->second.recorded ? CUDA_SUCCESS : 600;
+}
+
+CUresult cuStreamWaitEvent(CUstream stream, CUevent event, unsigned) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    auto found = events.find(event);
+    if (found == events.end()) return CUDA_ERROR_INVALID_HANDLE;
+    if (!found->second.recorded) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
 namespace {
 cudaError_t ensure_runtime() {
     if (cuInit(0) != CUDA_SUCCESS) return cudaErrorInvalidValue;
@@ -587,6 +602,24 @@ cudaError_t cudaEventElapsedTime(float* milliseconds, cudaEvent_t start, cudaEve
 
 cudaError_t cudaEventDestroy(cudaEvent_t event) {
     return cuEventDestroy(event) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaEventCreateWithFlags(cudaEvent_t* event, unsigned flags) {
+    if (flags != 0 && flags != 2) return remember(cudaErrorInvalidValue);
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuEventCreate(event, flags) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaEventQuery(cudaEvent_t event) {
+    auto result = cuEventQuery(event);
+    if (result == CUDA_SUCCESS) return cudaSuccess;
+    if (result == 600) return remember(cudaErrorNotReady);
+    return remember(cudaErrorInvalidValue);
+}
+
+cudaError_t cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event, unsigned flags) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuStreamWaitEvent(stream, event, flags) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 namespace {

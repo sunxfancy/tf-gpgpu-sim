@@ -98,6 +98,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Report simulated CUDA device properties and attributes.
 - Allocate pinned host memory for CUDA copies.
 - Report free device memory and reject allocations past the reported capacity.
+- Query CUDA events, wait on them from a stream, and execute `bfe.s32`.
 
 ### Added
 

@@ -1430,7 +1430,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mad.wide.u32" || opcode == "mad.wide.s32" || opcode == "bfe.u32" ||
-                       opcode == "prmt.b32") {
+                       opcode == "bfe.s32" || opcode == "prmt.b32") {
                 next(a); next(b); next(c);
                 std::string extra;
                 next(extra);
@@ -1446,7 +1446,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         state[tid].reg[a] = static_cast<std::uint64_t>(
                             static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
                             static_cast<std::int32_t>(rhs) + static_cast<std::int64_t>(addend));
-                    else if (opcode == "bfe.u32") {
+                    else if (opcode == "bfe.u32" || opcode == "bfe.s32") {
                         unsigned start = static_cast<unsigned>(rhs);
                         unsigned len = static_cast<unsigned>(addend);
                         std::uint32_t value = static_cast<std::uint32_t>(lhs);
@@ -1454,7 +1454,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         else {
                             unsigned width = std::min(len, 32u - start);
                             std::uint32_t mask = width == 32 ? 0xffffffffu : ((1u << width) - 1u);
-                            state[tid].reg[a] = (value >> start) & mask;
+                            std::uint32_t bits = (value >> start) & mask;
+                            if (opcode == "bfe.s32" && width < 32 && (bits & (1u << (width - 1))))
+                                bits |= ~mask;
+                            state[tid].reg[a] = bits;
                         }
                     } else {
                         std::uint64_t source = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(rhs)) << 32) |

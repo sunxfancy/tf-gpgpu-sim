@@ -100,8 +100,12 @@ int main(int argc, char** argv) {
         cudaEvent_t start = nullptr;
         cudaEvent_t stop = nullptr;
         check(cudaStreamCreate(&stream), "cudaStreamCreate");
-        check(cudaEventCreate(&start), "cudaEventCreate");
+        check(cudaEventCreateWithFlags(&start, 0), "cudaEventCreateWithFlags");
         check(cudaEventCreate(&stop), "cudaEventCreate");
+        if (cudaEventQuery(start) != cudaErrorNotReady) {
+            std::cerr << "unrecorded event query mismatch\n";
+            return 1;
+        }
         std::uint32_t input[2] = {7, 9};
         check(cudaMemcpyAsync(pointer, input, sizeof(input), cudaMemcpyHostToDevice, stream), "cudaMemcpyAsync");
         check(cudaMemcpy(scratch, pointer, 8, cudaMemcpyDeviceToDevice), "cudaMemcpy");
@@ -116,6 +120,8 @@ int main(int argc, char** argv) {
         check(cudaEventRecord(start, stream), "cudaEventRecord");
         check(cudaLaunchKernel(&addone, dim3(1), dim3(2), params, 0, stream), "cudaLaunchKernel");
         check(cudaEventRecord(stop, stream), "cudaEventRecord");
+        check(cudaEventQuery(stop), "cudaEventQuery");
+        check(cudaStreamWaitEvent(stream, stop, 0), "cudaStreamWaitEvent");
         check(cudaEventSynchronize(stop), "cudaEventSynchronize");
         float elapsed = -1.0f;
         check(cudaEventElapsedTime(&elapsed, start, stop), "cudaEventElapsedTime");
