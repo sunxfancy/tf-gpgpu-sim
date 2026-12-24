@@ -152,6 +152,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute SIMD video arithmetic, average, and compare.
 - Reduce surface elements with `sured`.
 - Accumulate `mma.sync` f16 fragments in f16.
+- Execute `mma.sync` for `.m8n8k4` with f16 inputs.
 
 ### Added
 
