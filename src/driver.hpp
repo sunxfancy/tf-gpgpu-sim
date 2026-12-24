@@ -53,3 +53,17 @@ cudaError_t cudaFree(void* pointer);
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind);
 cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes);
 cudaError_t cudaDeviceSynchronize();
+
+struct dim3 {
+    unsigned x, y, z;
+    dim3(unsigned x_ = 1, unsigned y_ = 1, unsigned z_ = 1) : x(x_), y(y_), z(z_) {}
+};
+
+// Registration hooks used by host code in place of an nvcc fatbinary.
+void** __cudaRegisterFatBinary(void* fatCubin);
+void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* deviceFun,
+                            const char* deviceName, int threadLimit, void* tid, void* bid,
+                            void* blockDim, void* gridDim, int* warpSize);
+void __cudaUnregisterFatBinary(void** fatCubinHandle);
+cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
+                             void** args, std::size_t shared_bytes, void* stream);

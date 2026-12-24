@@ -21,8 +21,6 @@ int main(int argc, char** argv) {
     try {
         CUdevice device = 0;
         CUcontext context = nullptr;
-        CUmodule module = nullptr;
-        CUfunction function = nullptr;
         void* pointer = nullptr;
         void* scratch = nullptr;
         check(cuInit(0), "cuInit");
@@ -37,18 +35,20 @@ int main(int argc, char** argv) {
         check(cudaMemcpy(pointer, input, sizeof(input), cudaMemcpyHostToDevice), "cudaMemcpy");
         check(cudaMemcpy(scratch, pointer, 8, cudaMemcpyDeviceToDevice), "cudaMemcpy");
         check(cudaMemcpy(pointer, scratch, 8, cudaMemcpyDeviceToDevice), "cudaMemcpy");
-        check(cuModuleLoad(&module, argv[1]), "cuModuleLoad");
-        check(cuModuleGetFunction(&function, module, "addone"), "cuModuleGetFunction");
+        void** fatbin = __cudaRegisterFatBinary(argv[1]);
+        static char addone;
+        __cudaRegisterFunction(fatbin, &addone, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
         std::uint32_t threads = 2;
         auto address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(pointer));
         void* params[2] = {&address, &threads};
-        check(cuLaunchKernel(function, 1, 1, 1, 2, 1, 1, 0, nullptr, params, nullptr), "cuLaunchKernel");
+        check(cudaLaunchKernel(&addone, dim3(1), dim3(2), params, 0, nullptr), "cudaLaunchKernel");
         check(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
         std::uint32_t output[2] = {};
         check(cudaMemcpy(output, pointer, sizeof(output), cudaMemcpyDeviceToHost), "cudaMemcpy");
         check(cudaFree(pointer), "cudaFree");
         check(cudaFree(scratch), "cudaFree");
-        check(cuModuleUnload(module), "cuModuleUnload");
+        __cudaUnregisterFatBinary(fatbin);
         if (output[0] != 8 || output[1] != 10) {
             std::cerr << "host result mismatch\n";
             return 1;

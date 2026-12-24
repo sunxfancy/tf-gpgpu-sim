@@ -301,3 +301,50 @@ cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes) {
 cudaError_t cudaDeviceSynchronize() {
     return cuCtxSynchronize() == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
 }
+
+namespace {
+struct Registered {
+    std::string path;
+    std::string entry;
+};
+std::unordered_map<void**, std::string> fatbins;
+std::unordered_map<const void*, Registered> kernels;
+}
+
+void** __cudaRegisterFatBinary(void* fatCubin) {
+    auto* handle = new void*;
+    *handle = fatCubin;
+    fatbins[handle] = fatCubin ? static_cast<const char*>(fatCubin) : "";
+    return handle;
+}
+
+void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* deviceFun,
+                            const char* deviceName, int, void*, void*, void*, void*, int*) {
+    auto found = fatbins.find(fatCubinHandle);
+    if (found == fatbins.end() || !hostFun) return;
+    const char* entry = deviceName && deviceName[0] ? deviceName : deviceFun;
+    if (!entry) return;
+    kernels[hostFun] = Registered{found->second, entry};
+}
+
+void __cudaUnregisterFatBinary(void** fatCubinHandle) {
+    fatbins.erase(fatCubinHandle);
+    delete fatCubinHandle;
+}
+
+cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
+                             void** args, std::size_t, void*) {
+    auto found = kernels.find(function);
+    if (found == kernels.end() || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    CUmodule module = nullptr;
+    CUfunction entry = nullptr;
+    if (cuModuleLoad(&module, found->second.path.c_str()) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+    if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS) {
+        cuModuleUnload(module);
+        return cudaErrorInvalidValue;
+    }
+    CUresult launched = cuLaunchKernel(entry, grid.x, grid.y, grid.z, block.x, block.y, block.z,
+                                       0, nullptr, args, nullptr);
+    cuModuleUnload(module);
+    return launched == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}

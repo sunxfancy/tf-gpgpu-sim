@@ -63,6 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Expose the CUDA driver entry points `cuInit`, `cuMemAlloc`, `cuMemcpyHtoD`, `cuModuleLoad`, and `cuLaunchKernel`.
 - Charge extra energy for special-function instructions, L1 hits and misses, and DRAM accesses.
 - Add CUDA runtime memory entry points for allocate, free, copy, memset, and synchronize.
+- Launch a registered PTX kernel through `cudaLaunchKernel`.
 
 ### Added
 
