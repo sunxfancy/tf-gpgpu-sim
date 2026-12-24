@@ -12,7 +12,8 @@
 // and.b32, xor.b32, shl.b32, shr.u32, setp.ge.u32, setp.lt.u32, setp.eq.u32,
 // setp.ge.f32, setp.lt.f32, setp.eq.f32, bra, ld.global.u32, ld.global.f32,
 // st.global.u32, st.global.f32, ld.shared.u32, st.shared.u32, ld.const.u32,
-// ld.const.f32, atom.global.add.u32, atom.shared.add.u32, bar.sync, exit.
+// ld.const.f32, ld.local.u32, st.local.u32, atom.global.add.u32, atom.shared.add.u32,
+// vote.ballot.b32, vote.any.pred, vote.all.pred, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
 // Special registers: %tid.x, %ntid.x, %ctaid.x, %nctaid.x.
 std::vector<WarpTrace> run_ptx(const std::string& path);

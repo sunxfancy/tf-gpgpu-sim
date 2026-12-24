@@ -111,6 +111,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::unordered_map<std::uint64_t, std::uint32_t> memory;
     std::unordered_map<std::uint64_t, std::uint32_t> shared;
     std::unordered_map<std::uint64_t, std::uint32_t> constant;
+    std::unordered_map<std::uint64_t, std::uint32_t> local;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect_shared;
@@ -363,6 +364,57 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred") {
+                next(a); next(b);
+                bool negate = !b.empty() && b[0] == '!';
+                std::string pred = negate ? b.substr(1) : b;
+                std::uint32_t ballot = 0;
+                bool any = false, all = true;
+                for (unsigned tid : active) {
+                    bool value = read_reg(state[tid], pred) != 0;
+                    if (negate) value = !value;
+                    if (value) {
+                        ballot |= 1u << (tid - base);
+                        any = true;
+                    } else {
+                        all = false;
+                    }
+                }
+                for (unsigned tid : active) {
+                    if (opcode == "vote.ballot.b32") state[tid].reg[a] = ballot;
+                    else if (opcode == "vote.any.pred") state[tid].reg[a] = any ? 1 : 0;
+                    else state[tid].reg[a] = all ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                inst.src.push_back(reg_id(pred));
+            } else if (opcode == "ld.local.u32") {
+                next(a); next(b);
+                inst.kind = 'M';
+                inst.width = 4;
+                inst.dest = {reg_id(a)};
+                inst.src.push_back(reg_id(address_reg(b)));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = read_reg(state[tid], address_reg(b));
+                    auto key = (static_cast<std::uint64_t>(tid) << 32) | address;
+                    inst.addresses.push_back(key);
+                    auto found = local.find(key);
+                    if (found == local.end()) throw std::runtime_error("PTX load from uninitialized local address");
+                    state[tid].reg[a] = found->second;
+                }
+            } else if (opcode == "st.local.u32") {
+                next(a); next(b);
+                inst.kind = 'M';
+                inst.width = 4;
+                inst.src.push_back(reg_id(address_reg(a)));
+                inst.src.push_back(reg_id(b));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = read_reg(state[tid], address_reg(a));
+                    auto key = (static_cast<std::uint64_t>(tid) << 32) | address;
+                    inst.addresses.push_back(key);
+                    local[key] = static_cast<std::uint32_t>(read_reg(state[tid], b));
+                }
             } else if (opcode == "ld.global.u32" || opcode == "ld.global.f32" ||
                        opcode == "ld.shared.u32" || opcode == "ld.const.u32" || opcode == "ld.const.f32") {
                 next(a); next(b);
