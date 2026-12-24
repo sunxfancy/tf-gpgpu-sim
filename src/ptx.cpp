@@ -778,6 +778,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     auto value = read_reg(state[tid], b);
                     space[address] = wide ? value : static_cast<std::uint32_t>(value);
                 }
+            } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
+                inst.kind = 'A';
             } else if (opcode == "bar.sync") {
                 next(a);
                 for (unsigned lane = 0; lane < lanes; ++lane) {
