@@ -178,6 +178,9 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     int cycle = 0;
     size_t issued = 0;
     int energy = 0;
+    int l1_hits = 0;
+    int l1_misses = 0;
+    int dram_accesses = 0;
     auto admit = [&]() {
         if (!grouped) return;
         for (size_t c = 0; c < ctas.size(); ++c) {
@@ -320,6 +323,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             int latency = mem_latency[i];
             done[i] = std::max(done[i], cycle + latency);
             missed[i] = grouped && caches[sm[i]].miss(inst);
+            bool dram_miss = false;
+            if (missed[i])
+                for (auto address : inst.addresses)
+                    if (!l2.contains(address / 128)) dram_miss = true;
             caches[sm[i]].install(inst, l2, dram);
             constants[sm[i]].install(inst, dram);
             textures[sm[i]].install(inst, dram);
@@ -330,6 +337,20 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             pc[i] += 1;
             issued += 1;
             energy += instruction_energy(inst.kind);
+            if (special_function(inst.opcode)) energy += 2;
+            if (grouped && inst.kind == 'M' && !inst.addresses.empty()) {
+                if (missed[i]) {
+                    ++l1_misses;
+                    energy += 4;
+                    if (dram_miss) {
+                        ++dram_accesses;
+                        energy += 8;
+                    }
+                } else {
+                    ++l1_hits;
+                    energy += 1;
+                }
+            }
             // A miss keeps its MSHR until the full latency completes, but the
             // issue port is free on the next cycle so another miss can start.
             if (missed[i]) {
@@ -349,7 +370,9 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     const int leakage = cycles * sms * config.leakage;
     std::cout << "cycles=" << cycles
               << " issued=" << issued << " warps=" << n << " energy=" << energy
-              << " leakage=" << leakage << " total_energy=" << energy + leakage << '\n';
+              << " leakage=" << leakage << " total_energy=" << energy + leakage
+              << " l1_hit=" << l1_hits << " l1_miss=" << l1_misses
+              << " dram=" << dram_accesses << '\n';
     return cycles;
 }
 

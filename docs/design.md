@@ -28,7 +28,7 @@
 7. `.shared`、`.local` 和 `.const` 声明会分配符号地址，指令可以用这些符号名。地址也可以写成 `[reg+imm]` 或 `[symbol+imm]`。`ld.param` 支持更多标量类型。共享内存按 32 个 bank、每字 4 字节计。延迟等于同一 bank 上不同地址的最大个数，至少 1 周期。同一地址的多个线程按广播计一次。共享访存不占用全局访存槽。
 8. `bar.sync` 让 warp 等到同一 CTA 中尚未结束的 warp 都到达同一屏障后再继续。屏障本身占 1 周期。
 9. 常量加载进入每个 SM 自己的常量缓存：4 路全相联，每线 64 字节。命中 2 周期。未命中支付去程 4 周期、DRAM 行延迟和回程 4 周期。未命中时若共享互连仍忙，还要先等待。常量加载不占用全局访存槽。
-10. 每条已发射指令计入活动能量：计算和屏障 1，共享访存 4，常量访存 3，全局或局部访存 8。结果行打印 `energy`。每个 SM 每个周期再计入漏电能量，默认 2。`leakage` 是漏电合计，`total_energy` 是活动能量加漏电。`--config` 可以改每个 SM 每周期的漏电。
+10. 每条已发射指令计入活动能量：计算和屏障 1，共享访存 4，常量访存 3，全局或局部访存 8。特殊功能单元指令再加 2。分组全局访存命中 L1 再加 1，未命中再加 4；若 L2 也未命中，再加 8。结果行打印 `energy`，以及 `l1_hit`、`l1_miss` 和 `dram`。每个 SM 每个周期再计入漏电能量，默认 2。`leakage` 是漏电合计，`total_energy` 是活动能量加漏电。`--config` 可以改每个 SM 每周期的漏电。
 11. 每个 SM 有 4 个 MSHR。未命中占用一个 MSHR 直到完整延迟结束，但访存端口下一周期即可再接收请求。MSHR 用尽时，新的未命中不能发射。
 12. 分组 trace 和 PTX 默认使用两个 SM。每个 SM 每个周期按轮询选择一个已就绪的 warp 发射，并各自保有 L1 和访存槽。每个 SM 同时只接纳一个 CTA；多出来的 CTA 等到有 SM 空出后再进入。普通 `.trace` 仍允许所有就绪 warp 在同一周期发射，并共用一个访存槽。`--config` 可以改 SM 数、每 SM 的 CTA 数、MSHR 数、L1/L2/常量/纹理缓存行数、L2 bank 数、DRAM bank 数和寄存器 bank 数。未给出的项保持上述默认值。`icache_lines` 默认为 0，表示不模拟指令缓存。大于 0 时，每个 SM 有自己的指令缓存，每行 4 条指令。未命中时该 warp 不能发射，填充需要 16 周期加上 DRAM 行延迟。若共享互连仍忙，填充还要先等待，并占用这条互连 4 周期。
 
@@ -42,7 +42,7 @@
 
 ## 验证与性能路线
 
-本机 Linux x64 与 GCC、TensorFlow 2.10 CPU SDK 上，CTest 已通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=61 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
+本机 Linux x64 与 GCC、TensorFlow 2.10 CPU SDK 上，CTest 已通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=61 issued=5 warps=2 energy=43 leakage=244 total_energy=287 l1_hit=1 l1_miss=2 dram=1`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
 
 当前每周期调用一次 SessionRun 并回传状态。下一步可先用同一份真实 trace 检查动态指令数和每个 warp 的顺序，再分别测单实例耗时与多配置吞吐。若瓶颈来自主机调度，可将多周期循环移入图；若集中在仲裁，可保留相同输入输出契约并实现 GPU 自定义算子。NVIDIA 路径可用 CUDA；R9700 路径需先验证 TensorFlow/ROCm 与 HIP 算子工具链。若要求整个区域经 XLA 编译，还需提供对应的 lowering 或 custom call。[TensorFlow 自定义算子](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom call](https://openxla.org/xla/custom_call)
 

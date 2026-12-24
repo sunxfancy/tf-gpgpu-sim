@@ -28,7 +28,7 @@ ctest --test-dir build --output-on-failure
 ./build/cuda_host examples/runtime_add.ptx
 ```
 
-`examples/contention.trace` 输出 `cycles=9 issued=5 warps=2 energy=26 leakage=18 total_energy=44`。`examples/contention.traceg` 会走合并访存、L1、L2、互连和 DRAM，输出 `cycles=61 issued=5 warps=2`。加上 --verify 后，每周期对照独立标量实现检查发射掩码、就绪周期和访存槽释放周期。加上 `--dump` 会打印每个 warp 的动态指令顺序；`.traceg` 还会打印 PC、掩码、操作码、宽度和展开后的地址。
+`examples/contention.trace` 输出 `cycles=9 issued=5 warps=2 energy=26 leakage=18 total_energy=44 l1_hit=0 l1_miss=0 dram=0`。`examples/contention.traceg` 会走合并访存、L1、L2、互连和 DRAM，输出 `cycles=61 issued=5 warps=2 energy=43 leakage=244 total_energy=287 l1_hit=1 l1_miss=2 dram=1`。加上 --verify 后，每周期对照独立标量实现检查发射掩码、就绪周期和访存槽释放周期。加上 `--dump` 会打印每个 warp 的动态指令顺序；`.traceg` 还会打印 PC、掩码、操作码、宽度和展开后的地址。
 
 ## 实现边界
 
