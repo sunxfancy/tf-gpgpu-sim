@@ -64,6 +64,26 @@ int main(int argc, char** argv) {
             std::cerr << "device property mismatch\n";
             return 1;
         }
+        void* pinned = nullptr;
+        check(cudaMallocHost(&pinned, 8), "cudaMallocHost");
+        auto* pinned_words = static_cast<std::uint32_t*>(pinned);
+        pinned_words[0] = 3;
+        pinned_words[1] = 5;
+        check(cudaMemcpy(scratch, pinned, 8, cudaMemcpyHostToDevice), "cudaMemcpy");
+        pinned_words[0] = 0;
+        pinned_words[1] = 0;
+        check(cudaMemcpy(pinned, scratch, 8, cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (pinned_words[0] != 3 || pinned_words[1] != 5) {
+            std::cerr << "pinned host mismatch\n";
+            return 1;
+        }
+        check(cudaFreeHost(pinned), "cudaFreeHost");
+        void* host_alloc = nullptr;
+        check(cudaHostAlloc(&host_alloc, 4, 0), "cudaHostAlloc");
+        check(cudaFreeHost(host_alloc), "cudaFreeHost");
+        void* driver_host = nullptr;
+        check(cuMemAllocHost(&driver_host, 4), "cuMemAllocHost");
+        check(cuMemFreeHost(driver_host), "cuMemFreeHost");
         cudaStream_t stream = nullptr;
         cudaEvent_t start = nullptr;
         cudaEvent_t stop = nullptr;

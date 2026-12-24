@@ -30,6 +30,8 @@ CUresult cuCtxCreate(CUcontext* context, unsigned flags, CUdevice device);
 CUresult cuCtxSynchronize();
 CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes);
 CUresult cuMemFree(CUdeviceptr device);
+CUresult cuMemAllocHost(void** host, std::size_t bytes);
+CUresult cuMemFreeHost(void* host);
 CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes);
 CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes);
 CUresult cuMemsetD8(CUdeviceptr device, unsigned char value, std::size_t bytes);
@@ -66,6 +68,9 @@ constexpr cudaError_t cudaErrorInvalidValue = 1;
 
 cudaError_t cudaMalloc(void** pointer, std::size_t bytes);
 cudaError_t cudaFree(void* pointer);
+cudaError_t cudaMallocHost(void** pointer, std::size_t bytes);
+cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags);
+cudaError_t cudaFreeHost(void* pointer);
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind);
 cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes);
 cudaError_t cudaDeviceSynchronize();

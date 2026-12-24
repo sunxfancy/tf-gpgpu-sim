@@ -5,6 +5,7 @@
 #include "sim.hpp"
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -31,6 +32,7 @@ struct Function {
 
 PtxMemory memory;
 std::unordered_map<CUdeviceptr, std::size_t> allocations;
+std::unordered_set<void*> host_allocations;
 CUdeviceptr next_address = 0x10000;
 bool initialized = false;
 bool context_created = false;
@@ -176,6 +178,23 @@ CUresult cuMemFree(CUdeviceptr device) {
     if (found == allocations.end()) return CUDA_ERROR_INVALID_VALUE;
     for (std::size_t i = 0; i < found->second; ++i) memory.global.erase(device + i);
     allocations.erase(found);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemAllocHost(void** host, std::size_t bytes) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!host || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    void* pointer = std::malloc(bytes);
+    if (!pointer) return CUDA_ERROR_INVALID_VALUE;
+    host_allocations.insert(pointer);
+    *host = pointer;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemFreeHost(void* host) {
+    if (!host) return CUDA_SUCCESS;
+    if (!host_allocations.erase(host)) return CUDA_ERROR_INVALID_VALUE;
+    std::free(host);
     return CUDA_SUCCESS;
 }
 
@@ -405,6 +424,20 @@ cudaError_t cudaMalloc(void** pointer, std::size_t bytes) {
 cudaError_t cudaFree(void* pointer) {
     if (!pointer) return cudaSuccess;
     return cuMemFree(device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaMallocHost(void** pointer, std::size_t bytes) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemAllocHost(pointer, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags) {
+    if (flags != 0) return remember(cudaErrorInvalidValue);
+    return cudaMallocHost(pointer, bytes);
+}
+
+cudaError_t cudaFreeHost(void* pointer) {
+    return remember(cuMemFreeHost(pointer) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind) {
