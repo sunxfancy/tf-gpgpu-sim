@@ -82,20 +82,41 @@ void L1Cache::touch(std::uint64_t line) {
     lines_[line] = lru_.begin();
 }
 
+void L1Cache::access_dram(const Instruction& inst, L2Cache& l2, Dram& dram) {
+    if (inst.kind != 'M' || !inst.grouped) return;
+    std::unordered_set<std::uint64_t> present(lru_.begin(), lru_.end());
+    auto lru = lru_;
+    auto dirty = dirty_;
+    for (auto line : unique_lines(inst)) {
+        if (present.count(line)) continue;
+        if (static_cast<int>(lru.size()) == kLines && dirty.count(lru.back())) {
+            auto victim = lru.back();
+            if (!l2.contains(victim)) dram.access(victim);
+            l2.access_dram(victim, dram);
+        }
+        if (!l2.contains(line)) dram.access(line);
+        l2.access_dram(line, dram);
+        if (static_cast<int>(lru.size()) == kLines) {
+            present.erase(lru.back());
+            dirty.erase(lru.back());
+            lru.pop_back();
+        }
+        lru.push_front(line);
+        present.insert(line);
+    }
+}
+
 void L1Cache::install(const Instruction& inst, L2Cache& l2, Dram& dram) {
     if (inst.kind != 'M' || !inst.grouped) return;
     const bool store = writes_memory(inst);
     for (auto line : unique_lines(inst)) {
         if (!lines_.count(line)) {
-            if (static_cast<int>(lru_.size()) == kLines && dirty_.count(lru_.back())) {
-                auto victim = lru_.back();
-                if (!l2.contains(victim)) dram.access(victim);
-                l2.install(victim, true, dram);
-            }
-            if (!l2.contains(line)) dram.access(line);
+            if (static_cast<int>(lru_.size()) == kLines && dirty_.count(lru_.back()))
+                l2.install(lru_.back(), true, dram);
             l2.install(line, false, dram);
         }
         touch(line);
         if (store) dirty_.insert(line);
     }
+    (void)dram;
 }

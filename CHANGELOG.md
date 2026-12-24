@@ -50,6 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add runtime host copies, device copies, memset, and free.
 - Execute lane and warp special registers and common integer conversions.
 - Execute predicate logic and uniform branches.
+- Queue DRAM requests per bank so a later request waits for the bank.
 
 ### Added
 

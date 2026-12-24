@@ -190,10 +190,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                                          [&](int done_cycle) { return done_cycle <= cycle; }),
                           pending.end());
         }
+        dram.begin_cycle(cycle);
         for (int s = 0; s < sms; ++s) {
             if (icache_fill[s] && cycle >= icache_done[s]) {
                 icaches[s].install(icache_line[s]);
-                dram.access(icache_line[s]);
                 icache_fill[s] = 0;
             }
         }
@@ -225,6 +225,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                         icache_fill[sm[i]] = 1;
                         icache_line[sm[i]] = line;
                         icache_done[sm[i]] = cycle + 16 + dram.latency(line);
+                        dram.access(line);
                     }
                 }
             }
@@ -253,6 +254,15 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                 if (!keep) opcode[i] = 0;
             }
         }
+        // Reserve DRAM banks in issue order so a later request waits for the bank.
+        for (int i = 0; i < n; ++i) {
+            if (!opcode[i]) continue;
+            const auto& inst = warps[i].insts[pc[i]];
+            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
+            caches[sm[i]].access_dram(inst, l2, dram);
+            constants[sm[i]].access_dram(inst, dram);
+            textures[sm[i]].access_dram(inst, dram);
+        }
         auto step = graph.run(cycle, opcode, ready, free, mem_latency, sm);
         if (verify) {
             auto expected = scalar_step(cycle, opcode, ready, free, mem_latency, sm);
@@ -264,7 +274,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
         for (int i = 0; i < n; ++i) {
             if (!step.issued[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
-            int latency = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
+            int latency = mem_latency[i];
             done[i] = std::max(done[i], cycle + latency);
             missed[i] = grouped && caches[sm[i]].miss(inst);
             caches[sm[i]].install(inst, l2, dram);

@@ -14,6 +14,7 @@ public:
     explicit ConstCache(int lines = 4);
     int latency(const Instruction& inst, const Dram& dram) const;
     void install(const Instruction& inst, Dram& dram);
+    void access_dram(const Instruction& inst, Dram& dram);
 
 private:
     int kLines = 4;
