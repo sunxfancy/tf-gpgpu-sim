@@ -31,8 +31,14 @@ int main(int argc, char** argv) {
         check(cudaMalloc(&pointer, 8), "cudaMalloc");
         check(cudaMalloc(&scratch, 8), "cudaMalloc");
         check(cudaMemset(scratch, 0, 8), "cudaMemset");
+        cudaStream_t stream = nullptr;
+        cudaEvent_t start = nullptr;
+        cudaEvent_t stop = nullptr;
+        check(cudaStreamCreate(&stream), "cudaStreamCreate");
+        check(cudaEventCreate(&start), "cudaEventCreate");
+        check(cudaEventCreate(&stop), "cudaEventCreate");
         std::uint32_t input[2] = {7, 9};
-        check(cudaMemcpy(pointer, input, sizeof(input), cudaMemcpyHostToDevice), "cudaMemcpy");
+        check(cudaMemcpyAsync(pointer, input, sizeof(input), cudaMemcpyHostToDevice, stream), "cudaMemcpyAsync");
         check(cudaMemcpy(scratch, pointer, 8, cudaMemcpyDeviceToDevice), "cudaMemcpy");
         check(cudaMemcpy(pointer, scratch, 8, cudaMemcpyDeviceToDevice), "cudaMemcpy");
         void** fatbin = __cudaRegisterFatBinary(argv[1]);
@@ -42,14 +48,23 @@ int main(int argc, char** argv) {
         std::uint32_t threads = 2;
         auto address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(pointer));
         void* params[2] = {&address, &threads};
-        check(cudaLaunchKernel(&addone, dim3(1), dim3(2), params, 0, nullptr), "cudaLaunchKernel");
+        check(cudaEventRecord(start, stream), "cudaEventRecord");
+        check(cudaLaunchKernel(&addone, dim3(1), dim3(2), params, 0, stream), "cudaLaunchKernel");
+        check(cudaEventRecord(stop, stream), "cudaEventRecord");
+        check(cudaEventSynchronize(stop), "cudaEventSynchronize");
+        float elapsed = -1.0f;
+        check(cudaEventElapsedTime(&elapsed, start, stop), "cudaEventElapsedTime");
+        check(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
         check(cudaDeviceSynchronize(), "cudaDeviceSynchronize");
         std::uint32_t output[2] = {};
-        check(cudaMemcpy(output, pointer, sizeof(output), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaMemcpyAsync(output, pointer, sizeof(output), cudaMemcpyDeviceToHost, stream), "cudaMemcpyAsync");
+        check(cudaEventDestroy(start), "cudaEventDestroy");
+        check(cudaEventDestroy(stop), "cudaEventDestroy");
+        check(cudaStreamDestroy(stream), "cudaStreamDestroy");
         check(cudaFree(pointer), "cudaFree");
         check(cudaFree(scratch), "cudaFree");
         __cudaUnregisterFatBinary(fatbin);
-        if (output[0] != 8 || output[1] != 10) {
+        if (output[0] != 8 || output[1] != 10 || elapsed <= 0.0f) {
             std::cerr << "host result mismatch\n";
             return 1;
         }

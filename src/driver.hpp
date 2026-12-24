@@ -12,6 +12,7 @@ using CUcontext = void*;
 using CUmodule = void*;
 using CUfunction = void*;
 using CUstream = void*;
+using CUevent = void*;
 
 constexpr CUresult CUDA_SUCCESS = 0;
 constexpr CUresult CUDA_ERROR_INVALID_VALUE = 1;
@@ -36,6 +37,16 @@ CUresult cuLaunchKernel(CUfunction function,
                         unsigned shared_bytes, CUstream stream,
                         void** params, void** extra);
 CUresult cuModuleUnload(CUmodule module);
+CUresult cuStreamCreate(CUstream* stream, unsigned flags);
+CUresult cuStreamDestroy(CUstream stream);
+CUresult cuStreamSynchronize(CUstream stream);
+CUresult cuMemcpyHtoDAsync(CUdeviceptr device, const void* host, std::size_t bytes, CUstream stream);
+CUresult cuMemcpyDtoHAsync(void* host, CUdeviceptr device, std::size_t bytes, CUstream stream);
+CUresult cuEventCreate(CUevent* event, unsigned flags);
+CUresult cuEventRecord(CUevent event, CUstream stream);
+CUresult cuEventSynchronize(CUevent event);
+CUresult cuEventElapsedTime(float* milliseconds, CUevent start, CUevent end);
+CUresult cuEventDestroy(CUevent event);
 
 // CUDA runtime memory entry points. They create the driver context on first use.
 using cudaError_t = int;
@@ -53,6 +64,17 @@ cudaError_t cudaFree(void* pointer);
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind);
 cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes);
 cudaError_t cudaDeviceSynchronize();
+using cudaStream_t = void*;
+using cudaEvent_t = void*;
+cudaError_t cudaStreamCreate(cudaStream_t* stream);
+cudaError_t cudaStreamDestroy(cudaStream_t stream);
+cudaError_t cudaStreamSynchronize(cudaStream_t stream);
+cudaError_t cudaMemcpyAsync(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream);
+cudaError_t cudaEventCreate(cudaEvent_t* event);
+cudaError_t cudaEventRecord(cudaEvent_t event, cudaStream_t stream);
+cudaError_t cudaEventSynchronize(cudaEvent_t event);
+cudaError_t cudaEventElapsedTime(float* milliseconds, cudaEvent_t start, cudaEvent_t end);
+cudaError_t cudaEventDestroy(cudaEvent_t event);
 
 struct dim3 {
     unsigned x, y, z;
@@ -66,4 +88,4 @@ void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* de
                             void* blockDim, void* gridDim, int* warpSize);
 void __cudaUnregisterFatBinary(void** fatCubinHandle);
 cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
-                             void** args, std::size_t shared_bytes, void* stream);
+                             void** args, std::size_t shared_bytes, cudaStream_t stream);

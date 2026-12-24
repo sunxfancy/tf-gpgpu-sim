@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -36,6 +37,17 @@ bool context_created = false;
 std::unordered_map<CUmodule, Module> modules;
 std::unordered_map<CUfunction, Function> functions;
 std::uintptr_t next_handle = 1;
+std::unordered_set<CUstream> streams;
+struct Event {
+    bool recorded = false;
+    long long cycle = 0;
+};
+std::unordered_map<CUevent, Event> events;
+long long simulated_cycles = 0;
+
+bool known_stream(CUstream stream) {
+    return !stream || streams.count(stream);
+}
 
 CUresult fail(const std::exception&) {
     return CUDA_ERROR_INVALID_VALUE;
@@ -186,7 +198,8 @@ CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* 
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
                         unsigned block_x, unsigned block_y, unsigned block_z,
-                        unsigned, CUstream, void** params, void**) {
+                        unsigned, CUstream stream, void** params, void**) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
     try {
         auto found = functions.find(function);
         if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
@@ -214,7 +227,7 @@ CUresult cuLaunchKernel(CUfunction function,
             launch.params[found->second.params[i].name] = value;
         }
         auto warps = run_ptx(found->second.module->path, &launch);
-        simulate_warps(warps, true, false, SimConfig{});
+        simulated_cycles += simulate_warps(warps, true, false, SimConfig{});
         memory.global = std::move(launch.memory->global);
         return CUDA_SUCCESS;
     } catch (const std::exception& error) {
@@ -225,6 +238,75 @@ CUresult cuLaunchKernel(CUfunction function,
 
 CUresult cuModuleUnload(CUmodule module) {
     if (!modules.erase(module)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamCreate(CUstream* stream, unsigned) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!stream) return CUDA_ERROR_INVALID_VALUE;
+    auto handle = reinterpret_cast<CUstream>(next_handle++);
+    streams.insert(handle);
+    *stream = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamDestroy(CUstream stream) {
+    if (!stream || !streams.erase(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamSynchronize(CUstream stream) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyHtoDAsync(CUdeviceptr device, const void* host, std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpyHtoD(device, host, bytes);
+}
+
+CUresult cuMemcpyDtoHAsync(void* host, CUdeviceptr device, std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpyDtoH(host, device, bytes);
+}
+
+CUresult cuEventCreate(CUevent* event, unsigned) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!event) return CUDA_ERROR_INVALID_VALUE;
+    auto handle = reinterpret_cast<CUevent>(next_handle++);
+    events[handle] = Event{};
+    *event = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuEventRecord(CUevent event, CUstream stream) {
+    auto found = events.find(event);
+    if (found == events.end() || !known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    found->second.recorded = true;
+    found->second.cycle = simulated_cycles;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuEventSynchronize(CUevent event) {
+    auto found = events.find(event);
+    if (found == events.end()) return CUDA_ERROR_INVALID_HANDLE;
+    if (!found->second.recorded) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuEventElapsedTime(float* milliseconds, CUevent start, CUevent end) {
+    auto first = events.find(start);
+    auto second = events.find(end);
+    if (!milliseconds || first == events.end() || second == events.end()) return CUDA_ERROR_INVALID_VALUE;
+    if (!first->second.recorded || !second->second.recorded) return CUDA_ERROR_INVALID_VALUE;
+    // One simulated cycle is one nanosecond at the documented 1 GHz clock.
+    *milliseconds = static_cast<float>(second->second.cycle - first->second.cycle) / 1000000.0f;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuEventDestroy(CUevent event) {
+    if (!events.erase(event)) return CUDA_ERROR_INVALID_HANDLE;
     return CUDA_SUCCESS;
 }
 
@@ -302,6 +384,47 @@ cudaError_t cudaDeviceSynchronize() {
     return cuCtxSynchronize() == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
 }
 
+cudaError_t cudaStreamCreate(cudaStream_t* stream) {
+    if (ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    return cuStreamCreate(stream, 0) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaStreamDestroy(cudaStream_t stream) {
+    return cuStreamDestroy(stream) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaStreamSynchronize(cudaStream_t stream) {
+    if (ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    return cuStreamSynchronize(stream) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaMemcpyAsync(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+    if (!known_stream(stream) || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    return cudaMemcpy(dst, src, bytes, kind);
+}
+
+cudaError_t cudaEventCreate(cudaEvent_t* event) {
+    if (ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    return cuEventCreate(event, 0) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
+    if (ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    return cuEventRecord(event, stream) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaEventSynchronize(cudaEvent_t event) {
+    return cuEventSynchronize(event) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaEventElapsedTime(float* milliseconds, cudaEvent_t start, cudaEvent_t end) {
+    return cuEventElapsedTime(milliseconds, start, end) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaEventDestroy(cudaEvent_t event) {
+    return cuEventDestroy(event) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
 namespace {
 struct Registered {
     std::string path;
@@ -333,7 +456,7 @@ void __cudaUnregisterFatBinary(void** fatCubinHandle) {
 }
 
 cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
-                             void** args, std::size_t, void*) {
+                             void** args, std::size_t, cudaStream_t stream) {
     auto found = kernels.find(function);
     if (found == kernels.end() || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
     CUmodule module = nullptr;
@@ -344,7 +467,7 @@ cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
         return cudaErrorInvalidValue;
     }
     CUresult launched = cuLaunchKernel(entry, grid.x, grid.y, grid.z, block.x, block.y, block.z,
-                                       0, nullptr, args, nullptr);
+                                       0, stream, args, nullptr);
     cuModuleUnload(module);
     return launched == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
 }
