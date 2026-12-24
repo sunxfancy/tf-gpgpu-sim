@@ -3,6 +3,9 @@
 #include "ptx.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -39,6 +42,32 @@ std::uint64_t read_reg(const Thread& thread, std::string name) {
 
 bool special_reg(const std::string& text) {
     return text == "%tid.x" || text == "%ntid.x" || text == "%ctaid.x" || text == "%nctaid.x";
+}
+
+std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads);
+
+std::uint32_t float_bits(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+float bits_float(std::uint64_t bits) {
+    float value = 0;
+    auto narrowed = static_cast<std::uint32_t>(bits);
+    std::memcpy(&value, &narrowed, sizeof(value));
+    return value;
+}
+
+float float_operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
+    if (!text.empty() && (text[0] == '%' || special_reg(text)))
+        return bits_float(operand(thread, text, tid, threads));
+    if (text.size() > 2 && text[0] == '0' && (text[1] == 'f' || text[1] == 'F'))
+        return bits_float(number("0x" + text.substr(2)));
+    char* end = nullptr;
+    float value = std::strtof(text.c_str(), &end);
+    if (!end || *end != '\0') throw std::runtime_error("invalid PTX float");
+    return value;
 }
 
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
@@ -81,6 +110,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     unsigned threads = 0;
     std::unordered_map<std::uint64_t, std::uint32_t> memory;
     std::unordered_map<std::uint64_t, std::uint32_t> shared;
+    std::unordered_map<std::uint64_t, std::uint32_t> constant;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> expect_shared;
@@ -100,6 +130,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
             memory[number(address)] = static_cast<std::uint32_t>(number(value));
+        } else if (line.rfind("// gpusim.const ", 0) == 0) {
+            std::istringstream in(line.substr(16));
+            std::string address, value;
+            if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.const line");
+            constant[number(address)] = static_cast<std::uint32_t>(number(value));
         } else if (line.rfind("// gpusim.smem ", 0) == 0) {
             std::istringstream in(line.substr(15));
             std::string address, value;
@@ -237,10 +272,25 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
                 for (unsigned tid : active)
                     tpc[tid] = enabled(tid) ? found->second : pc + 1;
-            } else if (opcode == "mov.u32" || opcode == "mov.u64") {
+            } else if (opcode == "mov.u32" || opcode == "mov.u64" || opcode == "mov.f32") {
                 next(a); next(b);
-                for (unsigned tid : active)
-                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    state[tid].reg[a] = opcode == "mov.f32" ? float_bits(float_operand(state[tid], b, tid, threads))
+                                                            : operand(state[tid], b, tid, threads);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvt.f32.u32" || opcode == "cvt.rn.f32.u32" ||
+                       opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.u32.f32" || opcode == "cvt.rzi.u32.f32")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
+                    else
+                        state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
+                }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvta.to.global.u64") {
@@ -256,15 +306,39 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].reg[a] = found->second;
                 inst.dest = {reg_id(a)};
-            } else if (opcode == "setp.ge.u32" || opcode == "setp.lt.u32" || opcode == "setp.eq.u32") {
+            } else if (opcode == "setp.ge.u32" || opcode == "setp.lt.u32" || opcode == "setp.eq.u32" ||
+                       opcode == "setp.ge.f32" || opcode == "setp.lt.f32" || opcode == "setp.eq.f32") {
+                next(a); next(b); next(c);
+                const bool fp = opcode.find(".f32") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool value = false;
+                    if (fp) {
+                        auto lhs = float_operand(state[tid], b, tid, threads);
+                        auto rhs = float_operand(state[tid], c, tid, threads);
+                        value = opcode == "setp.ge.f32" ? lhs >= rhs :
+                                opcode == "setp.lt.f32" ? lhs < rhs : lhs == rhs;
+                    } else {
+                        auto lhs = operand(state[tid], b, tid, threads);
+                        auto rhs = operand(state[tid], c, tid, threads);
+                        value = opcode == "setp.ge.u32" ? lhs >= rhs :
+                                opcode == "setp.lt.u32" ? lhs < rhs : lhs == rhs;
+                    }
+                    state[tid].reg[a] = value ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "add.f32" || opcode == "sub.f32" || opcode == "mul.f32" || opcode == "div.f32") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto lhs = operand(state[tid], b, tid, threads);
-                    auto rhs = operand(state[tid], c, tid, threads);
-                    bool value = opcode == "setp.ge.u32" ? lhs >= rhs :
-                                 opcode == "setp.lt.u32" ? lhs < rhs : lhs == rhs;
-                    state[tid].reg[a] = value ? 1 : 0;
+                    auto lhs = float_operand(state[tid], b, tid, threads);
+                    auto rhs = float_operand(state[tid], c, tid, threads);
+                    float value = opcode == "add.f32" ? lhs + rhs :
+                                  opcode == "sub.f32" ? lhs - rhs :
+                                  opcode == "mul.f32" ? lhs * rhs : lhs / rhs;
+                    state[tid].reg[a] = float_bits(value);
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
@@ -289,14 +363,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "ld.global.u32" || opcode == "ld.shared.u32") {
+            } else if (opcode == "ld.global.u32" || opcode == "ld.global.f32" ||
+                       opcode == "ld.shared.u32" || opcode == "ld.const.u32" || opcode == "ld.const.f32") {
                 next(a); next(b);
                 const bool local = opcode == "ld.shared.u32";
+                const bool cached_const = opcode == "ld.const.u32" || opcode == "ld.const.f32";
                 inst.kind = local ? 'S' : 'M';
                 inst.width = 4;
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(address_reg(b)));
-                auto& space = local ? shared : memory;
+                auto& space = local ? shared : cached_const ? constant : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(b));
@@ -333,7 +409,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     found->second = old + static_cast<std::uint32_t>(read_reg(state[tid], value_text));
                     if (!dest.empty()) state[tid].reg[dest] = old;
                 }
-            } else if (opcode == "st.global.u32" || opcode == "st.shared.u32") {
+            } else if (opcode == "st.global.u32" || opcode == "st.global.f32" || opcode == "st.shared.u32") {
                 next(a); next(b);
                 const bool local = opcode == "st.shared.u32";
                 inst.kind = local ? 'S' : 'M';

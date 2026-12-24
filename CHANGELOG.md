@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Load PTX kernel parameters and execute address conversion plus more integer arithmetic.
 - Send L1 misses through a shared 8-line L2 before DRAM.
 - Execute global and shared atomic adds in the PTX subset.
+- Execute f32 arithmetic and constant-memory loads in the PTX subset.
 
 ### Added
 
