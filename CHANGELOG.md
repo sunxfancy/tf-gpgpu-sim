@@ -137,6 +137,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 8-bit integer PTX arithmetic, logic, compares, selects, and conversions.
 - Execute `elect.sync` and 64-bit `match.sync`.
 - Transpose an `m8n8` `b16` fragment with `movmatrix`, and accept `prefetchu`.
+- Execute CTA `mbarrier` init, arrive, drop, wait, and pending-count operations.
 
 ### Added
 

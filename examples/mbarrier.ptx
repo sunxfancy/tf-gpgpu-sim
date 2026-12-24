@@ -1,0 +1,55 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0xd00 1
+// gpusim.expect 0xd04 0
+// gpusim.expect 0xd08 4
+// gpusim.expect 0xd0c 0
+// gpusim.expect 0xd10 1
+
+.shared .align 8 .b8 syncbar[8];
+.shared .align 8 .b8 countbar[8];
+.shared .align 8 .b8 dropbar[8];
+
+.visible .entry mbarrier_sync()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<8>;
+    .reg .pred %p<6>;
+    mov.u32 %r1, %tid.x;
+    mov.u32 %r4, 0;
+    setp.eq.u32 %p1, %r1, 0;
+    setp.eq.u32 %p2, %r1, 0;
+    setp.eq.u32 %p4, %r1, 0;
+    mov.u64 %rd1, syncbar;
+    mov.u64 %rd2, countbar;
+    mov.u64 %rd3, dropbar;
+    @%p1 mbarrier.init.shared.b64 [%rd1], 32;
+    @%p1 mbarrier.init.shared.b64 [%rd2], 4;
+    @%p1 mbarrier.init.shared.b64 [%rd3], 2;
+    bar.sync 0;
+    @%p1 mbarrier.arrive.noComplete.shared.b64 %rd4, [%rd2], 1;
+    @%p1 mbarrier.pending_count.b64 %r2, %rd4;
+    @%p1 st.global.u32 [0xd08], %r2;
+    @%p1 mbarrier.arrive_drop.shared.b64 %rd5, [%rd3];
+    @%p1 mbarrier.test_wait.parity.shared.b64 %p2, [%rd3], 0;
+    selp.u32 %r3, 1, 0, %p2;
+    @%p1 st.global.u32 [0xd0c], %r3;
+    setp.eq.u32 %p3, %r1, 1;
+    @%p3 mbarrier.arrive.shared.b64 %rd5, [%rd3];
+    bar.sync 0;
+    @%p1 mbarrier.try_wait.parity.shared.b64 %p2, [%rd3], 0;
+    selp.u32 %r3, 1, 0, %p2;
+    @%p1 st.global.u32 [0xd10], %r3;
+    mbarrier.arrive.shared.b64 %rd6, [%rd1];
+    mbarrier.test_wait.shared.b64 %p4, [%rd1], %rd6;
+    selp.u32 %r4, 1, 0, %p4;
+    @%p1 st.global.u32 [0xd00], %r4;
+    sub.u32 %r5, 1, %r4;
+    redux.sync.add.u32 %r5, %r5, 0xffffffff;
+    @%p1 st.global.u32 [0xd04], %r5;
+    @%p1 mbarrier.inval.shared.b64 [%rd1];
+    exit;
+}

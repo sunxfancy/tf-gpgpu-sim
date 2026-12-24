@@ -721,6 +721,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned cta_y = (cta / grid_x) % grid_y;
     unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
+    struct Mbarrier {
+        bool valid = false;
+        std::uint32_t expected = 0;
+        std::uint32_t pending = 0;
+        std::uint32_t phase = 0;
+    };
+    std::unordered_map<std::uint64_t, Mbarrier> barriers;
     std::vector<Thread> state(threads);
     for (auto& thread : state) {
         thread.cta_x = cta_x;
@@ -3277,6 +3284,119 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     else updated = old ^ value;
                     store_bytes(space, address, updated, width);
                     if (!dest.empty()) state[tid].reg[dest] = old;
+                }
+            } else if (opcode.rfind("mbarrier.", 0) == 0) {
+                for (const char* qualifier : {".shared::cta", ".shared", ".cta", ".cluster", ".layout::v0"}) {
+                    auto at = opcode.find(qualifier);
+                    if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
+                }
+                const bool init = opcode == "mbarrier.init.b64";
+                const bool inval = opcode == "mbarrier.inval.b64";
+                const bool arrive = opcode == "mbarrier.arrive.b64" || opcode == "mbarrier.arrive.noComplete.b64";
+                const bool drop = opcode == "mbarrier.arrive_drop.b64";
+                const bool wait = opcode == "mbarrier.test_wait.b64" || opcode == "mbarrier.try_wait.b64" ||
+                                  opcode == "mbarrier.test_wait.parity.b64" || opcode == "mbarrier.try_wait.parity.b64";
+                const bool pending = opcode == "mbarrier.pending_count.b64";
+                if (!init && !inval && !arrive && !drop && !wait && !pending)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                const bool parity = opcode.find(".parity.") != std::string::npos;
+                const bool no_complete = opcode.find(".noComplete.") != std::string::npos;
+                auto barrier_at = [&](std::uint64_t address) -> Mbarrier& {
+                    auto found = barriers.find(address);
+                    if (found == barriers.end() || !found->second.valid)
+                        throw std::runtime_error("mbarrier is not initialized");
+                    return found->second;
+                };
+                auto complete_phase = [](Mbarrier& barrier) {
+                    if (barrier.pending == 0) {
+                        barrier.phase += 1;
+                        barrier.pending = barrier.expected;
+                    }
+                };
+                if (pending) {
+                    next(a); next(b);
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        state[tid].reg[a] = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    }
+                    inst.dest = {reg_id(a)};
+                    if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                } else if (init || inval) {
+                    std::string address_text, count_text;
+                    next(address_text);
+                    if (init) next(count_text);
+                    inst.kind = 'S';
+                    inst.width = 8;
+                    if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(address_text)));
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, address_text);
+                        inst.addresses.push_back(address);
+                        if (inval) {
+                            barriers[address].valid = false;
+                            continue;
+                        }
+                        auto count = static_cast<std::uint32_t>(operand(state[tid], count_text, tid, threads));
+                        if (count == 0 || count >= (1u << 20))
+                            throw std::runtime_error("invalid mbarrier arrival count");
+                        barriers[address] = Mbarrier{true, count, count, 0};
+                    }
+                } else if (arrive || drop) {
+                    std::string address_text, count_text;
+                    next(a); next(address_text);
+                    if (in >> count_text) {
+                        if (!count_text.empty() && count_text.back() == ',') count_text.pop_back();
+                    }
+                    inst.kind = 'S';
+                    inst.width = 8;
+                    if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(address_text)));
+                    if (!a.empty() && a[0] == '%') inst.dest.push_back(reg_id(a));
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, address_text);
+                        inst.addresses.push_back(address);
+                        auto& barrier = barrier_at(address);
+                        std::uint32_t count = 1;
+                        if (!count_text.empty())
+                            count = static_cast<std::uint32_t>(operand(state[tid], count_text, tid, threads));
+                        if (count == 0 || count > barrier.pending)
+                            throw std::runtime_error("invalid mbarrier arrive count");
+                        std::uint32_t phase_before = barrier.phase;
+                        std::uint32_t pending_before = barrier.pending;
+                        if (drop) {
+                            if (count >= barrier.expected)
+                                throw std::runtime_error("invalid mbarrier drop count");
+                            barrier.expected -= count;
+                        }
+                        barrier.pending -= count;
+                        if (no_complete && barrier.pending == 0)
+                            throw std::runtime_error("mbarrier.arrive.noComplete completed the phase");
+                        complete_phase(barrier);
+                        if (!a.empty() && a[0] == '%')
+                            state[tid].reg[a] = (static_cast<std::uint64_t>(phase_before) << 32) | pending_before;
+                    }
+                } else {
+                    std::string address_text, phase_text;
+                    next(a); next(address_text); next(phase_text);
+                    inst.kind = 'S';
+                    inst.width = 8;
+                    if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(address_text)));
+                    if (!phase_text.empty() && phase_text[0] == '%') inst.src.push_back(reg_id(phase_text));
+                    if (!a.empty() && a[0] == '%') inst.dest.push_back(reg_id(a));
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, address_text);
+                        inst.addresses.push_back(address);
+                        auto& barrier = barrier_at(address);
+                        auto phase_value = operand(state[tid], phase_text, tid, threads);
+                        bool complete = false;
+                        if (parity) complete = (barrier.phase & 1u) != (phase_value & 1u);
+                        else complete = barrier.phase > static_cast<std::uint32_t>(phase_value >> 32);
+                        if (!a.empty() && a[0] == '%') state[tid].reg[a] = complete ? 1 : 0;
+                    }
                 }
             } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys" ||
                        opcode == "fence.sc.cta" || opcode == "fence.sc.gpu" || opcode == "fence.sc.sys" ||
