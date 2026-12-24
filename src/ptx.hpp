@@ -14,7 +14,8 @@
 // in global, shared, local, and constant memory,
 // atom add, exch, cas, min, max, and, or, and xor on global and shared u32 or b32,
 // vote.ballot.b32, vote.any.pred, vote.all.pred, shfl.idx.b32, shfl.up.b32,
-// shfl.down.b32, shfl.bfly.b32 and the matching shfl.sync forms, bar.sync, exit.
+// shfl.down.b32, shfl.bfly.b32 and the matching shfl.sync forms,
+// call, call.uni, ret, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
 // Special registers: %tid.x, %ntid.x, %ctaid.x, %nctaid.x.
 std::vector<WarpTrace> run_ptx(const std::string& path);

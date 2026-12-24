@@ -144,6 +144,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
     std::vector<std::string> program;
     std::unordered_map<std::string, std::size_t> labels;
+    std::unordered_map<std::string, std::size_t> entries;
+    std::string pending_entry;
+    std::string kernel_name;
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) {
@@ -184,6 +187,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
             expect.push_back({number(address), number(value)});
+        } else if (line.find(".func") != std::string::npos || line.find(".entry") != std::string::npos) {
+            std::string name = line;
+            auto paren = name.find('(');
+            if (paren != std::string::npos) name = name.substr(0, paren);
+            auto space = name.find_last_of(" \t");
+            if (space != std::string::npos) name = name.substr(space + 1);
+            pending_entry = name;
+            if (line.find(".entry") != std::string::npos) kernel_name = name;
         } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
                    line != "(" && line != ")" && line != ");") {
             std::string name, rest;
@@ -195,7 +206,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             }
             if (!line.empty() && line.back() == ';') line.pop_back();
             line = trim(line);
-            if (!line.empty()) program.push_back(line);
+            if (!line.empty()) {
+                if (!pending_entry.empty()) {
+                    entries[pending_entry] = program.size();
+                    pending_entry.clear();
+                }
+                program.push_back(line);
+            }
         }
     }
     unsigned threads = ntid_x * ntid_y * ntid_z;
@@ -235,7 +252,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
         warps[w].block_y = cta_y;
         warps[w].block_z = cta_z;
     }
-    std::vector<std::size_t> tpc(threads, 0);
+    std::size_t start_pc = 0;
+    if (!kernel_name.empty()) {
+        auto found = entries.find(kernel_name);
+        if (found == entries.end()) throw std::runtime_error("PTX kernel entry has no instructions");
+        start_pc = found->second;
+    }
+    std::vector<std::size_t> tpc(threads, start_pc);
+    std::vector<std::vector<std::size_t>> returns(threads);
     std::vector<char> warp_done(warps.size(), 0);
     std::vector<char> at_barrier(warps.size(), 0);
     std::vector<unsigned> barrier_id(warps.size(), 0);
@@ -324,6 +348,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             if (opcode == "exit") {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].done = true;
+            } else if (opcode == "ret") {
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (returns[tid].empty()) state[tid].done = true;
+                    else {
+                        tpc[tid] = returns[tid].back();
+                        returns[tid].pop_back();
+                    }
+                }
+            } else if (opcode == "call" || opcode == "call.uni") {
+                next(a);
+                auto found = entries.find(a);
+                if (found == entries.end()) throw std::runtime_error("unknown PTX function " + a);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    returns[tid].push_back(pc + 1);
+                    tpc[tid] = found->second;
+                }
             } else if (opcode == "bra") {
                 next(a);
                 auto found = labels.find(a);
@@ -604,7 +646,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
-            if (opcode != "bra") {
+            if (opcode != "bra" && opcode != "call" && opcode != "call.uni" && opcode != "ret") {
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }
