@@ -5,6 +5,7 @@
 #include "sim.hpp"
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -39,6 +40,13 @@ struct Function {
 PtxMemory memory;
 std::unordered_map<CUdeviceptr, std::size_t> allocations;
 std::unordered_set<void*> host_allocations;
+struct Managed {
+    void* host = nullptr;
+    CUdeviceptr device = 0;
+    std::size_t bytes = 0;
+};
+std::unordered_map<void*, Managed> managed_by_host;
+std::unordered_map<CUdeviceptr, void*> managed_by_device;
 CUdeviceptr next_address = 0x10000;
 bool initialized = false;
 bool context_created = false;
@@ -195,11 +203,61 @@ CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes) {
     return CUDA_SUCCESS;
 }
 
+CUresult cuMemAllocManaged(CUdeviceptr* device, std::size_t bytes, unsigned flags) {
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!device || !bytes || (flags != 0 && flags != 1)) return CUDA_ERROR_INVALID_VALUE;
+    void* host = std::malloc(bytes);
+    if (!host) return CUDA_ERROR_INVALID_VALUE;
+    if (cuMemAlloc(device, bytes) != CUDA_SUCCESS) {
+        std::free(host);
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    std::memset(host, 0, bytes);
+    for (std::size_t i = 0; i < bytes; ++i) memory.global[*device + i] = 0;
+    managed_by_host[host] = Managed{host, *device, bytes};
+    managed_by_device[*device] = host;
+    return CUDA_SUCCESS;
+}
+
 CUresult cuMemFree(CUdeviceptr device) {
+    auto managed = managed_by_device.find(device);
+    if (managed != managed_by_device.end()) {
+        auto record = managed_by_host.find(managed->second);
+        if (record != managed_by_host.end()) {
+            std::free(record->second.host);
+            managed_by_host.erase(record);
+        }
+        managed_by_device.erase(managed);
+    }
     auto found = allocations.find(device);
     if (found == allocations.end()) return CUDA_ERROR_INVALID_VALUE;
     for (std::size_t i = 0; i < found->second; ++i) memory.global.erase(device + i);
     allocations.erase(found);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuPointerGetAttribute(void* data, int attribute, CUdeviceptr pointer) {
+    if (!data) return CUDA_ERROR_INVALID_VALUE;
+    auto managed = managed_by_device.find(pointer);
+    bool device_pointer = allocations.count(pointer) != 0;
+    void* host = managed == managed_by_device.end() ? nullptr : managed->second;
+    if (!device_pointer && !host) {
+        for (void* candidate : host_allocations) {
+            if (candidate == reinterpret_cast<void*>(static_cast<std::uintptr_t>(pointer))) host = candidate;
+        }
+    }
+    if (!device_pointer && !host) return CUDA_ERROR_INVALID_VALUE;
+    if (attribute == 2) {
+        *static_cast<unsigned*>(data) = managed != managed_by_device.end() ? 2u : device_pointer ? 2u : 1u;
+    } else if (attribute == 3) {
+        *static_cast<CUdeviceptr*>(data) = device_pointer ? pointer : 0;
+    } else if (attribute == 4) {
+        *static_cast<void**>(data) = host;
+    } else if (attribute == 9) {
+        *static_cast<int*>(data) = 0;
+    } else {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
     return CUDA_SUCCESS;
 }
 
@@ -384,9 +442,21 @@ CUresult cuLaunchKernel(CUfunction function,
                 value = *static_cast<const std::uint32_t*>(params[i]);
             launch.params[found->second.params[i].name] = value;
         }
+        for (const auto& item : managed_by_host) {
+            auto* source = static_cast<const std::uint8_t*>(item.second.host);
+            for (std::size_t i = 0; i < item.second.bytes; ++i)
+                memory.global[item.second.device + i] = source[i];
+        }
         auto warps = run_ptx(found->second.module->path, &launch);
         simulated_cycles += simulate_warps(warps, true, false, SimConfig{});
         memory.global = std::move(launch.memory->global);
+        for (const auto& item : managed_by_host) {
+            auto* dest = static_cast<std::uint8_t*>(item.second.host);
+            for (std::size_t i = 0; i < item.second.bytes; ++i) {
+                auto found_byte = memory.global.find(item.second.device + i);
+                dest[i] = found_byte == memory.global.end() ? 0 : found_byte->second;
+            }
+        }
         return CUDA_SUCCESS;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
@@ -514,9 +584,46 @@ cudaError_t cudaMalloc(void** pointer, std::size_t bytes) {
     return cudaSuccess;
 }
 
+cudaError_t cudaMallocManaged(void** pointer, std::size_t bytes, unsigned flags) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    CUdeviceptr device = 0;
+    if (cuMemAllocManaged(&device, bytes, flags) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
+    *pointer = managed_by_device[device];
+    return cudaSuccess;
+}
+
 cudaError_t cudaFree(void* pointer) {
     if (!pointer) return cudaSuccess;
-    return cuMemFree(device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    auto managed = managed_by_host.find(pointer);
+    CUdeviceptr device = managed == managed_by_host.end() ? device_address(pointer) : managed->second.device;
+    return cuMemFree(device) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaPointerGetAttributes(cudaPointerAttributes* attributes, const void* pointer) {
+    if (!attributes || !pointer) return remember(cudaErrorInvalidValue);
+    auto managed = managed_by_host.find(const_cast<void*>(pointer));
+    if (managed != managed_by_host.end()) {
+        attributes->type = cudaMemoryTypeManaged;
+        attributes->device = 0;
+        attributes->devicePointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(managed->second.device));
+        attributes->hostPointer = managed->second.host;
+        return cudaSuccess;
+    }
+    if (host_allocations.count(const_cast<void*>(pointer))) {
+        attributes->type = cudaMemoryTypeHost;
+        attributes->device = 0;
+        attributes->devicePointer = nullptr;
+        attributes->hostPointer = const_cast<void*>(pointer);
+        return cudaSuccess;
+    }
+    if (allocations.count(device_address(pointer))) {
+        attributes->type = cudaMemoryTypeDevice;
+        attributes->device = 0;
+        attributes->devicePointer = const_cast<void*>(pointer);
+        attributes->hostPointer = nullptr;
+        return cudaSuccess;
+    }
+    return remember(cudaErrorInvalidValue);
 }
 
 cudaError_t cudaMallocHost(void** pointer, std::size_t bytes) {

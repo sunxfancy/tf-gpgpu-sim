@@ -30,7 +30,9 @@ CUresult cuDeviceGetAttribute(int* value, int attribute, CUdevice device);
 CUresult cuCtxCreate(CUcontext* context, unsigned flags, CUdevice device);
 CUresult cuCtxSynchronize();
 CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes);
+CUresult cuMemAllocManaged(CUdeviceptr* device, std::size_t bytes, unsigned flags);
 CUresult cuMemFree(CUdeviceptr device);
+CUresult cuPointerGetAttribute(void* data, int attribute, CUdeviceptr pointer);
 CUresult cuMemAllocHost(void** host, std::size_t bytes);
 CUresult cuMemFreeHost(void* host);
 CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes);
@@ -73,7 +75,21 @@ constexpr cudaError_t cudaErrorInvalidValue = 1;
 constexpr cudaError_t cudaErrorNotReady = 600;
 
 cudaError_t cudaMalloc(void** pointer, std::size_t bytes);
+cudaError_t cudaMallocManaged(void** pointer, std::size_t bytes, unsigned flags = 1);
 cudaError_t cudaFree(void* pointer);
+enum cudaMemoryType {
+    cudaMemoryTypeUnregistered = 0,
+    cudaMemoryTypeHost = 1,
+    cudaMemoryTypeDevice = 2,
+    cudaMemoryTypeManaged = 3
+};
+struct cudaPointerAttributes {
+    cudaMemoryType type;
+    int device;
+    void* devicePointer;
+    void* hostPointer;
+};
+cudaError_t cudaPointerGetAttributes(cudaPointerAttributes* attributes, const void* pointer);
 cudaError_t cudaMallocHost(void** pointer, std::size_t bytes);
 cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags);
 cudaError_t cudaFreeHost(void* pointer);

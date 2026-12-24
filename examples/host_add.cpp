@@ -184,6 +184,40 @@ int main(int argc, char** argv) {
             std::cerr << "symbol copy mismatch\n";
             return 1;
         }
+        void* managed = nullptr;
+        check(cudaMallocManaged(&managed, 8), "cudaMallocManaged");
+        auto* managed_words = static_cast<std::uint32_t*>(managed);
+        managed_words[0] = 5;
+        managed_words[1] = 9;
+        cudaPointerAttributes managed_attr{};
+        check(cudaPointerGetAttributes(&managed_attr, managed), "cudaPointerGetAttributes");
+        unsigned memory_type = 0;
+        CUdeviceptr managed_device = 0;
+        void* managed_host = nullptr;
+        check(cuPointerGetAttribute(&memory_type, 2, managed_attr.devicePointer
+                                    ? static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(managed_attr.devicePointer))
+                                    : 0), "cuPointerGetAttribute");
+        check(cuPointerGetAttribute(&managed_device, 3, static_cast<CUdeviceptr>(
+                                        reinterpret_cast<std::uintptr_t>(managed_attr.devicePointer))),
+              "cuPointerGetAttribute");
+        check(cuPointerGetAttribute(&managed_host, 4, managed_device), "cuPointerGetAttribute");
+        void** add_fatbin = __cudaRegisterFatBinary(argv[1]);
+        static char add_host;
+        __cudaRegisterFunction(add_fatbin, &add_host, const_cast<char*>("addone"), "addone",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        std::uint32_t managed_threads = 2;
+        void* managed_params[2] = {&managed_device, &managed_threads};
+        check(cudaLaunchKernel(&add_host, dim3(1), dim3(2), managed_params, 0, nullptr), "cudaLaunchKernel");
+        __cudaUnregisterFatBinary(add_fatbin);
+        cudaPointerAttributes device_attr{};
+        check(cudaPointerGetAttributes(&device_attr, managed_attr.devicePointer), "cudaPointerGetAttributes");
+        if (managed_attr.type != cudaMemoryTypeManaged || managed_attr.hostPointer != managed ||
+            managed_host != managed || memory_type != 2 || managed_words[0] != 6 || managed_words[1] != 10 ||
+            device_attr.type != cudaMemoryTypeDevice) {
+            std::cerr << "managed memory mismatch\n";
+            return 1;
+        }
+        check(cudaFree(managed), "cudaFree");
         std::cout << "host_ok\n";
         return 0;
     } catch (int) {
