@@ -140,6 +140,8 @@ int simulate(const char* path, bool verify, bool dump) {
     std::vector<int> last_issued(sms, -1);
     std::vector<int> occupied(sms, 0);
     std::vector<int> slot(sms, 0);
+    std::vector<std::vector<int>> mshr(sms);
+    constexpr int kMshr = 4;
     auto ctas = group_ctas(warps);
     std::vector<char> admitted(ctas.size(), grouped ? 0 : 1);
     std::vector<char> finished(ctas.size(), 0);
@@ -176,6 +178,12 @@ int simulate(const char* path, bool verify, bool dump) {
             }
         }
         admit();
+        for (int s = 0; s < sms; ++s) {
+            auto& pending = mshr[s];
+            pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                         [&](int done_cycle) { return done_cycle <= cycle; }),
+                          pending.end());
+        }
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
             sm[i] = warp_sm[i] < 0 ? 0 : warp_sm[i];
@@ -202,6 +210,9 @@ int simulate(const char* path, bool verify, bool dump) {
                     int i = (last_issued[s] + step) % n;
                     if (warp_sm[i] != s || !opcode[i] || cycle < ready[i]) continue;
                     if (opcode[i] == 2 && cycle < free[i]) continue;
+                    if (opcode[i] == 2 && caches[s].miss(warps[i].insts[pc[i]]) &&
+                        static_cast<int>(mshr[s].size()) >= kMshr)
+                        continue;
                     chosen[s] = i;
                     break;
                 }
@@ -220,11 +231,13 @@ int simulate(const char* path, bool verify, bool dump) {
                 step.memory_free != expected.memory_free)
                 throw std::runtime_error("Graph mismatch at cycle " + std::to_string(cycle));
         }
+        std::vector<char> missed(n, 0);
         for (int i = 0; i < n; ++i) {
             if (!step.issued[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
             int latency = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
             done[i] = std::max(done[i], cycle + latency);
+            missed[i] = grouped && caches[sm[i]].miss(inst);
             caches[sm[i]].install(inst, l2, dram);
             constants[sm[i]].install(inst, dram);
             textures[sm[i]].install(inst, dram);
@@ -233,10 +246,16 @@ int simulate(const char* path, bool verify, bool dump) {
             pc[i] += 1;
             issued += 1;
             energy += instruction_energy(inst.kind);
+            // A miss keeps its MSHR until the full latency completes, but the
+            // issue port is free on the next cycle so another miss can start.
+            if (missed[i]) {
+                mshr[sm[i]].push_back(cycle + latency);
+                slot[sm[i]] = cycle + 1;
+            }
         }
         if (!grouped) ready = step.ready;
         for (int i = 0; i < n; ++i)
-            if (warp_sm[i] >= 0) slot[warp_sm[i]] = step.memory_free[i];
+            if (warp_sm[i] >= 0 && !missed[i]) slot[warp_sm[i]] = step.memory_free[i];
         ++cycle;
         if (cycle > 10000000) throw std::runtime_error("simulation exceeded cycle limit");
     }

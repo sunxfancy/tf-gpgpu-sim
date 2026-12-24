@@ -38,6 +38,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add 2D texture loads and a per-SM texture cache.
 - Make L1 write-back and charge dirty-line evictions.
 - Make L2 write-back and charge dirty L2 evictions.
+- Allow up to 4 outstanding L1 misses per SM.
 
 ### Added
 

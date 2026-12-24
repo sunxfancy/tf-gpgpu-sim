@@ -57,6 +57,13 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
     return cycles;
 }
 
+bool L1Cache::miss(const Instruction& inst) const {
+    if (inst.kind != 'M' || !inst.grouped || inst.addresses.empty()) return false;
+    for (auto line : unique_lines(inst))
+        if (!lines_.count(line)) return true;
+    return false;
+}
+
 void L1Cache::touch(std::uint64_t line) {
     auto found = lines_.find(line);
     if (found != lines_.end()) lru_.erase(found->second);

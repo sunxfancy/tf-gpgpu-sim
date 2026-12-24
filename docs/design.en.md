@@ -27,7 +27,8 @@ Cycles start at zero. Inputs are the current cycle, next instruction class per w
 8. `bar.sync` holds a warp until every unfinished warp in the same CTA has reached the same barrier. The barrier itself takes 1 cycle.
 9. A constant load looks up that SM's constant cache: 4 fully associative lines of 64 bytes. A hit costs 2 cycles. A miss pays 4 cycles out, the DRAM row latency, and 4 cycles back. Constant loads do not occupy the global memory slot.
 10. Each issued instruction adds activity energy: 1 for compute and barriers, 4 for shared memory, 3 for constant memory, and 8 for global or local memory. The result line prints `energy`.
-11. Grouped traces and PTX use two SMs. Each SM issues at most one ready warp per cycle, in round-robin order, and keeps its own L1 and memory slot. Each SM admits one CTA at a time. Extra CTAs wait until an SM frees its slot. A plain `.trace` still lets every ready warp issue in the same cycle and shares one memory slot.
+11. Each SM has 4 MSHRs. A miss holds an MSHR until its full latency completes, but the memory port can accept another request on the next cycle. When every MSHR is busy, a new miss cannot issue.
+12. Grouped traces and PTX use two SMs. Each SM issues at most one ready warp per cycle, in round-robin order, and keeps its own L1 and memory slot. Each SM admits one CTA at a time. Extra CTAs wait until an SM frees its slot. A plain `.trace` still lets every ready warp issue in the same cycle and shares one memory slot.
 
 If two warps on the same SM request memory at cycle 0, the first warp occupies that SM's slot. Warps on different SMs may each issue a memory request in the same cycle.
 
