@@ -24,7 +24,7 @@ endif()
 
 enable_testing()
 add_test(NAME contention COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/contention.trace" --verify)
-set_tests_properties(contention PROPERTIES PASS_REGULAR_EXPRESSION "cycles=9 issued=5 warps=2 energy=26")
+set_tests_properties(contention PROPERTIES PASS_REGULAR_EXPRESSION "cycles=9 issued=5 warps=2 energy=26 leakage=18 total_energy=44")
 add_test(NAME grouped_trace COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/contention.traceg" --verify)
 set_tests_properties(grouped_trace PROPERTIES PASS_REGULAR_EXPRESSION "cycles=50 issued=5 warps=2")
 add_test(NAME grouped_dump COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/contention.traceg" --dump)
