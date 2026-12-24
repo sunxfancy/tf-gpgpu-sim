@@ -123,7 +123,7 @@ int simulate(const char* path, bool verify, bool dump) {
     for (const auto& warp : trace) total += warp.size();
     const int n = static_cast<int>(trace.size());
     CycleGraph graph(n);
-    std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_latency(n, 3), sm(n, 0), free(n, 0);
+    std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_done(n), mem_latency(n, 3), sm(n, 0), free(n, 0);
     std::vector<std::unordered_map<unsigned, int>> board(n);
     const bool grouped = !warps.empty() && !warps.front().insts.empty() && warps.front().insts.front().grouped;
     // Grouped traces and PTX use two SMs. Each SM holds one CTA, its own L1,
@@ -199,6 +199,10 @@ int simulate(const char* path, bool verify, bool dump) {
             // Grouped traces stall on register dependencies. Plain traces keep
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
+            // A fence waits until this warp's earlier memory accesses complete.
+            // cta, gl and sys differ in visibility, not in that wait.
+            if (inst.opcode.rfind("membar.", 0) == 0)
+                ready[i] = std::max(ready[i], mem_done[i]);
             mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
         }
         // Each SM issues at most one ready warp per cycle, round-robin.
@@ -241,6 +245,8 @@ int simulate(const char* path, bool verify, bool dump) {
             caches[sm[i]].install(inst, l2, dram);
             constants[sm[i]].install(inst, dram);
             textures[sm[i]].install(inst, dram);
+            if (inst.kind == 'M' || inst.kind == 'S' || inst.kind == 'C' || inst.kind == 'T')
+                mem_done[i] = std::max(mem_done[i], cycle + latency);
             if (inst.grouped)
                 for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
             pc[i] += 1;
