@@ -990,14 +990,52 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "cvta.to.global.u64" || opcode == "cvta.to.shared.u64" ||
-                       opcode == "cvta.shared.u64" || opcode == "cvta.local.u64" ||
-                       opcode == "cvta.to.local.u64") {
+            } else if (opcode.rfind("cvta.", 0) == 0 &&
+                       (opcode.size() >= 4 && (opcode.compare(opcode.size() - 4, 4, ".u64") == 0 ||
+                                               opcode.compare(opcode.size() - 4, 4, ".u32") == 0)) &&
+                       (opcode.find(".global.") != std::string::npos || opcode.find(".shared.") != std::string::npos ||
+                        opcode.find(".local.") != std::string::npos || opcode.find(".const.") != std::string::npos ||
+                        opcode.find(".param.") != std::string::npos)) {
                 next(a); next(b);
-                for (unsigned tid : active)
-                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
+                const bool narrow = opcode.compare(opcode.size() - 4, 4, ".u32") == 0;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    state[tid].reg[a] = narrow ? static_cast<std::uint32_t>(value) : value;
+                }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "mov.pred") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool value = false;
+                    bool negate = !b.empty() && b[0] == '!';
+                    std::string name = negate ? b.substr(1) : b;
+                    if (!name.empty() && name[0] == '%') {
+                        value = read_reg(state[tid], name) != 0;
+                        if (negate) value = !value;
+                    } else {
+                        value = number(name) != 0;
+                    }
+                    state[tid].reg[a] = value ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && (b[0] == '%' || b[0] == '!')) {
+                    std::string name = b[0] == '!' ? b.substr(1) : b;
+                    if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
+                }
+            } else if (opcode == "cnot.b16" || opcode == "cnot.b32" || opcode == "cnot.b64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    if (opcode == "cnot.b16") value = static_cast<std::uint16_t>(value);
+                    else if (opcode == "cnot.b32") value = static_cast<std::uint32_t>(value);
+                    state[tid].reg[a] = value == 0 ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode.rfind("ld.param.", 0) == 0) {
                 next(a); next(b);
                 auto found = params.find(param_name(b));
