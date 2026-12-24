@@ -227,3 +227,77 @@ CUresult cuModuleUnload(CUmodule module) {
     if (!modules.erase(module)) return CUDA_ERROR_INVALID_HANDLE;
     return CUDA_SUCCESS;
 }
+
+namespace {
+cudaError_t ensure_runtime() {
+    if (cuInit(0) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+    if (!context_created) {
+        CUdevice device = 0;
+        CUcontext context = nullptr;
+        if (cuDeviceGet(&device, 0) != CUDA_SUCCESS || cuCtxCreate(&context, 0, device) != CUDA_SUCCESS)
+            return cudaErrorInvalidValue;
+    }
+    return cudaSuccess;
+}
+
+CUdeviceptr device_address(const void* pointer) {
+    return static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(pointer));
+}
+}
+
+cudaError_t cudaMalloc(void** pointer, std::size_t bytes) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    CUdeviceptr device = 0;
+    if (cuMemAlloc(&device, bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+    *pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(device));
+    return cudaSuccess;
+}
+
+cudaError_t cudaFree(void* pointer) {
+    if (!pointer) return cudaSuccess;
+    return cuMemFree(device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}
+
+cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind) {
+    if (!dst || !src || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    if (kind == cudaMemcpyHostToDevice)
+        return cuMemcpyHtoD(device_address(dst), src, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    if (kind == cudaMemcpyDeviceToHost)
+        return cuMemcpyDtoH(dst, device_address(src), bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    if (kind == cudaMemcpyDeviceToDevice) {
+        try {
+            require_range(device_address(dst), bytes);
+            require_range(device_address(src), bytes);
+            std::vector<std::uint8_t> copy(bytes);
+            if (cuMemcpyDtoH(copy.data(), device_address(src), bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+            if (cuMemcpyHtoD(device_address(dst), copy.data(), bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+            return cudaSuccess;
+        } catch (const std::exception&) {
+            return cudaErrorInvalidValue;
+        }
+    }
+    if (kind == cudaMemcpyHostToHost) {
+        auto* out = static_cast<std::uint8_t*>(dst);
+        auto* in = static_cast<const std::uint8_t*>(src);
+        for (std::size_t i = 0; i < bytes; ++i) out[i] = in[i];
+        return cudaSuccess;
+    }
+    return cudaErrorInvalidValue;
+}
+
+cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
+    try {
+        auto device = device_address(pointer);
+        require_range(device, bytes);
+        for (std::size_t i = 0; i < bytes; ++i)
+            memory.global[device + i] = static_cast<std::uint8_t>(value);
+        return cudaSuccess;
+    } catch (const std::exception&) {
+        return cudaErrorInvalidValue;
+    }
+}
+
+cudaError_t cudaDeviceSynchronize() {
+    return cuCtxSynchronize() == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+}

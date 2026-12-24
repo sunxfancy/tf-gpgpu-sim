@@ -36,3 +36,20 @@ CUresult cuLaunchKernel(CUfunction function,
                         unsigned shared_bytes, CUstream stream,
                         void** params, void** extra);
 CUresult cuModuleUnload(CUmodule module);
+
+// CUDA runtime memory entry points. They create the driver context on first use.
+using cudaError_t = int;
+enum cudaMemcpyKind {
+    cudaMemcpyHostToHost = 0,
+    cudaMemcpyHostToDevice = 1,
+    cudaMemcpyDeviceToHost = 2,
+    cudaMemcpyDeviceToDevice = 3
+};
+constexpr cudaError_t cudaSuccess = 0;
+constexpr cudaError_t cudaErrorInvalidValue = 1;
+
+cudaError_t cudaMalloc(void** pointer, std::size_t bytes);
+cudaError_t cudaFree(void* pointer);
+cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind);
+cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes);
+cudaError_t cudaDeviceSynchronize();

@@ -13,7 +13,7 @@ C++17 reads dynamic warp instruction streams. TensorFlow expresses readiness and
 | [graph.cpp](../src/graph.cpp) | Uses the TensorFlow C ABI from C++ to build a graph and session for a fixed warp count and reuse them each cycle. |
 | [main.cpp](../src/main.cpp) | Parses arguments, owns instruction cursors, cycle progression and termination, and prints the result. |
 | [runtime.cpp](../src/runtime.cpp) | Reads a `.launch` script, allocates and frees device memory, copies from the host and between device buffers, fills bytes, launches PTX, and checks values read back. Device memory stays live across launches. |
-| [driver.cpp](../src/driver.cpp) | Provides CUDA driver entry points: `cuInit`, `cuDeviceGet`, `cuCtxCreate`, `cuMemAlloc`, `cuMemFree`, `cuMemcpyHtoD`, `cuMemcpyDtoH`, `cuModuleLoad`, `cuModuleGetFunction`, `cuLaunchKernel`, and `cuCtxSynchronize`. A launch reads kernel parameters in the order declared by the PTX entry. |
+| [driver.cpp](../src/driver.cpp) | Provides CUDA driver entry points: `cuInit`, `cuDeviceGet`, `cuCtxCreate`, `cuMemAlloc`, `cuMemFree`, `cuMemcpyHtoD`, `cuMemcpyDtoH`, `cuModuleLoad`, `cuModuleGetFunction`, `cuLaunchKernel`, and `cuCtxSynchronize`. A launch reads kernel parameters in the order declared by the PTX entry. The runtime entry points `cudaMalloc`, `cudaFree`, `cudaMemcpy`, `cudaMemset`, and `cudaDeviceSynchronize` use the same device memory. |
 
 ## Cycle semantics
 
