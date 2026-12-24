@@ -153,6 +153,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Reduce surface elements with `sured`.
 - Accumulate `mma.sync` f16 fragments in f16.
 - Execute `mma.sync` for `.m8n8k4` with f16 inputs.
+- Execute integer `mma.sync` for `.m16n8k32` and `.m16n8k64` with `.s4` or `.u4` inputs.
 
 ### Added
 
