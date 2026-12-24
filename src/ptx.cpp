@@ -1301,26 +1301,50 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
                     state[tid].reg[a] = found->second;
                 }
-            } else if (opcode == "cvt.f32.f16" || opcode == "cvt.f16.f32" || opcode == "cvt.rn.f16.f32") {
+            } else if (opcode == "cvt.f32.f16" || opcode == "cvt.f16.f32" || opcode == "cvt.rn.f16.f32" ||
+                       opcode == "cvt.rn.f16.s32" || opcode == "cvt.rn.f16.u32" ||
+                       opcode == "cvt.rzi.s32.f16" || opcode == "cvt.rzi.u32.f16" ||
+                       opcode == "cvt.s32.f16" || opcode == "cvt.u32.f16") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     if (opcode == "cvt.f32.f16")
                         state[tid].reg[a] = float_bits(half_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rn.f16.s32")
+                        state[tid].reg[a] = float_to_half(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rn.f16.u32")
+                        state[tid].reg[a] = float_to_half(static_cast<float>(static_cast<std::uint32_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rzi.s32.f16" || opcode == "cvt.s32.f16")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(
+                            half_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)))));
+                    else if (opcode == "cvt.rzi.u32.f16" || opcode == "cvt.u32.f16")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(
+                            half_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
                     else
                         state[tid].reg[a] = float_to_half(float_operand(state[tid], b, tid, threads));
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "neg.f16" || opcode == "abs.f16") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float value = half_operand(state[tid], b, tid, threads);
+                    state[tid].reg[a] = float_to_half(opcode == "neg.f16" ? -value : std::fabs(value));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "add.f16" || opcode == "add.rn.f16" || opcode == "sub.f16" || opcode == "sub.rn.f16" ||
-                       opcode == "mul.f16" || opcode == "mul.rn.f16") {
+                       opcode == "mul.f16" || opcode == "mul.rn.f16" || opcode == "min.f16" || opcode == "max.f16") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     float lhs = half_operand(state[tid], b, tid, threads);
                     float rhs = half_operand(state[tid], c, tid, threads);
                     float value = opcode.rfind("add.", 0) == 0 ? lhs + rhs :
-                                  opcode.rfind("sub.", 0) == 0 ? lhs - rhs : lhs * rhs;
+                                  opcode.rfind("sub.", 0) == 0 ? lhs - rhs :
+                                  opcode == "min.f16" ? std::min(lhs, rhs) :
+                                  opcode == "max.f16" ? std::max(lhs, rhs) : lhs * rhs;
                     state[tid].reg[a] = float_to_half(value);
                 }
                 inst.dest = {reg_id(a)};

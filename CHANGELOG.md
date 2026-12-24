@@ -104,6 +104,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `tanh.approx.f32`, rounded and approximate f32 divides, and `rcp.rn.f32`.
 - Execute rounded f64 divide, reciprocal, and reciprocal square root.
 - Execute f16 conversion, add, subtract, multiply, and fused multiply-add.
+- Execute f16 min, max, abs, neg, and integer conversions.
 
 ### Added
 
