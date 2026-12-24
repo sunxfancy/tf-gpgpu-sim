@@ -16,6 +16,8 @@ namespace {
 struct Thread {
     std::unordered_map<std::string, std::uint64_t> reg;
     bool done = false;
+    unsigned cta = 0;
+    unsigned ncta = 1;
 };
 
 std::string trim(std::string s) {
@@ -73,8 +75,8 @@ float float_operand(const Thread& thread, std::string text, unsigned tid, unsign
 std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsigned threads) {
     if (text == "%tid.x") return tid;
     if (text == "%ntid.x") return threads;
-    if (text == "%ctaid.x") return 0;
-    if (text == "%nctaid.x") return 1;
+    if (text == "%ctaid.x") return thread.cta;
+    if (text == "%nctaid.x") return thread.ncta;
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
     return number(text);
 }
@@ -108,6 +110,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned threads = 0;
+    unsigned grid = 1;
     std::unordered_map<std::uint64_t, std::uint32_t> memory;
     std::unordered_map<std::uint64_t, std::uint32_t> shared;
     std::unordered_map<std::uint64_t, std::uint32_t> constant;
@@ -120,6 +123,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     for (std::string line; std::getline(file, line);) {
         line = trim(line);
         if (line.rfind("// gpusim.threads ", 0) == 0) threads = static_cast<unsigned>(number(trim(line.substr(18))));
+        else if (line.rfind("// gpusim.grid ", 0) == 0) grid = static_cast<unsigned>(number(trim(line.substr(15))));
         else if (line.rfind("// gpusim.param ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string name, value;
@@ -165,10 +169,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             if (!line.empty()) program.push_back(line);
         }
     }
-    if (!threads || program.empty()) throw std::runtime_error("empty PTX kernel");
-    std::vector<Thread> state(threads);
-    std::vector<WarpTrace> warps((threads + 31) / 32);
-    for (unsigned w = 0; w < warps.size(); ++w) warps[w].warp = w;
+    if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
+    auto shared_init = shared;
+    std::vector<WarpTrace> launched;
     std::unordered_map<std::string, unsigned> reg_ids;
     auto reg_id = [&](const std::string& name) {
         auto found = reg_ids.find(name);
@@ -177,7 +180,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
         reg_ids[name] = id;
         return id;
     };
-
+    for (unsigned cta = 0; cta < grid; ++cta) {
+    shared = shared_init;
+    std::vector<Thread> state(threads);
+    for (auto& thread : state) {
+        thread.cta = cta;
+        thread.ncta = grid;
+    }
+    std::vector<WarpTrace> warps((threads + 31) / 32);
+    for (unsigned w = 0; w < warps.size(); ++w) {
+        warps[w].warp = w;
+        warps[w].block_x = cta;
+    }
     std::vector<std::size_t> tpc(threads, 0);
     std::vector<char> warp_done(warps.size(), 0);
     std::vector<char> at_barrier(warps.size(), 0);
@@ -422,7 +436,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(b));
-                    auto key = (static_cast<std::uint64_t>(tid) << 32) | address;
+                    auto key = (static_cast<std::uint64_t>(cta * threads + tid) << 32) | address;
                     inst.addresses.push_back(key);
                     auto found = local.find(key);
                     if (found == local.end()) throw std::runtime_error("PTX load from uninitialized local address");
@@ -437,7 +451,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(a));
-                    auto key = (static_cast<std::uint64_t>(tid) << 32) | address;
+                    auto key = (static_cast<std::uint64_t>(cta * threads + tid) << 32) | address;
                     inst.addresses.push_back(key);
                     local[key] = static_cast<std::uint32_t>(read_reg(state[tid], b));
                 }
@@ -552,15 +566,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
 
     for (const auto& thread : state)
         if (!thread.done) throw std::runtime_error("PTX kernel did not exit");
-    for (const auto& item : expect) {
-        auto found = memory.find(item.first);
-        if (found == memory.end() || found->second != item.second)
-            throw std::runtime_error("PTX result mismatch");
-    }
     for (const auto& item : expect_shared) {
         auto found = shared.find(item.first);
         if (found == shared.end() || found->second != item.second)
             throw std::runtime_error("PTX shared result mismatch");
     }
-    return warps;
+    for (auto& warp : warps) launched.push_back(std::move(warp));
+    }
+    for (const auto& item : expect) {
+        auto found = memory.find(item.first);
+        if (found == memory.end() || found->second != item.second)
+            throw std::runtime_error("PTX result mismatch");
+    }
+    return launched;
 }
