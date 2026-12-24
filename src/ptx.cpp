@@ -305,6 +305,34 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     if (found == space.end()) throw std::runtime_error("PTX load from uninitialized address");
                     state[tid].reg[a] = found->second;
                 }
+            } else if (opcode == "atom.global.add.u32" || opcode == "atom.shared.add.u32") {
+                next(a);
+                std::string address_text, value_text, dest;
+                if (!a.empty() && a.front() == '[') {
+                    address_text = a;
+                    next(value_text);
+                } else {
+                    dest = a;
+                    next(address_text);
+                    next(value_text);
+                }
+                const bool local = opcode == "atom.shared.add.u32";
+                inst.kind = local ? 'S' : 'M';
+                inst.width = 4;
+                inst.src.push_back(reg_id(address_reg(address_text)));
+                inst.src.push_back(reg_id(value_text));
+                if (!dest.empty()) inst.dest = {reg_id(dest)};
+                auto& space = local ? shared : memory;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = read_reg(state[tid], address_reg(address_text));
+                    inst.addresses.push_back(address);
+                    auto found = space.find(address);
+                    if (found == space.end()) throw std::runtime_error("PTX atomic on uninitialized address");
+                    auto old = found->second;
+                    found->second = old + static_cast<std::uint32_t>(read_reg(state[tid], value_text));
+                    if (!dest.empty()) state[tid].reg[dest] = old;
+                }
             } else if (opcode == "st.global.u32" || opcode == "st.shared.u32") {
                 next(a); next(b);
                 const bool local = opcode == "st.shared.u32";
