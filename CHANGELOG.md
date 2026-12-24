@@ -112,6 +112,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Decompress `.traceg.xz` kernels, including those named by a command list.
 - Execute `ldmatrix` and `mma.sync` for f16 fragments with f32 accumulation.
 - Allocate managed memory and report CUDA pointer attributes.
+- Execute packed `f16x2` arithmetic and `mov.b32`.
 
 ### Added
 

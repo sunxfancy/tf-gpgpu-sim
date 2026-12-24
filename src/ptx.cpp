@@ -1476,6 +1476,55 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "mov.b32") {
+                next(a); next(b);
+                for (unsigned tid : active)
+                    if (enabled(tid)) state[tid].reg[a] = operand(state[tid], b, tid, threads);
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "neg.f16x2" || opcode == "abs.f16x2") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto bits = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    std::uint32_t packed = 0;
+                    for (unsigned half = 0; half < 2; ++half) {
+                        float value = half_to_float(static_cast<std::uint16_t>(bits >> (16 * half)));
+                        packed |= static_cast<std::uint32_t>(float_to_half(opcode == "neg.f16x2" ? -value : std::fabs(value))) << (16 * half);
+                    }
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "add.f16x2" || opcode == "add.rn.f16x2" || opcode == "sub.f16x2" || opcode == "sub.rn.f16x2" ||
+                       opcode == "mul.f16x2" || opcode == "mul.rn.f16x2" || opcode == "min.f16x2" || opcode == "max.f16x2" ||
+                       opcode == "fma.rn.f16x2") {
+                next(a); next(b); next(c);
+                std::string addend;
+                if (opcode == "fma.rn.f16x2") next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto third = addend.empty() ? 0u : static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    std::uint32_t packed = 0;
+                    for (unsigned half = 0; half < 2; ++half) {
+                        float x = half_to_float(static_cast<std::uint16_t>(lhs >> (16 * half)));
+                        float y = half_to_float(static_cast<std::uint16_t>(rhs >> (16 * half)));
+                        float value = opcode.rfind("add.", 0) == 0 ? x + y :
+                                      opcode.rfind("sub.", 0) == 0 ? x - y :
+                                      opcode.rfind("mul.", 0) == 0 ? x * y :
+                                      opcode == "min.f16x2" ? std::min(x, y) :
+                                      opcode == "max.f16x2" ? std::max(x, y) :
+                                      x * y + half_to_float(static_cast<std::uint16_t>(third >> (16 * half)));
+                        packed |= static_cast<std::uint32_t>(float_to_half(value)) << (16 * half);
+                    }
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "fma.rn.f16") {
                 next(a); next(b); next(c);
                 std::string addend;
