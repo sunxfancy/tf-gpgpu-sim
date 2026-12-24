@@ -1,0 +1,74 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3e00 0
+// gpusim.expect 0x3e04 1
+// gpusim.expect 0x3e08 1
+// gpusim.expect 0x3e0c 1
+// gpusim.expect 0x3e10 1
+// gpusim.expect 0x3e14 0
+// gpusim.expect 0x3e18 1
+// gpusim.expect 0x3e1c 2
+// gpusim.expect 0x3e20 4294967294
+// gpusim.expect 0x3e24 4294967295
+// gpusim.expect 0x3e28 0x3f800000
+// gpusim.expect 0x3e2c 0xc0000000
+// gpusim.expect 0x3e30 0xbf800000
+// gpusim.expect 0x3e40 0x4010000000000000
+// gpusim.expect 0x3e38 0x7fffffff
+
+.visible .entry compare_aliases()
+{
+    .reg .pred %p<2>;
+    .reg .u32 %r<16>;
+    .reg .f32 %f<6>;
+    .reg .f64 %fd<4>;
+    mov.u32 %r1, 0xffffffff;
+    mov.u32 %r2, 1;
+    setp.lo.u32 %p1, %r1, %r2;
+    selp.u32 %r3, 1, 0, %p1;
+    setp.hi.u32 %p1, %r1, %r2;
+    selp.u32 %r4, 1, 0, %p1;
+    setp.ls.u32 %p1, %r2, %r2;
+    selp.u32 %r5, 1, 0, %p1;
+    setp.hs.u32 %p1, %r1, %r2;
+    selp.u32 %r6, 1, 0, %p1;
+    setp.eq.b32 %p1, %r1, %r1;
+    selp.u32 %r7, 1, 0, %p1;
+    set.lo.u32.u32 %r8, %r1, %r2;
+    mov.f32 %f1, 0f3FC00000;
+    cvt.rmi.s32.f32 %r9, %f1;
+    cvt.rpi.s32.f32 %r10, %f1;
+    mov.f32 %f2, 0fBFC00000;
+    cvt.rmi.s32.f32 %r11, %f2;
+    cvt.rpi.s32.f32 %r12, %f2;
+    mov.f32 %f3, 0f3FD9999A;
+    cvt.rz.f32.f32 %f4, %f3;
+    mov.f32 %f3, 0fBFD9999A;
+    cvt.rm.f32.f32 %f5, %f3;
+    cvt.rp.f32.f32 %f3, %f3;
+    mov.f64 %fd1, 1.5;
+    mov.f64 %fd2, 2.5;
+    add.rn.f64 %fd3, %fd1, %fd2;
+    mov.u32 %r13, 0x40000000;
+    mov.u32 %r14, 4;
+    mad.sat.s32 %r15, %r13, %r14, %r14;
+    st.global.u32 [0x3e00], %r3;
+    st.global.u32 [0x3e04], %r4;
+    st.global.u32 [0x3e08], %r5;
+    st.global.u32 [0x3e0c], %r6;
+    st.global.u32 [0x3e10], %r7;
+    st.global.u32 [0x3e14], %r8;
+    st.global.u32 [0x3e18], %r9;
+    st.global.u32 [0x3e1c], %r10;
+    st.global.u32 [0x3e20], %r11;
+    st.global.u32 [0x3e24], %r12;
+    st.global.u32 [0x3e28], %f4;
+    st.global.u32 [0x3e2c], %f5;
+    st.global.u32 [0x3e30], %f3;
+    st.global.f64 [0x3e40], %fd3;
+    st.global.u32 [0x3e38], %r15;
+    exit;
+}

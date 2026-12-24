@@ -195,6 +195,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `prmt` modes `f4e`, `b4e`, `rc8`, `ecl`, `ecr`, and `rc16`.
 - Saturate `cvt` results: integer destinations clamp to the destination range, and float destinations clamp to 0 through 1.
 - Load and store surfaces with byte coordinates, and load a packed parameter with `ld.param.v2`.
+- Accept unsigned compare aliases `lo`, `ls`, `hi`, and `hs`, bit-type equality compares, directed conversion rounding, `add.rn.f64`, and `mad.sat.s32`.
 
 ### Added
 
