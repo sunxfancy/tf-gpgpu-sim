@@ -504,7 +504,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
                 }
-            } else if (opcode == "bra") {
+            } else if (opcode == "bra" || opcode == "bra.uni") {
                 next(a);
                 auto found = labels.find(a);
                 if (found == labels.end()) throw std::runtime_error("unknown PTX label " + a);
@@ -600,6 +600,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "and.pred" || opcode == "or.pred" || opcode == "xor.pred" || opcode == "not.pred") {
+                next(a); next(b);
+                std::string c;
+                if (opcode != "not.pred") next(c);
+                auto pred_value = [&](unsigned tid, std::string text) {
+                    bool negate = !text.empty() && text[0] == '!';
+                    if (negate) text.erase(text.begin());
+                    bool value = read_reg(state[tid], text) != 0;
+                    return negate ? !value : value;
+                };
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    bool lhs = pred_value(tid, b);
+                    bool value = opcode == "not.pred" ? !lhs :
+                                 opcode == "and.pred" ? lhs && pred_value(tid, c) :
+                                 opcode == "or.pred" ? lhs || pred_value(tid, c) :
+                                 lhs != pred_value(tid, c);
+                    state[tid].reg[a] = value ? 1 : 0;
+                }
+                inst.dest = {reg_id(a)};
+                auto pred_name = [](std::string text) {
+                    if (!text.empty() && text[0] == '!') text.erase(text.begin());
+                    return text;
+                };
+                inst.src.push_back(reg_id(pred_name(b)));
+                if (!c.empty()) inst.src.push_back(reg_id(pred_name(c)));
             } else if (opcode == "selp.u32" || opcode == "selp.s32" || opcode == "selp.b32" ||
                        opcode == "selp.u64" || opcode == "selp.f32") {
                 next(a); next(b); next(c);
@@ -979,7 +1005,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
-            if (opcode != "bra" && opcode != "call" && opcode != "call.uni" && opcode != "ret") {
+            if (opcode != "bra" && opcode != "bra.uni" && opcode != "call" && opcode != "call.uni" && opcode != "ret") {
                 for (unsigned tid : active)
                     if (!state[tid].done) tpc[tid] = pc + 1;
             }
