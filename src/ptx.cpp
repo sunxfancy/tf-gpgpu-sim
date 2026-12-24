@@ -1247,26 +1247,66 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "add.cc.u32" || opcode == "addc.u32" || opcode == "addc.cc.u32" ||
-                       opcode == "sub.cc.u32" || opcode == "subc.u32" || opcode == "subc.cc.u32") {
+                       opcode == "sub.cc.u32" || opcode == "subc.u32" || opcode == "subc.cc.u32" ||
+                       opcode == "add.cc.u64" || opcode == "addc.u64" || opcode == "addc.cc.u64" ||
+                       opcode == "sub.cc.u64" || opcode == "subc.u64" || opcode == "subc.cc.u64") {
+                const bool wide64 = opcode.find("64") != std::string::npos;
                 next(a); next(b); next(c);
                 const bool subtract = opcode.rfind("sub", 0) == 0;
                 const bool use_carry = opcode.find("addc", 0) == 0 || opcode.find("subc", 0) == 0;
                 const bool write_carry = opcode.find(".cc.") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
-                    std::uint32_t carry_in = use_carry && state[tid].carry ? 1u : 0u;
-                    std::uint64_t wide = subtract ? static_cast<std::uint64_t>(lhs) - rhs - carry_in
-                                                  : static_cast<std::uint64_t>(lhs) + rhs + carry_in;
-                    state[tid].reg[a] = static_cast<std::uint32_t>(wide);
-                    if (write_carry && !subtract) state[tid].carry = wide > 0xffffffffull;
-                    if (write_carry && subtract)
-                        state[tid].carry = static_cast<std::uint64_t>(lhs) < static_cast<std::uint64_t>(rhs) + carry_in;
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
+                    std::uint64_t carry_in = use_carry && state[tid].carry ? 1u : 0u;
+                    if (!wide64) {
+                        lhs = static_cast<std::uint32_t>(lhs);
+                        rhs = static_cast<std::uint32_t>(rhs);
+                    }
+                    if (!wide64) {
+                        std::uint64_t wide = subtract ? lhs - rhs - carry_in : lhs + rhs + carry_in;
+                        state[tid].reg[a] = static_cast<std::uint32_t>(wide);
+                        if (write_carry && !subtract) state[tid].carry = wide > 0xffffffffull;
+                        if (write_carry && subtract) state[tid].carry = lhs < rhs + carry_in;
+                    } else if (subtract) {
+                        state[tid].reg[a] = lhs - rhs - carry_in;
+                        if (write_carry) state[tid].carry = lhs < rhs || (carry_in && lhs - rhs < carry_in);
+                    } else {
+                        auto sum = lhs + rhs;
+                        bool carry = sum < lhs;
+                        auto with_carry = sum + carry_in;
+                        if (with_carry < sum) carry = true;
+                        state[tid].reg[a] = with_carry;
+                        if (write_carry) state[tid].carry = carry;
+                    }
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "mad.cc.lo.u32" || opcode == "madc.lo.u32" || opcode == "madc.lo.cc.u32" ||
+                       opcode == "mad.cc.hi.u32" || opcode == "madc.hi.u32" || opcode == "madc.hi.cc.u32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                next(addend);
+                const bool high = opcode.find(".hi.") != std::string::npos;
+                const bool use_carry = opcode.find("madc", 0) == 0;
+                const bool write_carry = opcode.find(".cc.") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto add = static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    std::uint64_t carry_in = use_carry && state[tid].carry ? 1u : 0u;
+                    std::uint64_t wide = static_cast<std::uint64_t>(lhs) * rhs + add + carry_in;
+                    state[tid].reg[a] = high ? static_cast<std::uint32_t>(wide >> 32)
+                                             : static_cast<std::uint32_t>(wide);
+                    if (write_carry) state[tid].carry = wide > 0xffffffffull;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mul.wide.u32" || opcode == "mul.wide.s32" || opcode == "mul.lo.u32" || opcode == "mul.lo.s32" ||
                        opcode == "add.u64" || opcode == "add.u32" || opcode == "add.s32" ||
                        opcode == "sub.u64" || opcode == "sub.u32" || opcode == "sub.s32" ||
