@@ -4,8 +4,15 @@
 #include <stdexcept>
 #include <unordered_set>
 
-TexCache::TexCache(int lines) : kLines(lines) {
+TexCache::TexCache(int lines, int assoc) : kLines(lines), kAssoc(assoc > 0 ? assoc : lines) {
     if (lines <= 0) throw std::runtime_error("texture cache must have at least one line");
+    if (kAssoc <= 0 || lines % kAssoc != 0)
+        throw std::runtime_error("texture cache lines must be a multiple of the associativity");
+    lru_.assign(static_cast<std::size_t>(lines / kAssoc), {});
+}
+
+int TexCache::set_of(std::uint64_t line) const {
+    return static_cast<int>(line % static_cast<std::uint64_t>(lru_.size()));
 }
 
 namespace {
@@ -39,14 +46,15 @@ bool TexCache::miss(const Instruction& inst) const {
 }
 
 void TexCache::touch(std::uint64_t line) {
+    auto& set = lru_[static_cast<std::size_t>(set_of(line))];
     auto found = lines_.find(line);
-    if (found != lines_.end()) lru_.erase(found->second);
-    else if (static_cast<int>(lru_.size()) == kLines) {
-        lines_.erase(lru_.back());
-        lru_.pop_back();
+    if (found != lines_.end()) set.erase(found->second);
+    else if (static_cast<int>(set.size()) == kAssoc) {
+        lines_.erase(set.back());
+        set.pop_back();
     }
-    lru_.push_front(line);
-    lines_[line] = lru_.begin();
+    set.push_front(line);
+    lines_[line] = set.begin();
 }
 
 void TexCache::access_dram(const Instruction& inst, Dram& dram) {

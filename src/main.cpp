@@ -162,8 +162,8 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     const int kCtasPerSm = config.ctas_per_sm;
     const int sms = grouped ? config.sms : 1;
     std::vector<L1Cache> caches(sms, L1Cache(config.l1_lines, config.l1_banks, config.l1_assoc));
-    std::vector<ConstCache> constants(sms, ConstCache(config.const_lines));
-    std::vector<TexCache> textures(sms, TexCache(config.tex_lines));
+    std::vector<ConstCache> constants(sms, ConstCache(config.const_lines, config.const_assoc));
+    std::vector<TexCache> textures(sms, TexCache(config.tex_lines, config.tex_assoc));
     std::vector<ICache> icaches(sms, ICache(grouped ? config.icache_lines : 0));
     std::vector<int> icache_done(sms, 0);
     std::vector<std::uint64_t> icache_line(sms, 0);
