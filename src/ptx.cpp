@@ -648,6 +648,14 @@ std::uint64_t ptxplus_load(const Thread& thread, const std::string& text, unsign
     return load_bytes(*space, key, ptx_space_width, false, "PTXPlus load from uninitialized address");
 }
 
+std::string next_wide_reg(const std::string& name) {
+    std::size_t digit = name.size();
+    while (digit > 0 && std::isdigit(static_cast<unsigned char>(name[digit - 1]))) --digit;
+    if (digit == name.size() || digit == 0 || name[0] != '%')
+        throw std::runtime_error("invalid PTXPlus wide register " + name);
+    return name.substr(0, digit) + std::to_string(std::stoul(name.substr(digit)) + 1);
+}
+
 bool label_line(const std::string& line, std::string& name, std::string& rest) {
     auto colon = line.find(':');
     if (colon == std::string::npos || colon == 0) return false;
@@ -1185,7 +1193,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             for (char& ch : instruction)
                 if (ch == '$') ch = '%';
             ptx_increments.clear();
-            ptx_space_width = (instruction.find("64") != std::string::npos) ? 8u : 4u;
+            ptx_space_width = instruction.find("bb128") != std::string::npos ? 16u :
+                              (instruction.find("64") != std::string::npos) ? 8u : 4u;
             std::string memory_dest;
             std::string half_dest;
             {
@@ -1382,6 +1391,250 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             for (unsigned tid : active) inst.mask |= 1u << (tid - base);
             if (!pred.empty()) inst.src.push_back(reg_id(pred));
 
+            const bool wide_type = opcode.find(".ff64") != std::string::npos ||
+                                   opcode.find(".bb64") != std::string::npos ||
+                                   opcode.find(".bb128") != std::string::npos;
+            if (wide_type) {
+                std::string wide = opcode;
+                for (const char* round : {".rn", ".rz"}) {
+                    auto at = wide.find(round);
+                    if (at != std::string::npos) wide.erase(at, std::strlen(round));
+                }
+                const unsigned lanes_wide = wide.find(".bb128") != std::string::npos ? 4u : 2u;
+                const bool fp_wide = wide.find(".ff64") != std::string::npos;
+                auto take_wide = [&](std::vector<std::string>& regs) {
+                    std::string token;
+                    next(token);
+                    if (!token.empty() && token.front() == '{') {
+                        std::string joined = token;
+                        while (joined.find('}') == std::string::npos) {
+                            std::string more;
+                            next(more);
+                            joined += more;
+                        }
+                        if (joined.back() == '}') joined.pop_back();
+                        joined.erase(joined.begin());
+                        for (char& ch : joined) if (ch == ',') ch = ' ';
+                        std::istringstream parts(joined);
+                        std::string item;
+                        while (parts >> item) regs.push_back(item);
+                    } else if (!token.empty() && token[0] == '%') {
+                        regs.push_back(token);
+                        std::string cur = token;
+                        for (unsigned i = 1; i < lanes_wide; ++i) {
+                            cur = next_wide_reg(cur);
+                            regs.push_back(cur);
+                        }
+                    } else {
+                        throw std::runtime_error("expected PTXPlus wide register operand");
+                    }
+                    if (regs.size() != lanes_wide) throw std::runtime_error("invalid PTXPlus wide register operand");
+                };
+                auto read_wide = [&](const Thread& thread, const std::vector<std::string>& regs) {
+                    std::uint64_t value = 0;
+                    for (unsigned i = 0; i < regs.size() && i < 2; ++i)
+                        value |= (read_reg(thread, regs[i]) & 0xffffffffu) << (32 * i);
+                    return value;
+                };
+                auto write_wide = [&](Thread& thread, const std::vector<std::string>& regs, std::uint64_t value,
+                                      const std::uint64_t* high) {
+                    for (unsigned i = 0; i < regs.size(); ++i) {
+                        std::uint64_t part = i < 2 ? value : (high ? *high : 0);
+                        thread.reg[regs[i]] = static_cast<std::uint32_t>(part >> (32 * (i % 2)));
+                    }
+                };
+                auto regs_from = [&](std::string text) {
+                    std::vector<std::string> regs;
+                    if (!text.empty() && text.front() == '{') {
+                        if (text.back() == '}') text = text.substr(1, text.size() - 2);
+                        else text.erase(text.begin());
+                        for (char& ch : text) if (ch == ',') ch = ' ';
+                        std::istringstream parts(text);
+                        std::string item;
+                        while (parts >> item) regs.push_back(item);
+                    } else if (!text.empty() && text[0] == '%') {
+                        regs.push_back(text);
+                        std::string cur = text;
+                        for (unsigned i = 1; i < lanes_wide; ++i) {
+                            cur = next_wide_reg(cur);
+                            regs.push_back(cur);
+                        }
+                    }
+                    if (regs.size() != lanes_wide) throw std::runtime_error("invalid PTXPlus wide register operand");
+                    return regs;
+                };
+                auto read_src = [&](const Thread& thread, unsigned tid, std::string text) {
+                    if (!text.empty() && (text[0] == '{' || text[0] == '%'))
+                        return read_wide(thread, regs_from(text));
+                    if (ptxplus_memory(text)) return ptxplus_load(thread, text, tid);
+                    if (fp_wide) return double_bits(double_operand(thread, text, tid, threads));
+                    return number(text);
+                };
+                auto note_src = [&](const std::string& text) {
+                    if (!text.empty() && text[0] == '%') inst.src.push_back(reg_id(text));
+                };
+                if (wide.rfind("ld.", 0) == 0 || wide.rfind("st.", 0) == 0) {
+                    const bool load = wide.rfind("ld.", 0) == 0;
+                    const bool local_space = wide.find(".local.") != std::string::npos;
+                    const bool shared_space = wide.find(".shared.") != std::string::npos;
+                    const bool const_space = wide.find(".const.") != std::string::npos;
+                    if (!local_space && !shared_space && !const_space && wide.find(".global.") == std::string::npos)
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    std::vector<std::string> regs;
+                    std::string address_text;
+                    if (load) {
+                        take_wide(regs);
+                        next(address_text);
+                    } else {
+                        next(address_text);
+                        take_wide(regs);
+                    }
+                    inst.kind = shared_space ? 'S' : const_space ? 'C' : 'M';
+                    inst.width = lanes_wide * 4;
+                    if (!address_base(address_text).empty() && address_base(address_text)[0] == '%')
+                        inst.src.push_back(reg_id(address_base(address_text)));
+                    for (const auto& reg : regs) {
+                        if (load) inst.dest.push_back(reg_id(reg));
+                        else inst.src.push_back(reg_id(reg));
+                    }
+                    auto& space = local_space ? local : shared_space ? shared : const_space ? constant : memory;
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, address_text);
+                        auto key = local_space ? ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address) : address;
+                        inst.addresses.push_back(key);
+                        if (load) {
+                            auto low = load_bytes(space, key, 8, false, "PTX load from uninitialized address");
+                            std::uint64_t high = 0;
+                            if (lanes_wide == 4)
+                                high = load_bytes(space, key + 8, 8, false, "PTX load from uninitialized address");
+                            write_wide(state[tid], regs, low, lanes_wide == 4 ? &high : nullptr);
+                        } else {
+                            auto low = read_wide(state[tid], regs);
+                            store_bytes(space, key, low, 8);
+                            if (lanes_wide == 4) {
+                                std::uint64_t high = (read_reg(state[tid], regs[2]) & 0xffffffffu) |
+                                                     ((read_reg(state[tid], regs[3]) & 0xffffffffu) << 32);
+                                store_bytes(space, key + 8, high, 8);
+                            }
+                        }
+                    }
+                } else if (wide == "mov.ff64" || wide == "mov.bb64" || wide == "mov.bb128") {
+                    std::vector<std::string> dest;
+                    take_wide(dest);
+                    std::string src;
+                    next(src);
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        if (lanes_wide == 4) {
+                            auto from = regs_from(src);
+                            for (unsigned i = 0; i < 4; ++i)
+                                state[tid].reg[dest[i]] = read_reg(state[tid], from[i]) & 0xffffffffu;
+                        } else {
+                            write_wide(state[tid], dest, read_src(state[tid], tid, src), nullptr);
+                        }
+                    }
+                    for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                    note_src(src);
+                } else if (wide == "cvt.ff64.f32" || wide == "cvt.f32.ff64") {
+                    if (wide == "cvt.ff64.f32") {
+                        std::vector<std::string> dest;
+                        take_wide(dest);
+                        std::string src;
+                        next(src);
+                        for (unsigned tid : active) {
+                            if (!enabled(tid)) continue;
+                            write_wide(state[tid], dest, double_bits(float_operand(state[tid], src, tid, threads)), nullptr);
+                        }
+                        for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                        note_src(src);
+                    } else {
+                        next(a);
+                        std::string src;
+                        next(src);
+                        for (unsigned tid : active) {
+                            if (!enabled(tid)) continue;
+                            state[tid].reg[a] = float_bits(static_cast<float>(bits_double(read_src(state[tid], tid, src))));
+                        }
+                        inst.dest = {reg_id(a)};
+                        note_src(src);
+                    }
+                } else if (wide == "neg.ff64" || wide == "abs.ff64") {
+                    std::vector<std::string> dest;
+                    take_wide(dest);
+                    std::string src;
+                    next(src);
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        double value = bits_double(read_src(state[tid], tid, src));
+                        value = wide == "neg.ff64" ? -value : std::fabs(value);
+                        write_wide(state[tid], dest, double_bits(value), nullptr);
+                    }
+                    for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                    note_src(src);
+                } else if (wide == "add.ff64" || wide == "sub.ff64" || wide == "mul.ff64" || wide == "div.ff64" ||
+                           wide == "min.ff64" || wide == "max.ff64" || wide == "mad.ff64" || wide == "fma.ff64" ||
+                           wide == "add.bb64" || wide == "sub.bb64" || wide == "mul.lo.bb64" ||
+                           wide == "and.bb64" || wide == "or.bb64" || wide == "xor.bb64" ||
+                           wide == "shl.bb64" || wide == "shr.u64.bb64" || wide == "shr.bb64" ||
+                           wide == "and.bb128" || wide == "or.bb128" || wide == "xor.bb128") {
+                    std::vector<std::string> dest;
+                    take_wide(dest);
+                    std::string lhs_text, rhs_text, add_text;
+                    next(lhs_text);
+                    next(rhs_text);
+                    if (wide == "mad.ff64" || wide == "fma.ff64") next(add_text);
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        if (lanes_wide == 4) {
+                            auto load4 = [&](const std::string& text, std::uint64_t& low, std::uint64_t& high) {
+                                auto regs = regs_from(text);
+                                low = (read_reg(state[tid], regs[0]) & 0xffffffffu) |
+                                      ((read_reg(state[tid], regs[1]) & 0xffffffffu) << 32);
+                                high = (read_reg(state[tid], regs[2]) & 0xffffffffu) |
+                                       ((read_reg(state[tid], regs[3]) & 0xffffffffu) << 32);
+                            };
+                            std::uint64_t left_low = 0, left_high = 0, right_low = 0, right_high = 0;
+                            load4(lhs_text, left_low, left_high);
+                            load4(rhs_text, right_low, right_high);
+                            std::uint64_t out_low = wide == "and.bb128" ? left_low & right_low :
+                                                    wide == "or.bb128" ? left_low | right_low : left_low ^ right_low;
+                            std::uint64_t out_high = wide == "and.bb128" ? left_high & right_high :
+                                                     wide == "or.bb128" ? left_high | right_high : left_high ^ right_high;
+                            write_wide(state[tid], dest, out_low, &out_high);
+                        } else if (fp_wide) {
+                            double lhs = bits_double(read_src(state[tid], tid, lhs_text));
+                            double rhs = bits_double(read_src(state[tid], tid, rhs_text));
+                            double value = wide == "add.ff64" ? lhs + rhs :
+                                           wide == "sub.ff64" ? lhs - rhs :
+                                           wide == "mul.ff64" ? lhs * rhs :
+                                           wide == "div.ff64" ? lhs / rhs :
+                                           wide == "min.ff64" ? std::min(lhs, rhs) :
+                                           wide == "max.ff64" ? std::max(lhs, rhs) :
+                                           lhs * rhs + bits_double(read_src(state[tid], tid, add_text));
+                            write_wide(state[tid], dest, double_bits(value), nullptr);
+                        } else {
+                            auto lhs = read_src(state[tid], tid, lhs_text);
+                            auto rhs = read_src(state[tid], tid, rhs_text);
+                            std::uint64_t value = wide == "add.bb64" ? lhs + rhs :
+                                                  wide == "sub.bb64" ? lhs - rhs :
+                                                  wide == "mul.lo.bb64" ? lhs * rhs :
+                                                  wide == "and.bb64" ? lhs & rhs :
+                                                  wide == "or.bb64" ? lhs | rhs :
+                                                  wide == "xor.bb64" ? lhs ^ rhs :
+                                                  wide == "shl.bb64" ? lhs << (rhs & 63u) :
+                                                  lhs >> (rhs & 63u);
+                            write_wide(state[tid], dest, value, nullptr);
+                        }
+                    }
+                    for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                    note_src(lhs_text);
+                    note_src(rhs_text);
+                    note_src(add_text);
+                } else {
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                }
+            } else {
             int ptx_dispatch = 0;
             if (ptx_dispatch == 0) {
             if (opcode == "nop") {
@@ -6490,6 +6743,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 continue;
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
+            }
             }
             }
             if (opcode != "bra" && opcode != "bra.uni" && opcode != "brx.idx" && opcode != "brx.idx.uni" &&

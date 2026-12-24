@@ -180,6 +180,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute PTXPlus `sst` sparse compaction, and accept `pmevent`.
 - Accept PTXPlus `$` registers and `s[]`, `g[]`, and `l[]` memory operands.
 - Execute PTXPlus `.lo` and `.hi` register halves and constant-bank operands.
+- Execute PTXPlus `.ff64`, `.bb64`, and `.bb128` operands stored across 32-bit registers.
 
 ### Added
 

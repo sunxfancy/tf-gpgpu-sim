@@ -1,0 +1,50 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x2c00 0
+// gpusim.expect 0x2c04 0x400e0000
+// gpusim.expect 0x2c08 0
+// gpusim.expect 0x2c0c 0x400e0000
+// gpusim.expect 0x2c10 0
+// gpusim.expect 0x2c14 0x400e0000
+// gpusim.expect 0x2c18 0
+// gpusim.expect 0x2c1c 0x40020000
+// gpusim.expect 0x2c20 1
+// gpusim.expect 0x2c24 2
+// gpusim.expect 0x2c28 3
+// gpusim.expect 0x2c2c 4
+// gpusim.expect 0x2c30 1
+// gpusim.expect 0x2c34 4
+
+.visible .entry wide_registers()
+{
+    mov.u32 $r2, 0;
+    mov.u32 $r3, 0x3ff80000;
+    mov.u32 $r4, 0;
+    mov.u32 $r5, 0x40020000;
+    add.rn.ff64 {$r0,$r1}, {$r2,$r3}, {$r4,$r5};
+    mov.bb64 {$r6,$r7}, {$r0,$r1};
+    add.bb64 {$r8,$r9}, {$r6,$r7}, 0;
+    st.global.bb64 [0x2c00], {$r8,$r9};
+    ld.global.bb64 {$r10,$r11}, [0x2c00];
+    st.global.u32 [0x2c08], $r10;
+    st.global.u32 [0x2c0c], $r11;
+    mov.ff64 $r12, $r0;
+    st.global.u32 [0x2c10], $r12;
+    st.global.u32 [0x2c14], $r13;
+    mul.rn.ff64 {$r14,$r15}, {$r2,$r3}, {$r2,$r3};
+    st.global.u32 [0x2c18], $r14;
+    st.global.u32 [0x2c1c], $r15;
+    mov.u32 $r16, 1;
+    mov.u32 $r17, 2;
+    mov.u32 $r18, 3;
+    mov.u32 $r19, 4;
+    mov.bb128 {$r20,$r21,$r22,$r23}, {$r16,$r17,$r18,$r19};
+    st.global.bb128 [0x2c20], {$r20,$r21,$r22,$r23};
+    and.bb128 {$r24,$r25,$r26,$r27}, {$r16,$r17,$r18,$r19}, {$r16,$r17,$r18,$r19};
+    st.global.u32 [0x2c30], $r24;
+    st.global.u32 [0x2c34], $r27;
+    exit;
+}
