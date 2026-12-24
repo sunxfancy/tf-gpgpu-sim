@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -45,6 +46,14 @@ int register_ready(const Instruction& inst, const std::unordered_map<unsigned, i
     return ready;
 }
 
+int memory_latency(const Instruction& inst) {
+    if (inst.kind != 'M') return 1;
+    if (!inst.grouped || inst.addresses.empty()) return 3;
+    std::unordered_set<std::uint64_t> lines;
+    for (auto address : inst.addresses) lines.insert(address / 128);
+    return 3 * static_cast<int>(lines.size());
+}
+
 int simulate(const char* path, bool verify, bool dump) {
     const auto warps = load_trace(path);
     const auto trace = warp_kinds(warps);
@@ -53,7 +62,7 @@ int simulate(const char* path, bool verify, bool dump) {
     for (const auto& warp : trace) total += warp.size();
     const int n = static_cast<int>(trace.size());
     CycleGraph graph(n);
-    std::vector<int> pc(n), ready(n), opcode(n), done(n);
+    std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_latency(n, 3);
     std::vector<std::unordered_map<unsigned, int>> board(n);
     int cycle = 0, free = 0;
     size_t issued = 0;
@@ -66,10 +75,11 @@ int simulate(const char* path, bool verify, bool dump) {
             // Grouped traces stall on register dependencies. Plain traces keep
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
+            mem_latency[i] = memory_latency(inst);
         }
-        auto step = graph.run(cycle, opcode, ready, free);
+        auto step = graph.run(cycle, opcode, ready, free, mem_latency);
         if (verify) {
-            auto expected = scalar_step(cycle, opcode, ready, free);
+            auto expected = scalar_step(cycle, opcode, ready, free, mem_latency);
             if (step.ready != expected.ready || step.issued != expected.issued ||
                 step.memory_free != expected.memory_free)
                 throw std::runtime_error("Graph mismatch at cycle " + std::to_string(cycle));
@@ -77,7 +87,7 @@ int simulate(const char* path, bool verify, bool dump) {
         for (int i = 0; i < n; ++i) {
             if (!step.issued[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
-            int latency = inst.kind == 'M' ? 3 : 1;
+            int latency = memory_latency(inst);
             done[i] = cycle + latency;
             if (inst.grouped)
                 for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;

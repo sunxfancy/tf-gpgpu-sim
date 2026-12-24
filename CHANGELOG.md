@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
 - Keep grouped-trace instruction fields and print them with `--dump`.
 - Stall grouped-trace issue on register dependencies with a scoreboard.
+- Coalesce grouped-trace memory addresses into 128-byte transactions.
 
 ### Added
 

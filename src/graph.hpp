@@ -13,7 +13,8 @@ public:
     Step run(int cycle,
              const std::vector<int>& op,
              const std::vector<int>& ready,
-             int memory_free);
+             int memory_free,
+             const std::vector<int>& mem_latency);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

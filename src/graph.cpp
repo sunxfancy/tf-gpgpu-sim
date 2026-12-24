@@ -26,7 +26,7 @@ struct CycleGraph::Impl {
     std::unique_ptr<TF_Status, decltype(&TF_DeleteStatus)> status{TF_NewStatus(), TF_DeleteStatus};
     std::unique_ptr<TF_Graph, decltype(&TF_DeleteGraph)> graph{TF_NewGraph(), TF_DeleteGraph};
     TF_Session* session = nullptr;
-    std::array<Port,4> inputs{};
+    std::array<Port,5> inputs{};
     std::array<Port,3> outputs{};
     int n;
     explicit Impl(int count) : n(count) {}
@@ -68,9 +68,10 @@ struct CycleGraph::Impl {
     void build() {
         auto cycle = input("cycle", true), opcode = input("opcode", false);
         auto ready = input("ready", false), free = input("memory_free", true);
-        inputs = {cycle, opcode, ready, free};
+        auto latency = input("mem_latency", false);
+        inputs = {cycle, opcode, ready, free, latency};
         auto zero = number("zero", 0), one = number("one", 1), two = number("two", 2);
-        auto latency = number("memory_latency", 3), sentinel = number("sentinel", n);
+        auto sentinel = number("sentinel", n);
         std::vector<int> ids(n);
         std::iota(ids.begin(), ids.end(), 0);
         auto id = constant("warp_ids", ids.data(), n, false);
@@ -86,12 +87,15 @@ struct CycleGraph::Impl {
         auto issue_alu = node("LogicalAnd","issue_alu",{alu,eligible});
         auto issue = node("LogicalOr","issued",{issue_alu,grant});
         auto next = node("AddV2","next_cycle",{cycle,one});
-        auto done = node("AddV2","memory_completion",{cycle,latency});
+        auto mem_done = node("AddV2","memory_completion",{cycle,latency});
+        auto granted_latency = node("SelectV2","granted_latency",{grant,latency,zero});
+        auto winner_latency = node("Max","winner_latency",{granted_latency,zero});
+        auto done = node("AddV2","slot_completion",{cycle,winner_latency});
         auto alu_ready = node("SelectV2","alu_ready",{issue_alu,next,ready});
         auto has_request = node("Less","has_request",{winner,sentinel});
         auto reserve = node("LogicalAnd","reserve",{has_request,available});
         outputs = {node("SelectV2","issue_mask",{issue,one,zero}),
-                   node("SelectV2","next_ready",{grant,done,alu_ready}),
+                   node("SelectV2","next_ready",{grant,mem_done,alu_ready}),
                    node("SelectV2","next_free",{reserve,done,free})};
         auto* options = TF_NewSessionOptions();
         session = TF_NewSession(graph.get(), options, status.get());
@@ -102,14 +106,16 @@ struct CycleGraph::Impl {
 
 CycleGraph::CycleGraph(int n) : impl(std::make_unique<Impl>(n)) { impl->build(); }
 CycleGraph::~CycleGraph() = default;
-Step CycleGraph::run(int cycle, const std::vector<int>& opcode, const std::vector<int>& ready, int free) {
+Step CycleGraph::run(int cycle, const std::vector<int>& opcode, const std::vector<int>& ready, int free,
+                     const std::vector<int>& mem_latency) {
     auto& g = *impl;
-    std::array<Tensor,4> feed{tensor(&cycle,1,true),tensor(opcode.data(),g.n,false),
-                              tensor(ready.data(),g.n,false),tensor(&free,1,true)};
-    TF_Tensor* values[4];
-    for (int i=0; i<4; ++i) values[i] = feed[i].get();
+    std::array<Tensor,5> feed{tensor(&cycle,1,true),tensor(opcode.data(),g.n,false),
+                              tensor(ready.data(),g.n,false),tensor(&free,1,true),
+                              tensor(mem_latency.data(),g.n,false)};
+    TF_Tensor* values[5];
+    for (int i=0; i<5; ++i) values[i] = feed[i].get();
     TF_Tensor* out[3]{};
-    TF_SessionRun(g.session,nullptr,g.inputs.data(),values,4,g.outputs.data(),out,3,
+    TF_SessionRun(g.session,nullptr,g.inputs.data(),values,5,g.outputs.data(),out,3,
                   nullptr,0,nullptr,g.status.get());
     std::array<Tensor,3> owned{Tensor(out[0],TF_DeleteTensor),Tensor(out[1],TF_DeleteTensor),
                                Tensor(out[2],TF_DeleteTensor)};
