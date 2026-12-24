@@ -44,10 +44,11 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
         }
         // A miss pays 4 cycles to the memory partition, 8 cycles in L2, and 4 cycles back.
         // An L2 miss also pays the DRAM latency for that line.
-        cycles += 16 + (l2.contains(line) ? 0 : dram.latency(line));
+        cycles += 16 + (l2.contains(line) ? 0 : dram.latency(line) + l2.eviction_cost(line, dram));
         if (static_cast<int>(order.size()) == kLines) {
             auto victim = order.back();
-            if (dirty.count(victim)) cycles += writeback_cost(victim, l2, dram);
+            if (dirty.count(victim))
+                cycles += writeback_cost(victim, l2, dram) + l2.eviction_cost(victim, dram);
             dirty.erase(victim);
             order.pop_back();
         }
@@ -77,10 +78,10 @@ void L1Cache::install(const Instruction& inst, L2Cache& l2, Dram& dram) {
             if (static_cast<int>(lru_.size()) == kLines && dirty_.count(lru_.back())) {
                 auto victim = lru_.back();
                 if (!l2.contains(victim)) dram.access(victim);
-                l2.install(victim);
+                l2.install(victim, true, dram);
             }
             if (!l2.contains(line)) dram.access(line);
-            l2.install(line);
+            l2.install(line, false, dram);
         }
         touch(line);
         if (store) dirty_.insert(line);

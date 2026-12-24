@@ -37,6 +37,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute f64 arithmetic and 1D texture loads.
 - Add 2D texture loads and a per-SM texture cache.
 - Make L1 write-back and charge dirty-line evictions.
+- Make L2 write-back and charge dirty L2 evictions.
 
 ### Added
 
