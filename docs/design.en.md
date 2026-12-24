@@ -25,6 +25,7 @@ Cycles start at zero. Inputs are the current cycle, next instruction class per w
 6. Coalesced lines look up a 4-line fully associative L1. A hit costs 3 cycles per line. A miss then crosses the interconnect and one of 4 DRAM banks: 4 cycles out, 4 cycles back, 10 cycles if the row is already open, or 30 cycles to open a different row. A `.trace` memory instruction has no addresses and still occupies the slot for 3 cycles.
 7. Shared memory uses 32 banks of 4-byte words. Latency is the largest number of distinct addresses in one bank, and at least 1 cycle. Threads that touch the same address broadcast and count once. Shared accesses do not occupy the global memory slot.
 8. `bar.sync` holds a warp until every unfinished warp in the same CTA has reached the same barrier. The barrier itself takes 1 cycle.
+9. Grouped traces and PTX use one SM scheduler. Each cycle it issues at most one ready warp, in round-robin order. A plain `.trace` still lets every ready warp issue in the same cycle.
 
 If two warps request memory at cycle 0, the winner occupies the slot until cycle 3. The other warp can issue at cycle 3. All CTAs are treated as resident together. CTA coordinates and warp IDs identify input groups and do not determine physical SM placement.
 

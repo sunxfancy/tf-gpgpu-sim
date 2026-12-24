@@ -29,7 +29,7 @@ ctest --test-dir build --output-on-failure
 
 ## 实现边界
 
-src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。分组 trace 和 PTX 路径包含寄存器记分牌、合并访存、L1、互连、DRAM、共享内存 bank 冲突和 CTA 屏障。PTX 只覆盖文档中的子集。warp 内部分支会串行执行两条路径。完整 PTX/SASS、多 CTA 调度、CUDA 运行时和功耗模型尚未实现。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
+src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。分组 trace 和 PTX 路径包含寄存器记分牌、合并访存、L1、互连、DRAM、共享内存 bank 冲突、CTA 屏障，以及每周期只发射一个 warp 的 SM 调度。PTX 只覆盖文档中的子集。warp 内部分支会串行执行两条路径。完整 PTX/SASS、多 CTA 调度、CUDA 运行时和功耗模型尚未实现。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
 
 
 ## Accel-Sim 输入

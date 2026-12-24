@@ -91,8 +91,9 @@ int simulate(const char* path, bool verify, bool dump) {
     std::vector<std::unordered_map<unsigned, int>> board(n);
     L1Cache cache;
     Dram dram;
-    int cycle = 0, free = 0;
+    int cycle = 0, free = 0, last_issued = n - 1;
     size_t issued = 0;
+    const bool grouped = !warps.empty() && !warps.front().insts.empty() && warps.front().insts.front().grouped;
     while (issued < total) {
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
@@ -106,6 +107,21 @@ int simulate(const char* path, bool verify, bool dump) {
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
             mem_latency[i] = memory_latency(inst, cache, dram);
+        }
+        // One SM scheduler issues at most one ready warp per cycle, round-robin.
+        // Plain traces keep the earlier rule that every ready warp may issue.
+        if (grouped) {
+            int chosen = -1;
+            for (int step = 1; step <= n; ++step) {
+                int i = (last_issued + step) % n;
+                if (!opcode[i] || cycle < ready[i]) continue;
+                if (opcode[i] == 2 && cycle < free) continue;
+                chosen = i;
+                break;
+            }
+            for (int i = 0; i < n; ++i)
+                if (i != chosen) opcode[i] = 0;
+            if (chosen >= 0) last_issued = chosen;
         }
         auto step = graph.run(cycle, opcode, ready, free, mem_latency);
         if (verify) {

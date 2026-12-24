@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Add 4-cycle interconnect latency each way on L1 misses.
 - Model shared-memory bank conflicts and CTA barriers, and execute uniform PTX branches.
 - Serialize divergent PTX branches within a warp and reconverge when the paths meet.
+- Issue at most one ready warp per cycle on grouped traces and PTX.
 
 ### Added
 
