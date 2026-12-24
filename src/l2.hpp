@@ -15,6 +15,7 @@ public:
     bool contains(std::uint64_t line) const;
     int eviction_cost(std::uint64_t line, const Dram& dram) const;
     void install(std::uint64_t line, bool dirty, Dram& dram);
+    void access_dram(std::uint64_t line, Dram& dram);
 
 private:
     int kLines = 8;

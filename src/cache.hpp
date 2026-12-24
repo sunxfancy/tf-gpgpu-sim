@@ -18,6 +18,7 @@ public:
     int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const;
     bool miss(const Instruction& inst) const;
     void install(const Instruction& inst, L2Cache& l2, Dram& dram);
+    void access_dram(const Instruction& inst, L2Cache& l2, Dram& dram);
 
 private:
     int kLines = 4;

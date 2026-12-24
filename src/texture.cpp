@@ -35,10 +35,14 @@ void TexCache::touch(std::uint64_t line) {
     lines_[line] = lru_.begin();
 }
 
+void TexCache::access_dram(const Instruction& inst, Dram& dram) {
+    if (inst.kind != 'T') return;
+    for (auto line : unique_lines(inst))
+        if (!lines_.count(line)) dram.access(line);
+}
+
 void TexCache::install(const Instruction& inst, Dram& dram) {
     if (inst.kind != 'T') return;
-    for (auto line : unique_lines(inst)) {
-        if (!lines_.count(line)) dram.access(line);
-        touch(line);
-    }
+    for (auto line : unique_lines(inst)) touch(line);
+    (void)dram;
 }

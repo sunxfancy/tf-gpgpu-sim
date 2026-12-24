@@ -17,12 +17,17 @@ int L2Cache::eviction_cost(std::uint64_t line, const Dram& dram) const {
     return dirty_.count(victim) ? dram.latency(victim) : 0;
 }
 
+void L2Cache::access_dram(std::uint64_t line, Dram& dram) {
+    if (contains(line) || static_cast<int>(lru_.size()) < kLines) return;
+    auto victim = lru_.back();
+    if (dirty_.count(victim)) dram.access(victim);
+}
+
 void L2Cache::install(std::uint64_t line, bool dirty, Dram& dram) {
     auto found = lines_.find(line);
     if (found != lines_.end()) lru_.erase(found->second);
     else if (static_cast<int>(lru_.size()) == kLines) {
         auto victim = lru_.back();
-        if (dirty_.count(victim)) dram.access(victim);
         dirty_.erase(victim);
         lines_.erase(victim);
         lru_.pop_back();
@@ -31,4 +36,5 @@ void L2Cache::install(std::uint64_t line, bool dirty, Dram& dram) {
     lines_[line] = lru_.begin();
     if (dirty) dirty_.insert(line);
     else dirty_.erase(line);
+    (void)dram;
 }
