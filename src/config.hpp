@@ -13,6 +13,7 @@ struct SimConfig {
     int const_lines = 4;
     int tex_lines = 4;
     int dram_banks = 4;
+    int icache_lines = 0;
 };
 
 SimConfig load_config(const std::string& path);

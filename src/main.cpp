@@ -5,6 +5,7 @@
 #include "constant.hpp"
 #include "dram.hpp"
 #include "graph.hpp"
+#include "icache.hpp"
 #include "l2.hpp"
 #include "model.hpp"
 #include "ptx.hpp"
@@ -135,6 +136,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<L1Cache> caches(sms, L1Cache(config.l1_lines));
     std::vector<ConstCache> constants(sms, ConstCache(config.const_lines));
     std::vector<TexCache> textures(sms, TexCache(config.tex_lines));
+    std::vector<ICache> icaches(sms, ICache(grouped ? config.icache_lines : 0));
+    std::vector<int> icache_done(sms, 0);
+    std::vector<std::uint64_t> icache_line(sms, 0);
+    std::vector<char> icache_fill(sms, 0);
     L2Cache l2(config.l2_lines);
     Dram dram(config.dram_banks);
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
@@ -185,6 +190,13 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                                          [&](int done_cycle) { return done_cycle <= cycle; }),
                           pending.end());
         }
+        for (int s = 0; s < sms; ++s) {
+            if (icache_fill[s] && cycle >= icache_done[s]) {
+                icaches[s].install(icache_line[s]);
+                dram.access(icache_line[s]);
+                icache_fill[s] = 0;
+            }
+        }
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
             sm[i] = warp_sm[i] < 0 ? 0 : warp_sm[i];
@@ -204,6 +216,18 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             // cta, gl and sys differ in visibility, not in that wait.
             if (inst.opcode.rfind("membar.", 0) == 0)
                 ready[i] = std::max(ready[i], mem_done[i]);
+            // An instruction-cache miss stalls the warp until that SM finishes the fill.
+            if (config.icache_lines > 0 && inst.grouped) {
+                auto line = inst.pc / 4;
+                if (!icaches[sm[i]].contains(line)) {
+                    opcode[i] = 0;
+                    if (!icache_fill[sm[i]]) {
+                        icache_fill[sm[i]] = 1;
+                        icache_line[sm[i]] = line;
+                        icache_done[sm[i]] = cycle + 16 + dram.latency(line);
+                    }
+                }
+            }
             mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
         }
         // Each SM issues at most one ready warp per cycle, round-robin.
