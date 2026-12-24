@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "cache.hpp"
+#include "dram.hpp"
 #include "graph.hpp"
 #include "model.hpp"
 #include "trace.hpp"
@@ -47,8 +48,8 @@ int register_ready(const Instruction& inst, const std::unordered_map<unsigned, i
     return ready;
 }
 
-int memory_latency(const Instruction& inst, const L1Cache& cache) {
-    return cache.latency(inst);
+int memory_latency(const Instruction& inst, const L1Cache& cache, const Dram& dram) {
+    return cache.latency(inst, dram);
 }
 
 int simulate(const char* path, bool verify, bool dump) {
@@ -62,6 +63,7 @@ int simulate(const char* path, bool verify, bool dump) {
     std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_latency(n, 3);
     std::vector<std::unordered_map<unsigned, int>> board(n);
     L1Cache cache;
+    Dram dram;
     int cycle = 0, free = 0;
     size_t issued = 0;
     while (issued < total) {
@@ -73,7 +75,7 @@ int simulate(const char* path, bool verify, bool dump) {
             // Grouped traces stall on register dependencies. Plain traces keep
             // the previous rule that a warp waits for its last instruction.
             if (inst.grouped) ready[i] = register_ready(inst, board[i]);
-            mem_latency[i] = memory_latency(inst, cache);
+            mem_latency[i] = memory_latency(inst, cache, dram);
         }
         auto step = graph.run(cycle, opcode, ready, free, mem_latency);
         if (verify) {
@@ -85,9 +87,9 @@ int simulate(const char* path, bool verify, bool dump) {
         for (int i = 0; i < n; ++i) {
             if (!step.issued[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
-            int latency = memory_latency(inst, cache);
+            int latency = memory_latency(inst, cache, dram);
             done[i] = std::max(done[i], cycle + latency);
-            cache.install(inst);
+            cache.install(inst, dram);
             if (inst.grouped)
                 for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
             pc[i] += 1;

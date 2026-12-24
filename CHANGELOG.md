@@ -12,7 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Keep grouped-trace instruction fields and print them with `--dump`.
 - Stall grouped-trace issue on register dependencies with a scoreboard.
 - Coalesce grouped-trace memory addresses into 128-byte transactions.
-- Model a 4-line L1 cache with hit latency 3 and miss latency 20.
+- Model a 4-line L1 cache with a 3-cycle hit.
+- Send L1 misses to a 4-bank DRAM model with row hits and row conflicts.
 
 ### Added
 

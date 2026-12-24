@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Xiaofan Sun
 #include "cache.hpp"
 #include <unordered_set>
+#include <vector>
 
 namespace {
 std::unordered_set<std::uint64_t> unique_lines(const Instruction& inst) {
@@ -11,12 +12,12 @@ std::unordered_set<std::uint64_t> unique_lines(const Instruction& inst) {
 }
 }
 
-int L1Cache::latency(const Instruction& inst) const {
+int L1Cache::latency(const Instruction& inst, const Dram& dram) const {
     if (inst.kind != 'M') return 1;
     if (!inst.grouped || inst.addresses.empty()) return 3;
     int cycles = 0;
     for (auto line : unique_lines(inst))
-        cycles += lines_.count(line) ? 3 : 20;
+        cycles += lines_.count(line) ? 3 : dram.latency(line);
     return cycles;
 }
 
@@ -31,7 +32,10 @@ void L1Cache::touch(std::uint64_t line) {
     lines_[line] = lru_.begin();
 }
 
-void L1Cache::install(const Instruction& inst) {
+void L1Cache::install(const Instruction& inst, Dram& dram) {
     if (inst.kind != 'M' || !inst.grouped) return;
-    for (auto line : unique_lines(inst)) touch(line);
+    for (auto line : unique_lines(inst)) {
+        if (!lines_.count(line)) dram.access(line);
+        touch(line);
+    }
 }
