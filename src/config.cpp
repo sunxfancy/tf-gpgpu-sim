@@ -45,8 +45,9 @@ SimConfig load_config(const std::string& path) {
         else if (key == "icache_lines") config.icache_lines = integer(key, value, true);
         else if (key == "icache_assoc") config.icache_assoc = integer(key, value, false);
         else if (key == "leakage") config.leakage = integer(key, value, true);
+        else if (key == "schedulers") config.schedulers = integer(key, value, false);
         else if (key == "scheduler") {
-            if (value != "rr" && value != "gto")
+            if (value != "rr" && value != "gto" && value != "two_level")
                 throw std::runtime_error("invalid config value for scheduler");
             config.scheduler = value;
         }

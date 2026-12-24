@@ -179,6 +179,10 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<int> last_issued(sms, -1);
     std::vector<int> issued_at(n, -1);
     const bool greedy = config.scheduler == "gto";
+    const bool two_level = config.scheduler == "two_level";
+    const int schedulers = config.schedulers;
+    std::vector<int> last_scheduler(sms, -1);
+    std::vector<std::vector<int>> last_group_warp(sms, std::vector<int>(schedulers, -1));
     std::vector<int> occupied(sms, 0);
     std::vector<int> slot(sms, 0);
     std::vector<std::vector<int>> mshr(sms);
@@ -324,6 +328,19 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                             if (chosen[s] < 0 || issued_at[i] < issued_at[chosen[s]] ||
                                 (issued_at[i] == issued_at[chosen[s]] && i < chosen[s]))
                                 chosen[s] = i;
+                        }
+                    }
+                } else if (two_level) {
+                    for (int step = 1; step <= schedulers && chosen[s] < 0; ++step) {
+                        int group = (last_scheduler[s] + step) % schedulers;
+                        int start = last_group_warp[s][group];
+                        for (int offset = 1; offset <= n; ++offset) {
+                            int i = (start + offset) % n;
+                            if (i % schedulers != group || !eligible(i, s)) continue;
+                            chosen[s] = i;
+                            last_group_warp[s][group] = i;
+                            last_scheduler[s] = group;
+                            break;
                         }
                     }
                 } else {

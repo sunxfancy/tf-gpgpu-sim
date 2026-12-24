@@ -24,6 +24,7 @@ struct SimConfig {
     int icache_lines = 0;
     int icache_assoc = 0;
     int leakage = 2;
+    int schedulers = 2;
     std::string scheduler = "rr";
 };
 
