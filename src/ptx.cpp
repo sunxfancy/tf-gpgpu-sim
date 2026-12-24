@@ -869,6 +869,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 auto at = opcode.find(qualifier);
                 if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
             }
+            if (opcode.rfind("ld.", 0) == 0 || opcode.rfind("st.", 0) == 0 ||
+                opcode.rfind("atom.", 0) == 0 || opcode.rfind("red.", 0) == 0 ||
+                opcode.rfind("prefetch.", 0) == 0) {
+                for (const char* scope : {".cta", ".gpu", ".sys"}) {
+                    auto at = opcode.find(scope);
+                    if (at != std::string::npos) opcode.erase(at, std::strlen(scope));
+                }
+            }
             ftz_active = false;
             auto ftz_at = opcode.find(".ftz");
             if (ftz_at != std::string::npos) {
@@ -2488,7 +2496,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned offset = source_width; offset < width; ++offset)
                         store_bytes(shared, shared_address + offset, 0, 1);
                 }
-            } else if (opcode == "prefetch.global") {
+            } else if (opcode == "prefetch.global" || opcode.rfind("prefetch.global.", 0) == 0) {
                 std::string address_text;
                 next(address_text);
                 inst.kind = 'M';
@@ -2894,7 +2902,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     store_bytes(space, address, updated, width);
                     if (!dest.empty()) state[tid].reg[dest] = old;
                 }
-            } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys") {
+            } else if (opcode == "membar.cta" || opcode == "membar.gl" || opcode == "membar.sys" ||
+                       opcode == "fence.sc.cta" || opcode == "fence.sc.gpu" || opcode == "fence.sc.sys" ||
+                       opcode == "fence.acq_rel.cta" || opcode == "fence.acq_rel.gpu" ||
+                       opcode == "fence.acq_rel.sys") {
                 inst.kind = 'A';
             } else if (opcode == "bar.sync" || opcode == "bar.arrive" || opcode == "bar.red.popc.u32" ||
                        opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
