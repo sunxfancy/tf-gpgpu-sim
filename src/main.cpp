@@ -161,7 +161,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     // traces keep one shared slot on SM 0.
     const int kCtasPerSm = config.ctas_per_sm;
     const int sms = grouped ? config.sms : 1;
-    std::vector<L1Cache> caches(sms, L1Cache(config.l1_lines, config.l1_banks));
+    std::vector<L1Cache> caches(sms, L1Cache(config.l1_lines, config.l1_banks, config.l1_assoc));
     std::vector<ConstCache> constants(sms, ConstCache(config.const_lines));
     std::vector<TexCache> textures(sms, TexCache(config.tex_lines));
     std::vector<ICache> icaches(sms, ICache(grouped ? config.icache_lines : 0));

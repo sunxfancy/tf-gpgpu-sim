@@ -31,6 +31,7 @@ SimConfig load_config(const std::string& path) {
         else if (key == "mshr") config.mshr = integer(key, value, false);
         else if (key == "l1_lines") config.l1_lines = integer(key, value, false);
         else if (key == "l1_banks") config.l1_banks = integer(key, value, false);
+        else if (key == "l1_assoc") config.l1_assoc = integer(key, value, false);
         else if (key == "l2_lines") config.l2_lines = integer(key, value, false);
         else if (key == "l2_banks") config.l2_banks = integer(key, value, false);
         else if (key == "const_lines") config.const_lines = integer(key, value, false);

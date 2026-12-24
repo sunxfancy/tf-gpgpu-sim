@@ -10,6 +10,7 @@ struct SimConfig {
     int mshr = 4;
     int l1_lines = 4;
     int l1_banks = 4;
+    int l1_assoc = 0;
     int l2_lines = 8;
     int l2_banks = 4;
     int const_lines = 4;
