@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Xiaofan Sun
+#pragma once
+#include <string>
+
+// Architecture sizes. Defaults match the current timing model.
+struct SimConfig {
+    int sms = 2;
+    int ctas_per_sm = 1;
+    int mshr = 4;
+    int l1_lines = 4;
+    int l2_lines = 8;
+    int const_lines = 4;
+    int tex_lines = 4;
+    int dram_banks = 4;
+};
+
+SimConfig load_config(const std::string& path);

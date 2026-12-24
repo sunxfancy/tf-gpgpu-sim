@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "dram.hpp"
+#include <stdexcept>
 
-Dram::Dram() : open_row_(kBanks, -1) {}
+Dram::Dram(int banks) : kBanks(banks), open_row_(banks, -1) {
+    if (banks <= 0) throw std::runtime_error("DRAM must have at least one bank");
+}
 
 int Dram::latency(std::uint64_t line) const {
     int bank = static_cast<int>(line % kBanks);

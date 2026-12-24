@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "l2.hpp"
+#include <stdexcept>
+
+L2Cache::L2Cache(int lines) : kLines(lines) {
+    if (lines <= 0) throw std::runtime_error("L2 must have at least one line");
+}
 
 bool L2Cache::contains(std::uint64_t line) const {
     return lines_.count(line) != 0;

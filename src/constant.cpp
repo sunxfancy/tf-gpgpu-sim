@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
 #include "constant.hpp"
+#include <stdexcept>
 #include <unordered_set>
+
+ConstCache::ConstCache(int lines) : kLines(lines) {
+    if (lines <= 0) throw std::runtime_error("constant cache must have at least one line");
+}
 
 namespace {
 std::unordered_set<std::uint64_t> unique_lines(const Instruction& inst) {

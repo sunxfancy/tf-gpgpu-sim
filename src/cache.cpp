@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Xiaofan Sun
 #include "cache.hpp"
 #include <algorithm>
+#include <stdexcept>
 #include <unordered_set>
 #include <vector>
 
@@ -26,6 +27,10 @@ bool writes_memory(const Instruction& inst) {
 int writeback_cost(std::uint64_t line, const L2Cache& l2, const Dram& dram) {
     return 16 + (l2.contains(line) ? 0 : dram.latency(line));
 }
+}
+
+L1Cache::L1Cache(int lines) : kLines(lines) {
+    if (lines <= 0) throw std::runtime_error("L1 must have at least one line");
 }
 
 int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const {
