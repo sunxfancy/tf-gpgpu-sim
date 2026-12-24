@@ -1,0 +1,51 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x500 23
+// gpusim.expect 0x504 60
+// gpusim.expect 0x508 0xffffffef
+// gpusim.expect 0x50c 0
+// gpusim.expect 0x510 16
+// gpusim.expect 0x514 0x0330
+// gpusim.expect 0x518 7
+// gpusim.expect 0x51c 400
+
+.visible .entry int16_ops()
+{
+    .reg .u16 %h<8>;
+    .reg .s16 %hs<3>;
+    .reg .u32 %r<4>;
+    .reg .s32 %rs;
+    .reg .pred %p1;
+    mov.u16 %h1, 20;
+    mov.u16 %h2, 3;
+    add.u16 %h3, %h1, %h2;
+    mul.lo.u16 %h4, %h1, %h2;
+    mov.s16 %hs1, 3;
+    mov.s16 %hs2, 20;
+    sub.s16 %hs1, %hs1, %hs2;
+    cvt.s32.s16 %rs, %hs1;
+    add.u16 %h5, 0xffff, 1;
+    shl.b16 %h6, 1, 4;
+    and.b16 %h7, 0x0ff0, 0x3333;
+    setp.lt.s16 %p1, %hs1, 0;
+    selp.b16 %h1, 7, 9, %p1;
+    mul.wide.u16 %r1, 20, 20;
+    cvt.u32.u16 %r2, %h3;
+    st.global.u32 [0x500], %r2;
+    cvt.u32.u16 %r2, %h4;
+    st.global.u32 [0x504], %r2;
+    st.global.s32 [0x508], %rs;
+    cvt.u32.u16 %r2, %h5;
+    st.global.u32 [0x50c], %r2;
+    cvt.u32.u16 %r2, %h6;
+    st.global.u32 [0x510], %r2;
+    cvt.u32.u16 %r2, %h7;
+    st.global.u32 [0x514], %r2;
+    cvt.u32.u16 %r2, %h1;
+    st.global.u32 [0x518], %r2;
+    st.global.u32 [0x51c], %r1;
+    exit;
+}

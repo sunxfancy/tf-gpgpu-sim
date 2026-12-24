@@ -1202,7 +1202,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "setp.ge.f64" || opcode == "setp.gt.f64" || opcode == "setp.lt.f64" ||
                        opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64" ||
                        opcode == "setp.ge.f16" || opcode == "setp.gt.f16" || opcode == "setp.lt.f16" ||
-                       opcode == "setp.le.f16" || opcode == "setp.eq.f16" || opcode == "setp.ne.f16") {
+                       opcode == "setp.le.f16" || opcode == "setp.eq.f16" || opcode == "setp.ne.f16" ||
+                       opcode == "setp.ge.u16" || opcode == "setp.gt.u16" || opcode == "setp.lt.u16" ||
+                       opcode == "setp.le.u16" || opcode == "setp.eq.u16" || opcode == "setp.ne.u16" ||
+                       opcode == "setp.ge.s16" || opcode == "setp.gt.s16" || opcode == "setp.lt.s16" ||
+                       opcode == "setp.le.s16" || opcode == "setp.eq.s16" || opcode == "setp.ne.s16") {
                 next(a); next(b); next(c);
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
@@ -1229,6 +1233,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (fp16) {
                         auto lhs = half_operand(state[tid], b, tid, threads);
                         auto rhs = half_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.find(".s16") != std::string::npos) {
+                        auto lhs = static_cast<std::int16_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int16_t>(operand(state[tid], c, tid, threads));
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.find(".u16") != std::string::npos) {
+                        auto lhs = static_cast<std::uint16_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::uint16_t>(operand(state[tid], c, tid, threads));
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -1344,6 +1364,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!select.empty() && select[0] == '%') inst.src.push_back(reg_id(select));
             } else if (opcode == "selp.u32" || opcode == "selp.s32" || opcode == "selp.b32" ||
                        opcode == "selp.u64" || opcode == "selp.s64" || opcode == "selp.b64" ||
+                       opcode == "selp.u16" || opcode == "selp.s16" || opcode == "selp.b16" ||
                        opcode == "selp.f32" || opcode == "selp.f64") {
                 next(a); next(b); next(c);
                 std::string pred_text;
@@ -1599,6 +1620,72 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "mov.b16" || opcode == "mov.u16" || opcode == "mov.s16" ||
+                       opcode == "add.u16" || opcode == "add.s16" || opcode == "sub.u16" || opcode == "sub.s16" ||
+                       opcode == "mul.lo.u16" || opcode == "mul.lo.s16" || opcode == "mul.wide.u16" ||
+                       opcode == "mul.wide.s16" || opcode == "mad.lo.u16" || opcode == "mad.lo.s16" ||
+                       opcode == "min.u16" || opcode == "min.s16" || opcode == "max.u16" || opcode == "max.s16" ||
+                       opcode == "and.b16" || opcode == "or.b16" || opcode == "xor.b16" || opcode == "not.b16" ||
+                       opcode == "shl.b16" || opcode == "shr.u16" || opcode == "shr.s16" ||
+                       opcode == "neg.s16" || opcode == "abs.s16" ||
+                       opcode == "cvt.u16.u32" || opcode == "cvt.s16.s32" || opcode == "cvt.u16.s32" ||
+                       opcode == "cvt.s16.u32" || opcode == "cvt.u32.u16" || opcode == "cvt.s32.s16" ||
+                       opcode == "cvt.u32.s16" || opcode == "cvt.s32.u16" || opcode == "cvt.u16.u64" ||
+                       opcode == "cvt.s64.s16") {
+                next(a); next(b);
+                const bool unary = opcode == "mov.b16" || opcode == "mov.u16" || opcode == "mov.s16" ||
+                                   opcode == "not.b16" || opcode == "neg.s16" || opcode == "abs.s16" ||
+                                   opcode.rfind("cvt.", 0) == 0;
+                std::string c, addend;
+                if (!unary) next(c);
+                if (opcode == "mad.lo.u16" || opcode == "mad.lo.s16") next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto raw = operand(state[tid], b, tid, threads);
+                    std::uint16_t lhs = static_cast<std::uint16_t>(raw);
+                    std::uint16_t rhs = unary ? 0 : static_cast<std::uint16_t>(operand(state[tid], c, tid, threads));
+                    std::uint16_t add = addend.empty() ? 0 : static_cast<std::uint16_t>(operand(state[tid], addend, tid, threads));
+                    std::uint32_t result = lhs;
+                    if (opcode == "add.u16" || opcode == "add.s16") result = static_cast<std::uint16_t>(lhs + rhs);
+                    else if (opcode == "sub.u16" || opcode == "sub.s16") result = static_cast<std::uint16_t>(lhs - rhs);
+                    else if (opcode == "mul.lo.u16" || opcode == "mul.lo.s16") result = static_cast<std::uint16_t>(lhs * rhs);
+                    else if (opcode == "mad.lo.u16" || opcode == "mad.lo.s16")
+                        result = static_cast<std::uint16_t>(lhs * rhs + add);
+                    else if (opcode == "mul.wide.u16") result = static_cast<std::uint32_t>(lhs) * rhs;
+                    else if (opcode == "mul.wide.s16")
+                        result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(lhs)) *
+                                                            static_cast<std::int16_t>(rhs));
+                    else if (opcode == "min.u16") result = std::min(lhs, rhs);
+                    else if (opcode == "max.u16") result = std::max(lhs, rhs);
+                    else if (opcode == "min.s16")
+                        result = static_cast<std::uint16_t>(std::min(static_cast<std::int16_t>(lhs), static_cast<std::int16_t>(rhs)));
+                    else if (opcode == "max.s16")
+                        result = static_cast<std::uint16_t>(std::max(static_cast<std::int16_t>(lhs), static_cast<std::int16_t>(rhs)));
+                    else if (opcode == "and.b16") result = lhs & rhs;
+                    else if (opcode == "or.b16") result = lhs | rhs;
+                    else if (opcode == "xor.b16") result = lhs ^ rhs;
+                    else if (opcode == "not.b16") result = static_cast<std::uint16_t>(~lhs);
+                    else if (opcode == "shl.b16") result = static_cast<std::uint16_t>(lhs << (rhs & 15u));
+                    else if (opcode == "shr.u16") result = static_cast<std::uint16_t>(lhs >> (rhs & 15u));
+                    else if (opcode == "shr.s16")
+                        result = static_cast<std::uint16_t>(static_cast<std::int16_t>(lhs) >> (rhs & 15u));
+                    else if (opcode == "neg.s16") result = static_cast<std::uint16_t>(-static_cast<std::int16_t>(lhs));
+                    else if (opcode == "abs.s16") {
+                        auto signed_lhs = static_cast<std::int16_t>(lhs);
+                        result = static_cast<std::uint16_t>(signed_lhs < 0 ? -signed_lhs : signed_lhs);
+                    } else if (opcode == "cvt.u32.u16" || opcode == "cvt.s32.u16") result = lhs;
+                    else if (opcode == "cvt.s32.s16" || opcode == "cvt.u32.s16")
+                        result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(lhs)));
+                    else if (opcode == "cvt.s64.s16") {
+                        state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>(lhs)));
+                        continue;
+                    } else if (opcode.rfind("cvt.", 0) == 0) result = static_cast<std::uint16_t>(raw);
+                    state[tid].reg[a] = result;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mov.b32") {
                 next(a); next(b);
                 for (unsigned tid : active)
