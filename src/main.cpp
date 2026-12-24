@@ -197,6 +197,12 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     int constant_accesses = 0;
     int texture_accesses = 0;
     int xbar_transfers = 0;
+    int alu_energy = 0;
+    int sfu_energy = 0;
+    int shared_energy = 0;
+    int const_energy = 0;
+    int tex_energy = 0;
+    int mem_energy = 0;
     auto admit = [&]() {
         if (!grouped) return;
         for (size_t c = 0; c < ctas.size(); ++c) {
@@ -380,7 +386,15 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
             pc[i] += 1;
             issued += 1;
             energy += instruction_energy(inst.kind);
-            if (special_function(inst.opcode)) energy += 2;
+            if (inst.kind == 'A' || inst.kind == 'B') alu_energy += 1;
+            else if (inst.kind == 'S') shared_energy += 4;
+            else if (inst.kind == 'C') const_energy += 3;
+            else if (inst.kind == 'T') tex_energy += 5;
+            else mem_energy += 8;
+            if (special_function(inst.opcode)) {
+                energy += 2;
+                sfu_energy += 2;
+            }
             if (inst.grouped) rf_reads += static_cast<int>(inst.src.size());
             if (inst.kind == 'S') ++shared_accesses;
             if (inst.kind == 'C') ++constant_accesses;
@@ -389,15 +403,18 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                 if (missed[i]) {
                     ++l1_misses;
                     energy += 4;
+                    mem_energy += 4;
                     if (dram_miss) {
                         ++dram_accesses;
                         energy += 8;
+                        mem_energy += 8;
                     } else {
                         ++l2_hits;
                     }
                 } else {
                     ++l1_hits;
                     energy += 1;
+                    mem_energy += 1;
                 }
             }
             // A miss keeps its MSHR until the full latency completes, but the
@@ -424,7 +441,11 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
               << " l2_hit=" << l2_hits << " dram=" << dram_accesses
               << " rf_reads=" << rf_reads << " shared=" << shared_accesses
               << " constant=" << constant_accesses << " texture=" << texture_accesses
-              << " xbar=" << xbar_transfers << '\n';
+              << " xbar=" << xbar_transfers
+              << " alu_energy=" << alu_energy << " sfu_energy=" << sfu_energy
+              << " shared_energy=" << shared_energy << " const_energy=" << const_energy
+              << " tex_energy=" << tex_energy << " mem_energy=" << mem_energy
+              << " rf_energy=" << rf_reads << '\n';
     return cycles;
 }
 

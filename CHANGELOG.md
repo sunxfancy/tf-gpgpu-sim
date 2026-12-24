@@ -80,6 +80,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Make L1 cache associativity configurable.
 - Make L2 cache associativity configurable.
 - Make constant and texture cache associativity configurable.
+- Report activity energy by pipeline and memory component.
 
 ### Added
 
