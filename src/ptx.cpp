@@ -170,6 +170,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     std::unordered_map<std::uint64_t, std::uint64_t> constant;
     std::unordered_map<std::uint64_t, std::uint64_t> local;
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
+    unsigned tex_width = 0;
     std::unordered_map<std::string, std::uint64_t> params;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
@@ -198,6 +199,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
             memory[number(address)] = number(value);
+        } else if (line.rfind("// gpusim.texwidth ", 0) == 0) {
+            tex_width = static_cast<unsigned>(number(trim(line.substr(19))));
+        } else if (line.rfind("// gpusim.tex2 ", 0) == 0) {
+            std::istringstream in(line.substr(15));
+            std::string x, y, value;
+            if (!(in >> x >> y >> value)) throw std::runtime_error("invalid gpusim.tex2 line");
+            if (!tex_width) throw std::runtime_error("gpusim.tex2 needs gpusim.texwidth");
+            texture[number(y) * tex_width + number(x)] = number(value);
         } else if (line.rfind("// gpusim.tex ", 0) == 0) {
             std::istringstream in(line.substr(14));
             std::string address, value;
@@ -496,15 +505,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "tex.1d.u32") {
+            } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32") {
                 next(a); next(b);
-                inst.kind = 'M';
+                std::string y_text;
+                if (opcode == "tex.2d.u32") next(y_text);
+                inst.kind = 'T';
                 inst.width = 4;
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto index = operand(state[tid], b, tid, threads);
+                    if (opcode == "tex.2d.u32") {
+                        if (!tex_width) throw std::runtime_error("tex.2d needs gpusim.texwidth");
+                        index = operand(state[tid], y_text, tid, threads) * tex_width + index;
+                    }
                     inst.addresses.push_back(index * 4);
                     auto found = texture.find(index);
                     if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");

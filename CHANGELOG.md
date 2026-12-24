@@ -35,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute PTX device-function calls and returns.
 - Execute mad, min, max, absolute value, and remainder.
 - Execute f64 arithmetic and 1D texture loads.
+- Add 2D texture loads and a per-SM texture cache.
 
 ### Added
 

@@ -93,12 +93,14 @@ struct CycleGraph::Impl {
         inputs = {cycle, opcode, ready, free, latency, sm};
         auto zero = number("zero", 0), one = number("one", 1), two = number("two", 2);
         auto three = number("three", 3), four = number("four", 4), five = number("five", 5);
+        auto six = number("six", 6);
         auto eligible = node("LessEqual","eligible",{ready,cycle});
         auto alu = node("Equal","alu",{opcode,one});
         auto mem = node("Equal","mem",{opcode,two});
         auto shared = node("Equal","shared",{opcode,three});
         auto barrier = node("Equal","barrier",{opcode,four});
         auto constant = node("Equal","constant",{opcode,five});
+        auto texture = node("Equal","texture",{opcode,six});
         auto request = node("LogicalAnd","request",{eligible,mem});
         auto available = node("LessEqual","available",{free,cycle});
         std::vector<Port> grants;
@@ -119,9 +121,11 @@ struct CycleGraph::Impl {
         auto issue_alu = node("LogicalAnd","issue_alu",{alu,eligible});
         auto issue_shared = node("LogicalAnd","issue_shared",{shared,eligible});
         auto issue_constant = node("LogicalAnd","issue_constant",{constant,eligible});
+        auto issue_texture = node("LogicalAnd","issue_texture",{texture,eligible});
         auto issue_barrier = node("LogicalAnd","issue_barrier",{barrier,eligible});
         auto issue_local = node("LogicalOr","issue_local",{issue_alu,issue_barrier});
-        auto issue_cached = node("LogicalOr","issue_cached",{issue_shared,issue_constant});
+        auto issue_const_tex = node("LogicalOr","issue_const_tex",{issue_constant,issue_texture});
+        auto issue_cached = node("LogicalOr","issue_cached",{issue_shared,issue_const_tex});
         auto issue_open = node("LogicalOr","issue_open",{issue_local,issue_cached});
         auto issue = node("LogicalOr","issued",{issue_open,grant});
         auto next = node("AddV2","next_cycle",{cycle,one});

@@ -17,7 +17,7 @@
 // vote.ballot.b32, vote.any.pred, vote.all.pred, shfl.idx.b32, shfl.up.b32,
 // shfl.down.b32, shfl.bfly.b32 and the matching shfl.sync forms,
 // mov.f64, add.f64, sub.f64, mul.f64, div.f64, cvt.f64.f32, cvt.f32.f64,
-// tex.1d.u32, call, call.uni, ret, bar.sync, exit.
+// tex.1d.u32, tex.2d.u32, call, call.uni, ret, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
 // Special registers: %tid.x, %ntid.x, %ctaid.x, %nctaid.x.
 std::vector<WarpTrace> run_ptx(const std::string& path);
