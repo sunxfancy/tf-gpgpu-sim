@@ -29,8 +29,13 @@ int writeback_cost(std::uint64_t line, const L2Cache& l2, const Dram& dram) {
 }
 }
 
-L1Cache::L1Cache(int lines) : kLines(lines) {
+L1Cache::L1Cache(int lines, int banks) : kLines(lines), kBanks(banks), busy_until_(banks, 0) {
     if (lines <= 0) throw std::runtime_error("L1 must have at least one line");
+    if (banks <= 0) throw std::runtime_error("L1 must have at least one bank");
+}
+
+void L1Cache::begin_cycle(int cycle) {
+    now_ = cycle;
 }
 
 int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dram, const Interconnect& xbar) const {
@@ -40,7 +45,12 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
     auto dirty = dirty_;
     int cycles = 0;
     bool missed = false;
+    auto busy = busy_until_;
     for (auto line : unique_lines(inst)) {
+        auto& until = busy[line % static_cast<std::uint64_t>(kBanks)];
+        int start = until > now_ ? until : now_;
+        cycles += start - now_;
+        until = start + 1;
         auto found = std::find(order.begin(), order.end(), line);
         if (found != order.end()) {
             order.erase(found);
@@ -91,6 +101,9 @@ void L1Cache::access_dram(const Instruction& inst, L2Cache& l2, Dram& dram) {
     auto lru = lru_;
     auto dirty = dirty_;
     for (auto line : unique_lines(inst)) {
+        auto& until = busy_until_[line % static_cast<std::uint64_t>(kBanks)];
+        int start = until > now_ ? until : now_;
+        until = start + 1;
         if (present.count(line)) continue;
         if (static_cast<int>(lru.size()) == kLines && dirty.count(lru.back())) {
             auto victim = lru.back();
