@@ -182,6 +182,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute PTXPlus `.lo` and `.hi` register halves and constant-bank operands.
 - Execute PTXPlus `.ff64`, `.bb64`, and `.bb128` operands stored across 32-bit registers.
 - Initialize PTXPlus `$r0` from the thread index and copy kernel parameters into shared memory.
+- Accept PTXPlus `l0[]` local operands, dual predicate destinations, and inverted plain predicates.
 
 ### Added
 

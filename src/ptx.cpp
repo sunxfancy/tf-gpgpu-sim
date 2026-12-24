@@ -600,7 +600,7 @@ bool ptxplus_memory(const std::string& text) {
     auto bracket = text.find('[');
     if (bracket == std::string::npos || text.back() != ']' || bracket == 0) return false;
     std::string space = text.substr(0, bracket);
-    return space == "s" || space == "g" || space == "l" || space[0] == 'c';
+    return space[0] == 's' || space[0] == 'g' || space[0] == 'l' || space[0] == 'c';
 }
 
 const ByteSpace* ptx_const_space = nullptr;
@@ -1237,6 +1237,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                               (instruction.find("64") != std::string::npos) ? 8u : 4u;
             std::string memory_dest;
             std::string half_dest;
+            std::string pair_pred;
+            std::string pair_other;
+            bool pair_negate = false;
             {
                 std::istringstream scan(instruction);
                 std::string token;
@@ -1280,6 +1283,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                          tokens[op_at + 1].compare(tokens[op_at + 1].size() - 3, 3, ".hi") == 0)) {
                         half_dest = tokens[op_at + 1];
                         tokens[op_at + 1] = "%ptxhalf";
+                    }
+                    if (ptxplus_kernel && op_at + 1 < tokens.size()) {
+                        auto slash = tokens[op_at + 1].find('\\');
+                        auto bar = tokens[op_at + 1].find('|');
+                        if (slash != std::string::npos) {
+                            pair_pred = tokens[op_at + 1].substr(0, slash);
+                            pair_other = tokens[op_at + 1].substr(slash + 1);
+                            tokens[op_at + 1] = pair_other;
+                        } else if (bar != std::string::npos &&
+                                   tokens[op_at + 1].compare(0, 2, "%p") == 0 &&
+                                   tokens[op_at + 1].compare(bar + 1, 2, "%p") == 0) {
+                            pair_pred = tokens[op_at + 1].substr(0, bar);
+                            pair_other = tokens[op_at + 1].substr(bar + 1);
+                            pair_negate = true;
+                            tokens[op_at + 1] = pair_pred;
+                        }
                     }
                     instruction.clear();
                     for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -1332,6 +1351,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (pred.empty()) return true;
                 auto bits = read_reg(state[tid], pred);
                 bool value = bits != 0;
+                if (ptxplus_kernel && pred_flag.empty()) value = (bits & 1u) == 0;
                 if (pred_flag == ".cf") value = (bits & 4u) != 0;
                 else if (pred_flag == ".sf") value = (bits & 2u) != 0;
                 else if (pred_flag == ".zf") value = (bits & 1u) != 0;
@@ -6801,6 +6821,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     auto old = state[tid].reg[base_reg];
                     state[tid].reg[base_reg] = high ? ((old & 0xffffu) | (value << 16))
                                                     : ((old & 0xffff0000u) | value);
+                }
+            }
+            if (!pair_pred.empty() && !pair_other.empty()) {
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (pair_negate) {
+                        state[tid].reg[pair_other] = read_reg(state[tid], pair_pred) == 0 ? 1 : 0;
+                    } else {
+                        state[tid].reg[pair_pred] = read_reg(state[tid], pair_other) == 0 ? 1 : 0;
+                    }
                 }
             }
             if (!memory_dest.empty()) {
