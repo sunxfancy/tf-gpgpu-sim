@@ -30,7 +30,7 @@
 
 ## 验证与性能路线
 
-Windows x64、MSVC 和 TensorFlow 2.10 CPU SDK 下，两项 CTest 通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=9 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
+Windows x64 与 MSVC、Linux x64 与 GCC，配合 TensorFlow 2.10 CPU SDK 时，两项 CTest 均通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=9 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
 
 当前每周期调用一次 SessionRun 并回传状态。下一步可先用同一份真实 trace 检查动态指令数和每个 warp 的顺序，再分别测单实例耗时与多配置吞吐。若瓶颈来自主机调度，可将多周期循环移入图；若集中在仲裁，可保留相同输入输出契约并实现 GPU 自定义算子。NVIDIA 路径可用 CUDA；R9700 路径需先验证 TensorFlow/ROCm 与 HIP 算子工具链。若要求整个区域经 XLA 编译，还需提供对应的 lowering 或 custom call。[TensorFlow 自定义算子](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom call](https://openxla.org/xla/custom_call)
 

@@ -1,0 +1,48 @@
+# Build trees
+/build/
+/build-*/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+install_manifest.txt
+
+# Visual Studio / MSVC
+/.vs/
+*.user
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.ipch
+
+# Binaries and TensorFlow runtime copies
+*.exe
+*.dll
+*.so
+*.dylib
+*.lib
+*.a
+
+# Downloaded SDKs and local tooling
+/sdk/
+/third_party/
+/.cache/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

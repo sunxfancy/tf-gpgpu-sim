@@ -1,17 +1,28 @@
 # TensorFlow GPGPU timing simulator
-[中文](README.md) · [Design and references](docs/design.en.md)
+[中文](README.md) · [Design and references](docs/design.en.md) · [Contributing](CONTRIBUTING.en.md)
 
 Standalone C++17 trace-driven prototype. Each nonempty line represents one resident warp on a separate SM. A issues a one-cycle ALU operation and M issues a blocking three-cycle memory operation. Each warp executes in order and can issue on the cycle its previous operation completes. All SMs share one outstanding memory slot, with the lowest line number winning arbitration. The reported cycle count includes final completion.
 
 ## Build and verify
 
-Tested on Windows x64 with MSVC 2026 and the [TensorFlow 2.10 CPU SDK](https://storage.googleapis.com/tensorflow/libtensorflow/libtensorflow-cpu-windows-x86_64-2.10.0.zip). Extract the SDK to the path below or point TENSORFLOW_ROOT at the directory containing include and lib. Install CMake and the Visual Studio C++ toolchain.
+Install CMake 3.21+ and a C++17 compiler. If `TENSORFLOW_ROOT` is unset, configure downloads the official TensorFlow 2.10 CPU SDK into `.cache/libtensorflow`. Point `TENSORFLOW_ROOT` at an already extracted SDK to skip the download. Windows x64 has been verified with MSVC, and Linux x64 has been verified with GCC.
+
+Windows:
 
 ```powershell
-cmake -S . -B build -A x64 -DTENSORFLOW_ROOT=C:/sdk/libtensorflow
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 .\build\Release\gpusim.exe examples/contention.trace --verify
+```
+
+Linux:
+
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/gpusim examples/contention.trace --verify
 ```
 
 The sample prints `cycles=9 issued=5 warps=2`. With --verify, the simulator checks each cycle's issue mask, readiness times and memory slot release time against an independent scalar implementation.
@@ -24,3 +35,7 @@ src/graph.cpp builds and reuses a TensorFlow graph from C++ through the TensorFl
 ## Accel-Sim input
 
 Run `gpusim examples/contention.traceg --verify` on one decompressed, CTA- and warp-grouped text kernel trace. The reader follows the [Accel-Sim v1.3.0 parser](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc) and accepts tracer versions 3–5. It handles optional source lines and list, base-stride and base-delta addresses. Memory width selects M or A. Warp priority follows file order and all CTAs are resident together. PCs, addresses, mnemonics, registers and masks do not affect timing. The example is synthetic. Decompress files before use. Command lists, binary tracez and v6 extensions are outside this reader's scope.
+
+## License
+
+This project is released under the [BSD 3-Clause License](LICENSE). Third-party dependencies and format references are listed in [NOTICE](NOTICE). TensorFlow is downloaded at configure time and remains under the [TensorFlow license](https://github.com/tensorflow/tensorflow/blob/master/LICENSE). See [CITATION.cff](CITATION.cff) for citation metadata.

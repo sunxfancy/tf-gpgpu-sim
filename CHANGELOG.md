@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- BSD 3-Clause license, third-party notices, and community health files.
+- GitHub Actions workflow for Windows and Linux builds.
+- Linux CMake runtime library path handling.
+- Linux build instructions in the README.
+- Automatic download of the TensorFlow 2.10 CPU SDK during CMake configure.
+
+## [0.1.0] - 2026-12-24
+
+### Added
+
+- C++17 TensorFlow timing simulator with a scalar `--verify` reference.
+- Plain `A`/`M` traces and grouped Accel-Sim text traces for tracer versions 3–5.
+- Sample fixtures and CTest cases for the contention examples.

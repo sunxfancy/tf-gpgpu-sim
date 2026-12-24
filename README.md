@@ -1,17 +1,28 @@
 # TensorFlow GPGPU 时序模拟器
-[English](README.en.md) · [设计与参考](docs/design.md)
+[English](README.en.md) · [设计与参考](docs/design.md) · [贡献指南](CONTRIBUTING.md)
 
 独立的 C++17 trace 驱动原型。每个非空行表示一个 SM 上的一个常驻 warp，字符 A 表示 1 周期 ALU 指令，M 表示 3 周期阻塞访存。每个 warp 按序执行，上一条完成的周期即可再次发射。所有 SM 共享一个在途访存槽，最低行号优先。最终周期数包含最后一条指令完成所需的时间。
 
 ## 构建与验证
 
-Windows x64 已用 MSVC 2026 和 [TensorFlow 2.10 CPU SDK](https://storage.googleapis.com/tensorflow/libtensorflow/libtensorflow-cpu-windows-x86_64-2.10.0.zip) 验证。解压到下方路径，或修改路径指向包含 include 和 lib 的目录。需要 CMake 和 Visual Studio C++ 工具链。
+需要 CMake 3.21+ 和 C++17 编译器。未设置 `TENSORFLOW_ROOT` 时，配置阶段会下载官方 TensorFlow 2.10 CPU SDK 到 `.cache/libtensorflow`。若已有解压后的 SDK，把它传给 `TENSORFLOW_ROOT` 即可跳过下载。Windows x64 已用 MSVC 验证，Linux x64 已用 GCC 验证。
+
+Windows:
 
 ```powershell
-cmake -S . -B build -A x64 -DTENSORFLOW_ROOT=C:/sdk/libtensorflow
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 .\build\Release\gpusim.exe examples/contention.trace --verify
+```
+
+Linux:
+
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/gpusim examples/contention.trace --verify
 ```
 
 样例输出为 `cycles=9 issued=5 warps=2`。加上 --verify 后，每周期对照独立标量实现检查发射掩码、就绪周期和访存槽释放周期。
@@ -24,3 +35,7 @@ src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/mai
 ## Accel-Sim 输入
 
 运行 `gpusim examples/contention.traceg --verify` 可读取单个已解压、按 CTA 和 warp 分组的文本 kernel trace。解析依据为 [Accel-Sim v1.3.0](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)，接受 tracer version 3–5。支持可选源码行号及逐地址、基址加步长、基址加差值三种地址编码。当前仅按访存宽度将动态指令投影为 M 或 A，各 warp 按文件顺序分配优先级，所有 CTA 同时驻留。PC、地址、操作码、寄存器和掩码不参与时序计算。示例为人工构造。压缩文件须先解压；命令列表、二进制 tracez 和 v6 扩展尚未接入。
+
+## 许可证
+
+本项目以 [BSD 3-Clause](LICENSE) 发布。第三方依赖与格式来源见 [NOTICE](NOTICE)。TensorFlow 在配置时下载，其许可以 [TensorFlow 项目](https://github.com/tensorflow/tensorflow/blob/master/LICENSE) 为准。引用方式见 [CITATION.cff](CITATION.cff)。

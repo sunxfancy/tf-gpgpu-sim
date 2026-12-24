@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: TensorFlow GPGPU timing simulator
+message: If you use this software, please cite it as below.
+type: software
+authors:
+  - family-names: Sun
+    given-names: Xiaofan
+license: BSD-3-Clause
+repository-code: https://github.com/sunxfancy/tf-gpgpu-sim
+abstract: >-
+  A C++17 trace-driven GPU timing prototype that expresses per-cycle
+  readiness and memory-slot arbitration as a TensorFlow graph.
+keywords:
+  - GPU simulation
+  - TensorFlow
+  - Accel-Sim
+version: 0.1.0
+date-released: 2026-12-24
