@@ -1,0 +1,28 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xa40 0x400c000000000000
+// gpusim.expect 0xa48 0x3fe0000000000000
+// gpusim.expect 0xa50 0x3fe0000000000000
+// gpusim.expect 0xa58 0x3fe0000000000000
+
+.visible .entry f64sfu()
+{
+    .reg .f64 %fd<6>;
+    .reg .u64 %rd<2>;
+    div.rn.f64 %fd1, 7.0, 2.0;
+    rcp.rn.f64 %fd2, 2.0;
+    rsqrt.rn.f64 %fd3, 4.0;
+    rsqrt.approx.f64 %fd4, 4.0;
+    mov.u64 %rd1, 0xa40;
+    st.global.f64 [%rd1], %fd1;
+    mov.u64 %rd1, 0xa48;
+    st.global.f64 [%rd1], %fd2;
+    mov.u64 %rd1, 0xa50;
+    st.global.f64 [%rd1], %fd3;
+    mov.u64 %rd1, 0xa58;
+    st.global.f64 [%rd1], %fd4;
+    exit;
+}

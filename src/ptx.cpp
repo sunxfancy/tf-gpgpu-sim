@@ -1138,7 +1138,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "abs.f64" || opcode == "neg.f64" || opcode == "sqrt.rn.f64" ||
-                       opcode == "rcp.approx.f64") {
+                       opcode == "rcp.approx.f64" || opcode == "rcp.rn.f64" ||
+                       opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -1146,6 +1147,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     if (opcode == "abs.f64") value = std::fabs(value);
                     else if (opcode == "neg.f64") value = -value;
                     else if (opcode == "sqrt.rn.f64") value = std::sqrt(value);
+                    else if (opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64") value = 1.0 / std::sqrt(value);
                     else value = 1.0 / value;
                     state[tid].reg[a] = double_bits(value);
                 }
@@ -1168,7 +1170,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
-            } else if (opcode == "add.f64" || opcode == "sub.f64" || opcode == "mul.f64" || opcode == "div.f64") {
+            } else if (opcode == "add.f64" || opcode == "sub.f64" || opcode == "mul.f64" || opcode == "div.f64" ||
+                       opcode == "div.rn.f64") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;

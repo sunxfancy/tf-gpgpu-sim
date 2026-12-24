@@ -102,6 +102,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `dp4a` byte dot products.
 - Execute `dp2a` halfword-byte dot products.
 - Execute `tanh.approx.f32`, rounded and approximate f32 divides, and `rcp.rn.f32`.
+- Execute rounded f64 divide, reciprocal, and reciprocal square root.
 
 ### Added
 
