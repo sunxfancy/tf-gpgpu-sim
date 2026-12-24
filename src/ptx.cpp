@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -265,6 +266,17 @@ std::string operand_register(std::string text) {
 const std::unordered_map<std::string, std::uint64_t>* symbol_address = nullptr;
 bool ftz_active = false;
 bool sat_active = false;
+int round_mode = FE_TONEAREST;
+
+struct RoundScope {
+    int previous;
+    explicit RoundScope(int mode) : previous(std::fegetround()) {
+        if (mode != previous) std::fesetround(mode);
+    }
+    ~RoundScope() {
+        if (std::fegetround() != previous) std::fesetround(previous);
+    }
+};
 
 float saturate_f32(float value) {
     if (std::isnan(value) || value < 0.0f) return 0.0f;
@@ -1486,7 +1498,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
             }
             std::istringstream in(instruction);
-            std::string opcode, a, b, c, pred, pred_flag;
+            std::string opcode, a, b, c, pred, pred_flag, bool_op;
             bool pred_neg = false;
             in >> opcode;
             if (!opcode.empty() && opcode[0] == '@') {
@@ -1632,9 +1644,48 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 opcode.erase(sat_at, 4);
                 sat_active = true;
             }
-            if (opcode == "fma.rz.f32") opcode = "fma.rn.f32";
-            else if (opcode == "mad.rz.f32") opcode = "mad.f32";
-            else if (opcode == "ret.uni") opcode = "ret";
+            if (opcode == "ret.uni") opcode = "ret";
+            round_mode = FE_TONEAREST;
+            bool_op.clear();
+            {
+                const bool rounded =
+                    opcode.rfind("add.", 0) == 0 || opcode.rfind("sub.", 0) == 0 ||
+                    opcode.rfind("mul.", 0) == 0 || opcode.rfind("div.", 0) == 0 ||
+                    opcode.rfind("mad.", 0) == 0 || opcode.rfind("fma.", 0) == 0 ||
+                    opcode.rfind("sqrt.", 0) == 0 || opcode.rfind("rcp.", 0) == 0 ||
+                    opcode.rfind("rsqrt.", 0) == 0;
+                if (rounded && (opcode.find(".f32") != std::string::npos || opcode.find(".f64") != std::string::npos)) {
+                    auto take_round = [&](const char* token, int mode) {
+                        auto at = opcode.find(token);
+                        if (at == std::string::npos) return false;
+                        opcode.replace(at, std::strlen(token), ".");
+                        round_mode = mode;
+                        return true;
+                    };
+                    const bool stripped_round =
+                        take_round(".rz.", FE_TOWARDZERO) || take_round(".rm.", FE_DOWNWARD) ||
+                        take_round(".rp.", FE_UPWARD) || take_round(".rn.", FE_TONEAREST);
+                    if (stripped_round && opcode.rfind("fma.", 0) == 0 && opcode.find(".rn.") == std::string::npos &&
+                        (opcode.find(".f32") != std::string::npos || opcode.find(".f64") != std::string::npos))
+                        opcode.insert(4, "rn.");
+                    if (stripped_round && opcode == "sqrt.f32") opcode = "sqrt.rn.f32";
+                    else if (stripped_round && opcode == "rcp.f32") opcode = "rcp.rn.f32";
+                    else if (stripped_round && opcode == "rsqrt.f32") opcode = "rsqrt.approx.f32";
+                    else if (stripped_round && opcode == "sqrt.f64") opcode = "sqrt.rn.f64";
+                    else if (stripped_round && opcode == "rcp.f64") opcode = "rcp.rn.f64";
+                    else if (stripped_round && opcode == "rsqrt.f64") opcode = "rsqrt.rn.f64";
+                }
+            }
+            if (opcode.rfind("setp.", 0) == 0 || opcode.rfind("set.", 0) == 0) {
+                for (const char* op : {".and.", ".or.", ".xor."}) {
+                    auto at = opcode.find(op);
+                    if (at != std::string::npos) {
+                        bool_op = op;
+                        opcode.replace(at, std::strlen(op), ".");
+                        break;
+                    }
+                }
+            }
             if (opcode == "add.rn.f32") opcode = "add.f32";
             else if (opcode == "sub.rn.f32") opcode = "sub.f32";
             else if (opcode == "mul.rn.f32") opcode = "mul.f32";
@@ -2339,6 +2390,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                                opcode.compare(opcode.size() - 4, 4, ".f64") == 0 ||
                                                opcode.compare(opcode.size() - 4, 4, ".f16") == 0))) {
                 next(a); next(b); next(c);
+                std::string bool_src;
+                if (!bool_op.empty()) next(bool_src);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     bool value = false;
@@ -2402,6 +2455,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :
                                 opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    }
+                    if (!bool_op.empty()) {
+                        bool negate = !bool_src.empty() && bool_src[0] == '!';
+                        std::string pred_name = negate ? bool_src.substr(1) : bool_src;
+                        bool other = read_reg(state[tid], pred_name) != 0;
+                        if (negate) other = !other;
+                        if (bool_op == ".and.") value = value && other;
+                        else if (bool_op == ".or.") value = value || other;
+                        else value = value != other;
                     }
                     state[tid].reg[a] = value ? 0xffffffffu : 0u;
                 }
@@ -2593,6 +2655,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "setp.ge.s8" || opcode == "setp.gt.s8" || opcode == "setp.lt.s8" ||
                        opcode == "setp.le.s8" || opcode == "setp.eq.s8" || opcode == "setp.ne.s8") {
                 next(a); next(b); next(c);
+                std::string bool_src;
+                if (!bool_op.empty()) next(bool_src);
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
                 const bool fp16 = opcode.find(".f16") != std::string::npos;
@@ -2684,6 +2748,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :
                                 opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    }
+                    if (!bool_op.empty()) {
+                        bool negate = !bool_src.empty() && bool_src[0] == '!';
+                        std::string pred_name = negate ? bool_src.substr(1) : bool_src;
+                        bool other = read_reg(state[tid], pred_name) != 0;
+                        if (negate) other = !other;
+                        if (bool_op == ".and.") value = value && other;
+                        else if (bool_op == ".or.") value = value || other;
+                        else value = value != other;
                     }
                     state[tid].reg[a] = value ? 1 : 0;
                 }
@@ -2911,6 +2984,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     auto lhs = double_operand(state[tid], b, tid, threads);
                     auto rhs = double_operand(state[tid], c, tid, threads);
+                    RoundScope rounding(round_mode);
                     double value = opcode == "min.f64" ? std::min(lhs, rhs) :
                                    opcode == "max.f64" ? std::max(lhs, rhs) :
                                    lhs * rhs + double_operand(state[tid], addend, tid, threads);
@@ -2927,6 +3001,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     auto lhs = double_operand(state[tid], b, tid, threads);
                     auto rhs = double_operand(state[tid], c, tid, threads);
+                    RoundScope rounding(round_mode);
                     double value = opcode == "add.f64" ? lhs + rhs :
                                    opcode == "sub.f64" ? lhs - rhs :
                                    opcode == "mul.f64" ? lhs * rhs : lhs / rhs;
@@ -4027,6 +4102,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     auto lhs = float_operand(state[tid], b, tid, threads);
                     auto rhs = float_operand(state[tid], c, tid, threads);
+                    RoundScope rounding(round_mode);
                     float value = opcode == "add.f32" ? lhs + rhs :
                                   opcode == "sub.f32" ? lhs - rhs :
                                   opcode == "mul.f32" ? lhs * rhs :
@@ -4199,6 +4275,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
                         opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32" || opcode == "tanh.approx.f32") {
                         float value = float_operand(state[tid], b, tid, threads);
+                        RoundScope rounding(round_mode);
                         float result = opcode == "rcp.approx.f32" || opcode == "rcp.rn.f32" ? 1.0f / value :
                                        opcode == "rsqrt.approx.f32" ? 1.0f / std::sqrt(value) :
                                        opcode == "sin.approx.f32" ? std::sin(value) :
@@ -4267,6 +4344,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
+                    RoundScope rounding(round_mode);
                     auto value = float_operand(state[tid], b, tid, threads) * float_operand(state[tid], c, tid, threads) +
                                  float_operand(state[tid], addend, tid, threads);
                     if (sat_active) value = saturate_f32(value);
@@ -4733,7 +4811,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred" ||
                        opcode == "vote.sync.ballot.b32" || opcode == "vote.sync.any.pred" || opcode == "vote.sync.all.pred" ||
-                       opcode == "vote.uni.ballot.b32" || opcode == "vote.uni.any.pred" || opcode == "vote.uni.all.pred") {
+                       opcode == "vote.uni.ballot.b32" || opcode == "vote.uni.any.pred" || opcode == "vote.uni.all.pred" ||
+                       opcode == "vote.sync.uni.pred") {
                 next(a); next(b);
                 std::string mask_text;
                 std::uint32_t members = 0xffffffffu;
@@ -4762,6 +4841,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         opcode == "vote.uni.ballot.b32") state[tid].reg[a] = ballot;
                     else if (opcode == "vote.any.pred" || opcode == "vote.sync.any.pred" ||
                              opcode == "vote.uni.any.pred") state[tid].reg[a] = any ? 1 : 0;
+                    else if (opcode == "vote.sync.uni.pred") state[tid].reg[a] = any == all ? 1 : 0;
                     else state[tid].reg[a] = all ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};

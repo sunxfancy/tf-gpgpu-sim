@@ -1,0 +1,60 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3f00 0x3f800001
+// gpusim.expect 0x3f04 0x3f800000
+// gpusim.expect 0x3f08 0x3f800001
+// gpusim.expect 0x3f0c 0xbf800000
+// gpusim.expect 0x3f10 0xbf800001
+// gpusim.expect 0x3f14 0x3eaaaaaa
+// gpusim.expect 0x3f18 1
+// gpusim.expect 0x3f1c 0
+// gpusim.expect 0x3f20 1
+// gpusim.expect 0x3f24 0x3ff9999999999999
+
+.visible .entry directed_round()
+{
+    .reg .pred %p<4>;
+    .reg .u32 %r<6>;
+    .reg .f32 %f<8>;
+    .reg .f64 %fd<4>;
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f3399999A;
+    add.rn.f32 %f3, %f1, %f2;
+    add.rz.f32 %f4, %f1, %f2;
+    add.rp.f32 %f5, %f1, %f2;
+    mov.f32 %f1, 0fBF800000;
+    mov.f32 %f2, 0fB399999A;
+    add.rz.f32 %f6, %f1, %f2;
+    add.rm.f32 %f7, %f1, %f2;
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f40400000;
+    div.rz.f32 %f1, %f1, %f2;
+    mov.u32 %r1, 3;
+    mov.u32 %r2, 5;
+    setp.lt.s32 %p2, %r1, %r2;
+    setp.gt.s32 %p3, %r1, %r2;
+    setp.lt.and.s32 %p1, %r1, %r2, %p2;
+    selp.u32 %r3, 1, 0, %p1;
+    setp.lt.and.s32 %p1, %r1, %r2, %p3;
+    selp.u32 %r4, 1, 0, %p1;
+    setp.eq.u32 %p2, %r1, %r1;
+    vote.sync.uni.pred %p1, %p2, 0xffffffff;
+    selp.u32 %r5, 1, 0, %p1;
+    mov.f64 %fd1, 1.5;
+    mov.f64 %fd2, 0.1;
+    add.rz.f64 %fd3, %fd1, %fd2;
+    st.global.u32 [0x3f00], %f3;
+    st.global.u32 [0x3f04], %f4;
+    st.global.u32 [0x3f08], %f5;
+    st.global.u32 [0x3f0c], %f6;
+    st.global.u32 [0x3f10], %f7;
+    st.global.u32 [0x3f14], %f1;
+    st.global.u32 [0x3f18], %r3;
+    st.global.u32 [0x3f1c], %r4;
+    st.global.u32 [0x3f20], %r5;
+    st.global.f64 [0x3f24], %fd3;
+    exit;
+}
