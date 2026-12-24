@@ -58,7 +58,9 @@ struct PtxLaunch {
 // call, call.uni, ret, bar.sync, exit.
 // A divergent branch runs the lower PC first, then the other path.
 // Special registers: %tid, %ntid, %ctaid, %nctaid, %laneid, %warpid, %nwarpid,
-// %smid, %nsmid, %clock, %clock64, and %lanemask_eq/lt/le/gt/ge.
+// %smid, %nsmid, %clock, %clock64, %clock_hi, %gridid, %envreg, %pm,
+// %globaltimer, shared-memory size, cluster registers, WARP_SZ,
+// and %lanemask_eq/lt/le/gt/ge.
 // Integer conversions: cvt.u64.u32, cvt.s64.s32, cvt.u32.u64, cvt.s32.s64.
 std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch = nullptr,
                               const SimConfig* config = nullptr);

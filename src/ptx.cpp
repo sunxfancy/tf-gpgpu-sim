@@ -26,7 +26,10 @@ struct Thread {
     unsigned ntid_x = 1, ntid_y = 1, ntid_z = 1;
     unsigned smid = 0;
     unsigned nsmid = 2;
-    unsigned clock = 0;
+    std::uint64_t clock = 0;
+    std::uint64_t timer = 0;
+    std::uint64_t gridid = 1;
+    unsigned shared_size = 0;
 };
 
 std::string trim(std::string s) {
@@ -158,13 +161,51 @@ std::uint64_t read_reg(const Thread& thread, std::string name) {
     return it->second;
 }
 
+bool indexed_special(const std::string& text, const char* prefix, unsigned limit, unsigned& index, bool wide) {
+    const std::string head = prefix;
+    if (text.rfind(head, 0) != 0) return false;
+    std::string rest = text.substr(head.size());
+    if (wide) {
+        if (rest.size() < 4 || rest.compare(rest.size() - 3, 3, "_64") != 0) return false;
+        rest.resize(rest.size() - 3);
+    } else if (rest.size() >= 3 && rest.compare(rest.size() - 3, 3, "_64") == 0) {
+        return false;
+    }
+    if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) return false;
+    index = static_cast<unsigned>(std::stoul(rest));
+    return index < limit;
+}
+
+bool cluster_special(const std::string& text) {
+    static const char* names[] = {
+        "%clusterid.x", "%clusterid.y", "%clusterid.z",
+        "%nclusterid.x", "%nclusterid.y", "%nclusterid.z",
+        "%cluster_ctaid.x", "%cluster_ctaid.y", "%cluster_ctaid.z",
+        "%cluster_nctaid.x", "%cluster_nctaid.y", "%cluster_nctaid.z",
+        "%cluster_ctarank", "%cluster_nctarank", "%is_explicit_cluster"
+    };
+    for (const char* name : names)
+        if (text == name) return true;
+    return false;
+}
+
 bool special_reg(const std::string& text) {
+    unsigned index = 0;
+    if (indexed_special(text, "%envreg", 32, index, false) ||
+        indexed_special(text, "%pm", 8, index, false) ||
+        indexed_special(text, "%pm", 8, index, true) ||
+        cluster_special(text))
+        return true;
     return text == "%tid.x" || text == "%tid.y" || text == "%tid.z" ||
            text == "%ntid.x" || text == "%ntid.y" || text == "%ntid.z" ||
            text == "%ctaid.x" || text == "%ctaid.y" || text == "%ctaid.z" ||
            text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z" ||
            text == "%laneid" || text == "%warpid" || text == "%nwarpid" ||
            text == "%smid" || text == "%nsmid" || text == "%clock" || text == "%clock64" ||
+           text == "%clock_hi" || text == "%gridid" || text == "%globaltimer" ||
+           text == "%globaltimer_lo" || text == "%globaltimer_hi" ||
+           text == "%total_smem_size" || text == "%dynamic_smem_size" || text == "%aggr_smem_size" ||
+           text == "WARP_SZ" ||
            text == "%lanemask_eq" || text == "%lanemask_lt" || text == "%lanemask_le" ||
            text == "%lanemask_gt" || text == "%lanemask_ge";
 }
@@ -403,6 +444,39 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%smid") return thread.smid;
     if (text == "%nsmid") return thread.nsmid;
     if (text == "%clock" || text == "%clock64") return thread.clock;
+    if (text == "%clock_hi") return thread.clock >> 32;
+    if (text == "%gridid") return thread.gridid;
+    if (text == "%globaltimer") return thread.timer;
+    if (text == "%globaltimer_lo") return thread.timer & 0xffffffffu;
+    if (text == "%globaltimer_hi") return thread.timer >> 32;
+    if (text == "%total_smem_size" || text == "%aggr_smem_size") return thread.shared_size;
+    if (text == "%dynamic_smem_size") return 0;
+    if (text == "WARP_SZ") return 32;
+    if (text == "%cluster_ctarank" || text == "%is_explicit_cluster") return 0;
+    if (text == "%cluster_nctarank") return 1;
+    if (text == "%cluster_ctaid.x" || text == "%cluster_ctaid.y" || text == "%cluster_ctaid.z") return 0;
+    if (text == "%cluster_nctaid.x" || text == "%cluster_nctaid.y" || text == "%cluster_nctaid.z") return 1;
+    if (text == "%clusterid.x") return thread.cta_x;
+    if (text == "%clusterid.y") return thread.cta_y;
+    if (text == "%clusterid.z") return thread.cta_z;
+    if (text == "%nclusterid.x") return thread.ncta_x;
+    if (text == "%nclusterid.y") return thread.ncta_y;
+    if (text == "%nclusterid.z") return thread.ncta_z;
+    unsigned special_index = 0;
+    if (indexed_special(text, "%envreg", 32, special_index, false)) {
+        if (special_index == 6) return thread.ncta_x;
+        if (special_index == 7) return thread.ncta_y;
+        if (special_index == 8) return thread.ncta_z;
+        if (special_index == 9) {
+            if (thread.ncta_z == 1 && thread.ncta_y == 1) return 1;
+            if (thread.ncta_z == 1) return 2;
+            return 3;
+        }
+        return 0;
+    }
+    if (indexed_special(text, "%pm", 8, special_index, false) ||
+        indexed_special(text, "%pm", 8, special_index, true))
+        return 0;
     if (text == "%lanemask_eq" || text == "%lanemask_lt" || text == "%lanemask_le" ||
         text == "%lanemask_gt" || text == "%lanemask_ge") {
         unsigned lane = tid % 32;
@@ -524,6 +598,8 @@ std::uint64_t align_up(std::uint64_t address, std::uint64_t align) {
 }
 
 std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const SimConfig* config) {
+    static std::uint64_t next_gridid = 1;
+    const std::uint64_t gridid = next_gridid++;
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
@@ -831,6 +907,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         thread.ntid_x = ntid_x;
         thread.ntid_y = ntid_y;
         thread.ntid_z = ntid_z;
+        thread.gridid = gridid;
+        thread.shared_size = static_cast<unsigned>(shared_next);
     }
     std::vector<WarpTrace> warps((threads + 31) / 32);
     for (unsigned w = 0; w < warps.size(); ++w) {
@@ -924,7 +1002,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 warp_done[w] = 1;
                 continue;
             }
-            for (unsigned tid : active) ++state[tid].clock;
+            for (unsigned tid : active) {
+                ++state[tid].clock;
+                ++state[tid].timer;
+            }
 
             std::istringstream in(program[pc]);
             std::string opcode, a, b, c, pred;

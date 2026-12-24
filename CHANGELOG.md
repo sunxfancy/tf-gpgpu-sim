@@ -166,6 +166,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Accumulate sparse f16 `mma.sp` in f16.
 - Query texture, sampler, and surface references with `istypep`.
 - Copy bulk global and shared ranges with `cp.async.bulk`.
+- Read `%gridid`, `%envreg`, `%pm`, `%globaltimer`, shared-memory size, and cluster special registers.
 
 ### Added
 
