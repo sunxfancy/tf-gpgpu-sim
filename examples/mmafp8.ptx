@@ -1,0 +1,80 @@
+.version 8.7
+.target sm_89
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1b00 0x41800000
+// gpusim.expect 0x1b04 0x42000000
+// gpusim.expect 0x1b08 0x42000000
+// gpusim.expect 0x1b0c 0x42000000
+// gpusim.expect 0x1b10 0x42800000
+// gpusim.expect 0x1b14 0x42800000
+// gpusim.expect 0x1b18 0x50004c00
+// gpusim.expect 0x1b1c 0x54005000
+
+.visible .entry tensor_mma_fp8()
+{
+    .reg .u32 %tid, %group;
+    .reg .b32 %ra<4>, %rb<2>, %rd<4>, %zero;
+    .reg .f32 %f<4>;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    mov.u32 %zero, 0;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+
+    // A rows 0-7 are e4m3 1.0 and rows 8-15 are e4m3 2.0.
+    // B column 0 is 1.0 and the other columns are 2.0.
+    mov.b32 %ra0, 0x38383838;
+    mov.b32 %ra1, 0x40404040;
+    setp.eq.u32 %p2, %group, 0;
+    selp.b32 %rb0, 0x38383838, 0x40404040, %p2;
+    mma.sync.aligned.m16n8k16.row.col.f32.e4m3.e4m3.f32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0}, {%f0, %f1, %f2, %f3};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K32;
+    // Thread 0: 16*1*1=16, 16*1*2=32, and row 8 col 0 is 16*2*1=32.
+    mov.u64 %rdst, 0x1b00;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1b04;
+    st.global.u32 [%rdst], %rd1;
+    mov.u64 %rdst, 0x1b08;
+    st.global.u32 [%rdst], %rd2;
+
+K32:
+    // Same values in e5m2 for A and e4m3 for B.
+    mov.b32 %ra0, 0x3c3c3c3c;
+    mov.b32 %ra1, 0x40404040;
+    mov.b32 %ra2, 0x3c3c3c3c;
+    mov.b32 %ra3, 0x40404040;
+    selp.b32 %rb0, 0x38383838, 0x40404040, %p2;
+    mov.b32 %rb1, %rb0;
+    mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e4m3.f32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra HALF;
+    // Thread 0: 32, 64, and 64.
+    mov.u64 %rdst, 0x1b0c;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1b10;
+    st.global.u32 [%rdst], %rd1;
+    mov.u64 %rdst, 0x1b14;
+    st.global.u32 [%rdst], %rd2;
+
+HALF:
+    mov.b32 %ra0, 0x38383838;
+    mov.b32 %ra1, 0x40404040;
+    selp.b32 %rb0, 0x38383838, 0x40404040, %p2;
+    mma.sync.aligned.m16n8k16.row.col.f16.e4m3.e4m3.f16 {%rd0, %rd1}, {%ra0, %ra1}, {%rb0}, {%zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // Packed f16: 16 and 32, then 32 and 64.
+    mov.u64 %rdst, 0x1b18;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1b1c;
+    st.global.u32 [%rdst], %rd1;
+DONE:
+    exit;
+}

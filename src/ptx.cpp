@@ -221,6 +221,26 @@ double bits_double(std::uint64_t bits) {
     return value;
 }
 
+float fp8_to_float(std::uint8_t bits, bool e5m2) {
+    const unsigned sign = bits >> 7;
+    const unsigned exp_bits = e5m2 ? 5u : 4u;
+    const unsigned mant_bits = e5m2 ? 2u : 3u;
+    const unsigned exp = (bits >> mant_bits) & ((1u << exp_bits) - 1u);
+    const unsigned mant = bits & ((1u << mant_bits) - 1u);
+    const int bias = e5m2 ? 15 : 7;
+    float value = 0;
+    if (exp == 0) {
+        value = std::ldexp(static_cast<float>(mant) / static_cast<float>(1u << mant_bits), 1 - bias);
+    } else if (e5m2 && exp == 31) {
+        value = mant ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+    } else if (!e5m2 && exp == 15 && mant == 7) {
+        value = std::numeric_limits<float>::quiet_NaN();
+    } else {
+        value = std::ldexp(1.0f + static_cast<float>(mant) / static_cast<float>(1u << mant_bits), static_cast<int>(exp) - bias);
+    }
+    return sign ? -value : value;
+}
+
 float half_to_float(std::uint16_t half) {
     std::uint32_t sign = (half >> 15) & 1u;
     std::uint32_t exp = (half >> 10) & 0x1fu;
@@ -4189,6 +4209,91 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             sum = static_cast<std::int32_t>(static_cast<std::uint32_t>(sum));
                         }
                         state[base + lane].reg[dest[i]] = static_cast<std::uint64_t>(static_cast<std::uint32_t>(static_cast<std::int32_t>(sum)));
+                    }
+                }
+            } else if (opcode.rfind("mma.sync.aligned.m16n8k", 0) == 0 &&
+                       opcode.find(".row.col.") != std::string::npos &&
+                       (opcode.find(".e4m3.") != std::string::npos || opcode.find(".e5m2.") != std::string::npos) &&
+                       opcode.size() >= 4 &&
+                       (opcode.compare(opcode.size() - 4, 4, ".f32") == 0 || opcode.compare(opcode.size() - 4, 4, ".f16") == 0)) {
+                const bool wide = opcode.find(".m16n8k32.") != std::string::npos;
+                const bool narrow = opcode.find(".m16n8k16.") != std::string::npos;
+                if (!wide && !narrow) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                const bool half_accum = opcode.compare(opcode.size() - 4, 4, ".f16") == 0;
+                auto type_at = [&](bool second) {
+                    std::string stem = opcode.substr(0, opcode.size() - 4);
+                    auto dot = stem.rfind('.');
+                    std::string btype = dot == std::string::npos ? "" : stem.substr(dot + 1);
+                    if (!second) {
+                        stem.resize(dot == std::string::npos ? 0 : dot);
+                        dot = stem.rfind('.');
+                        return dot == std::string::npos ? std::string() : stem.substr(dot + 1);
+                    }
+                    return btype;
+                };
+                const std::string atype = type_at(false);
+                const std::string btype = type_at(true);
+                if ((atype != "e4m3" && atype != "e5m2") || (btype != "e4m3" && btype != "e5m2"))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                const unsigned accum_regs = half_accum ? 2u : 4u;
+                if (dest.size() != accum_regs || cf.size() != accum_regs ||
+                    af.size() != (wide ? 4u : 2u) || bf.size() != (wide ? 2u : 1u))
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                unsigned base = active.front() - (active.front() % 32);
+                auto element = [&](unsigned lane, const std::string& reg, unsigned index, bool e5m2) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return fp8_to_float(static_cast<std::uint8_t>((bits >> (8 * index)) & 0xffu), e5m2);
+                };
+                float a[16][32] = {};
+                float b[32][8] = {};
+                const unsigned kdim = wide ? 32u : 16u;
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    unsigned acount = wide ? 16u : 8u;
+                    for (unsigned i = 0; i < acount; ++i) {
+                        unsigned row = wide ? ((i < 4 || (i >= 8 && i < 12)) ? group : group + 8)
+                                            : (i < 4 ? group : group + 8);
+                        unsigned col = tidg * 4 + (i & 3) + (wide && i >= 8 ? 16u : 0u);
+                        a[row][col] = element(lane, af[i / 4], i & 3, atype == "e5m2");
+                    }
+                    unsigned bcount = wide ? 8u : 4u;
+                    for (unsigned i = 0; i < bcount; ++i) {
+                        unsigned row = tidg * 4 + (i & 3) + (wide && i >= 4 ? 16u : 0u);
+                        unsigned col = group;
+                        b[row][col] = element(lane, bf[i / 4], i & 3, btype == "e5m2");
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = 0;
+                        if (half_accum) {
+                            auto bits = static_cast<std::uint32_t>(state[base + lane].reg[cf[i / 2]]);
+                            sum = half_to_float(static_cast<std::uint16_t>((i & 1) ? bits >> 16 : bits));
+                        } else {
+                            sum = bits_float(state[base + lane].reg[cf[i]]);
+                        }
+                        for (unsigned k = 0; k < kdim; ++k) sum = std::fma(a[row][k], b[k][col], sum);
+                        if (half_accum) {
+                            auto& slot = state[base + lane].reg[dest[i / 2]];
+                            auto narrowed = float_to_half(sum);
+                            if ((i & 1) == 0) slot = narrowed;
+                            else slot |= static_cast<std::uint32_t>(narrowed) << 16;
+                        } else {
+                            state[base + lane].reg[dest[i]] = float_bits(sum);
+                        }
                     }
                 }
             } else if (opcode.rfind("mma.sync.aligned.m16n8k", 0) == 0 &&
