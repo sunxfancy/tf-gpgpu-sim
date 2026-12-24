@@ -2040,6 +2040,144 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     state[tid].reg[dest] = result;
                 }
+            } else if (opcode.rfind("vadd2.", 0) == 0 || opcode.rfind("vsub2.", 0) == 0 ||
+                       opcode.rfind("vavrg2.", 0) == 0 || opcode.rfind("vabsdiff2.", 0) == 0 ||
+                       opcode.rfind("vmin2.", 0) == 0 || opcode.rfind("vmax2.", 0) == 0 ||
+                       opcode.rfind("vset2.", 0) == 0 || opcode.rfind("vadd4.", 0) == 0 ||
+                       opcode.rfind("vsub4.", 0) == 0 || opcode.rfind("vavrg4.", 0) == 0 ||
+                       opcode.rfind("vabsdiff4.", 0) == 0 || opcode.rfind("vmin4.", 0) == 0 ||
+                       opcode.rfind("vmax4.", 0) == 0 || opcode.rfind("vset4.", 0) == 0) {
+                std::vector<std::string> parts;
+                std::string piece;
+                for (char ch : opcode + ".") {
+                    if (ch == '.') {
+                        if (!piece.empty()) parts.push_back(piece);
+                        piece.clear();
+                    } else {
+                        piece.push_back(ch);
+                    }
+                }
+                const bool dual = parts[0].back() == '2';
+                const bool compare = parts[0].rfind("vset", 0) == 0;
+                bool sat = false, accumulate = false;
+                std::string atype, btype, cmp;
+                if (compare) {
+                    if (parts.size() < 4 || (parts[1] != "u32" && parts[1] != "s32") ||
+                        (parts[2] != "u32" && parts[2] != "s32"))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    atype = parts[1];
+                    btype = parts[2];
+                    cmp = parts[3];
+                    if (cmp != "eq" && cmp != "ne" && cmp != "lt" && cmp != "le" && cmp != "gt" && cmp != "ge")
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    for (std::size_t i = 4; i < parts.size(); ++i) {
+                        if (parts[i] == "add") accumulate = true;
+                        else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                } else {
+                    if (parts.size() < 4 || (parts[1] != "u32" && parts[1] != "s32") ||
+                        (parts[2] != "u32" && parts[2] != "s32") || (parts[3] != "u32" && parts[3] != "s32"))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    atype = parts[2];
+                    btype = parts[3];
+                    for (std::size_t i = 4; i < parts.size(); ++i) {
+                        if (parts[i] == "sat") sat = true;
+                        else if (parts[i] == "add") accumulate = true;
+                        else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    }
+                    if (sat && accumulate) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                }
+                const bool signed_dst = !compare && parts[1] == "s32";
+                auto split_sel = [](std::string text, std::string& sel) {
+                    sel.clear();
+                    auto dot = text.rfind('.');
+                    if (dot == std::string::npos || text.empty() || text[0] != '%') return text;
+                    sel = text.substr(dot);
+                    return text.substr(0, dot);
+                };
+                std::string dest_sel, a_sel, b_sel;
+                next(a); next(b);
+                std::string dest = split_sel(a, dest_sel);
+                std::string left = split_sel(b, a_sel);
+                next(b);
+                std::string right = split_sel(b, b_sel);
+                std::string c_text;
+                next(c_text);
+                if (dest_sel.empty()) dest_sel = dual ? ".h10" : ".b3210";
+                if (a_sel.empty()) a_sel = dual ? ".h10" : ".b3210";
+                if (b_sel.empty()) b_sel = dual ? ".h32" : ".b7654";
+                const unsigned lanes_n = dual ? 2u : 4u;
+                const unsigned width = dual ? 16u : 8u;
+                auto lane_index = [&](const std::string& sel, unsigned lane) {
+                    if (sel.size() != lanes_n + 2 || sel[1] != (dual ? 'h' : 'b'))
+                        throw std::runtime_error("invalid PTX video selector");
+                    char digit = sel[sel.size() - 1 - lane];
+                    if (digit < '0' || digit > (dual ? '3' : '7'))
+                        throw std::runtime_error("invalid PTX video selector");
+                    return static_cast<unsigned>(digit - '0');
+                };
+                auto mask_has = [&](unsigned lane) {
+                    for (std::size_t i = 2; i < dest_sel.size(); ++i)
+                        if (dest_sel[i] == static_cast<char>('0' + lane)) return true;
+                    return false;
+                };
+                auto extend = [&](std::uint32_t bits, unsigned index, bool sign) {
+                    std::uint32_t part = dual ? ((index & 1u) ? bits >> 16 : bits & 0xffffu)
+                                              : (bits >> (8u * (index & 3u))) & 0xffu;
+                    if (sign && (part & (1u << (width - 1)))) part |= ~((1u << width) - 1u);
+                    if (sign) return static_cast<std::int64_t>(static_cast<std::int32_t>(part));
+                    return static_cast<std::int64_t>(part);
+                };
+                inst.kind = 'A';
+                inst.dest = {reg_id(dest)};
+                if (!left.empty() && left[0] == '%') inst.src.push_back(reg_id(left));
+                if (!right.empty() && right[0] == '%') inst.src.push_back(reg_id(right));
+                if (!c_text.empty() && c_text[0] == '%') inst.src.push_back(reg_id(c_text));
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto abits = static_cast<std::uint32_t>(operand(state[tid], left, tid, threads));
+                    auto bbits = static_cast<std::uint32_t>(operand(state[tid], right, tid, threads));
+                    auto cbits = static_cast<std::uint32_t>(operand(state[tid], c_text, tid, threads));
+                    std::uint32_t result = accumulate ? cbits : 0u;
+                    for (unsigned lane = 0; lane < lanes_n; ++lane) {
+                        unsigned ia = lane_index(a_sel, lane);
+                        unsigned ib = lane_index(b_sel, lane);
+                        auto ta = extend(ia < (dual ? 2u : 4u) ? abits : bbits, ia, atype == "s32");
+                        auto tb = extend(ib < (dual ? 2u : 4u) ? abits : bbits, ib, btype == "s32");
+                        std::int64_t tmp = 0;
+                        if (compare) {
+                            bool pass = cmp == "eq" ? ta == tb : cmp == "ne" ? ta != tb : cmp == "lt" ? ta < tb :
+                                        cmp == "le" ? ta <= tb : cmp == "gt" ? ta > tb : ta >= tb;
+                            tmp = pass ? 1 : 0;
+                        } else if (parts[0].rfind("vadd", 0) == 0) tmp = ta + tb;
+                        else if (parts[0].rfind("vsub", 0) == 0) tmp = ta - tb;
+                        else if (parts[0].rfind("vabsdiff", 0) == 0) tmp = ta > tb ? ta - tb : tb - ta;
+                        else if (parts[0].rfind("vmin", 0) == 0) tmp = std::min(ta, tb);
+                        else if (parts[0].rfind("vmax", 0) == 0) tmp = std::max(ta, tb);
+                        else {
+                            auto sum = ta + tb;
+                            if (sum >= 0) tmp = (sum + 1) >> 1;
+                            else tmp = -(((-sum) + 1) >> 1);
+                        }
+                        if (sat) {
+                            std::int64_t lo = signed_dst ? -(1ll << (width - 1)) : 0;
+                            std::int64_t hi = signed_dst ? (1ll << (width - 1)) - 1 : (1ll << width) - 1;
+                            if (tmp < lo) tmp = lo;
+                            if (tmp > hi) tmp = hi;
+                        }
+                        if (accumulate) {
+                            if (mask_has(lane)) result = static_cast<std::uint32_t>(result + tmp);
+                        } else if (mask_has(lane)) {
+                            std::uint32_t piece_bits = static_cast<std::uint32_t>(tmp) & ((1u << width) - 1u);
+                            result |= piece_bits << (width * lane);
+                        } else {
+                            std::uint32_t piece_bits = dual ? ((lane ? cbits >> 16 : cbits) & 0xffffu)
+                                                            : (cbits >> (8u * lane)) & 0xffu;
+                            result |= piece_bits << (width * lane);
+                        }
+                    }
+                    state[tid].reg[dest] = result;
+                }
             } else if (opcode.rfind("suq.", 0) == 0 || opcode.rfind("txq.", 0) == 0) {
                 const bool surface_query = opcode.rfind("suq.", 0) == 0;
                 if (opcode.size() < 8 || opcode.compare(opcode.size() - 4, 4, ".b32") != 0)
