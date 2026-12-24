@@ -830,6 +830,34 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "dp2a.lo.u32.u32" || opcode == "dp2a.hi.u32.u32" ||
+                       opcode == "dp2a.lo.s32.s32" || opcode == "dp2a.hi.s32.s32" ||
+                       opcode == "dp2a.lo.u32.s32" || opcode == "dp2a.hi.u32.s32" ||
+                       opcode == "dp2a.lo.s32.u32" || opcode == "dp2a.hi.s32.u32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                next(addend);
+                const bool high = opcode.find(".hi.") != std::string::npos;
+                const bool signed_a = opcode.find(".s32.") != std::string::npos;
+                const bool signed_b = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".s32") == 0;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    std::int32_t sum = static_cast<std::int32_t>(operand(state[tid], addend, tid, threads));
+                    for (int half = 0; half < 2; ++half) {
+                        int left = static_cast<int>((lhs >> (16 * half)) & 0xffffu);
+                        int right = static_cast<int>((rhs >> (8 * (half + (high ? 2 : 0)))) & 0xffu);
+                        if (signed_a && left >= 32768) left -= 65536;
+                        if (signed_b && right >= 128) right -= 256;
+                        sum += left * right;
+                    }
+                    state[tid].reg[a] = static_cast<std::uint32_t>(sum);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "isspacep.global" || opcode == "isspacep.shared" ||
                        opcode == "isspacep.local" || opcode == "isspacep.const") {
                 next(a); next(b);
