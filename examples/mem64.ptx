@@ -1,0 +1,18 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x100 0x100000002
+// gpusim.expect 0x200 0x100000003
+
+.visible .entry wide_load()
+{
+    .reg .u64 %rd<4>;
+    mov.u64 %rd1, 0x100;
+    ld.global.u64 %rd2, [%rd1];
+    add.u64 %rd3, %rd2, 1;
+    mov.u64 %rd1, 0x200;
+    st.global.u64 [%rd1], %rd3;
+    exit;
+}

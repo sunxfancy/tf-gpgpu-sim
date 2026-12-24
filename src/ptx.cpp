@@ -135,13 +135,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
     if (!file) throw std::runtime_error("Cannot open trace");
     unsigned ntid_x = 0, ntid_y = 1, ntid_z = 1;
     unsigned grid_x = 1, grid_y = 1, grid_z = 1;
-    std::unordered_map<std::uint64_t, std::uint32_t> memory;
-    std::unordered_map<std::uint64_t, std::uint32_t> shared;
-    std::unordered_map<std::uint64_t, std::uint32_t> constant;
-    std::unordered_map<std::uint64_t, std::uint32_t> local;
+    std::unordered_map<std::uint64_t, std::uint64_t> memory;
+    std::unordered_map<std::uint64_t, std::uint64_t> shared;
+    std::unordered_map<std::uint64_t, std::uint64_t> constant;
+    std::unordered_map<std::uint64_t, std::uint64_t> local;
     std::unordered_map<std::string, std::uint64_t> params;
-    std::vector<std::pair<std::uint64_t, std::uint32_t>> expect;
-    std::vector<std::pair<std::uint64_t, std::uint32_t>> expect_shared;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
     std::vector<std::string> program;
     std::unordered_map<std::string, std::size_t> labels;
     for (std::string line; std::getline(file, line);) {
@@ -163,27 +163,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
             std::istringstream in(line.substr(14));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
-            memory[number(address)] = static_cast<std::uint32_t>(number(value));
+            memory[number(address)] = number(value);
         } else if (line.rfind("// gpusim.const ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.const line");
-            constant[number(address)] = static_cast<std::uint32_t>(number(value));
+            constant[number(address)] = number(value);
         } else if (line.rfind("// gpusim.smem ", 0) == 0) {
             std::istringstream in(line.substr(15));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.smem line");
-            shared[number(address)] = static_cast<std::uint32_t>(number(value));
+            shared[number(address)] = number(value);
         } else if (line.rfind("// gpusim.expect.smem ", 0) == 0) {
             std::istringstream in(line.substr(22));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect.smem line");
-            expect_shared.push_back({number(address), static_cast<std::uint32_t>(number(value))});
+            expect_shared.push_back({number(address), number(value)});
         } else if (line.rfind("// gpusim.expect ", 0) == 0) {
             std::istringstream in(line.substr(17));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.expect line");
-            expect.push_back({number(address), static_cast<std::uint32_t>(number(value))});
+            expect.push_back({number(address), number(value)});
         } else if (!line.empty() && line[0] != '/' && line[0] != '.' && line != "{" && line != "}" &&
                    line != "(" && line != ")" && line != ");") {
             std::string name, rest;
@@ -470,10 +470,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred));
-            } else if (opcode == "ld.local.u32") {
+            } else if (opcode == "ld.local.u32" || opcode == "ld.local.u64") {
                 next(a); next(b);
                 inst.kind = 'M';
-                inst.width = 4;
+                inst.width = opcode == "ld.local.u64" ? 8 : 4;
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(address_reg(b)));
                 for (unsigned tid : active) {
@@ -485,10 +485,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     if (found == local.end()) throw std::runtime_error("PTX load from uninitialized local address");
                     state[tid].reg[a] = found->second;
                 }
-            } else if (opcode == "st.local.u32") {
+            } else if (opcode == "st.local.u32" || opcode == "st.local.u64") {
                 next(a); next(b);
                 inst.kind = 'M';
-                inst.width = 4;
+                inst.width = opcode == "st.local.u64" ? 8 : 4;
                 inst.src.push_back(reg_id(address_reg(a)));
                 inst.src.push_back(reg_id(b));
                 for (unsigned tid : active) {
@@ -496,15 +496,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     auto address = read_reg(state[tid], address_reg(a));
                     auto key = (static_cast<std::uint64_t>(cta * threads + tid) << 32) | address;
                     inst.addresses.push_back(key);
-                    local[key] = static_cast<std::uint32_t>(read_reg(state[tid], b));
+                    local[key] = read_reg(state[tid], b);
                 }
             } else if (opcode == "ld.global.u32" || opcode == "ld.global.f32" ||
-                       opcode == "ld.shared.u32" || opcode == "ld.const.u32" || opcode == "ld.const.f32") {
+                       opcode == "ld.global.u64" || opcode == "ld.global.f64" ||
+                       opcode == "ld.shared.u32" || opcode == "ld.shared.u64" ||
+                       opcode == "ld.const.u32" || opcode == "ld.const.f32" ||
+                       opcode == "ld.const.u64" || opcode == "ld.const.f64") {
                 next(a); next(b);
-                const bool local = opcode == "ld.shared.u32";
-                const bool cached_const = opcode == "ld.const.u32" || opcode == "ld.const.f32";
+                const bool local = opcode == "ld.shared.u32" || opcode == "ld.shared.u64";
+                const bool cached_const = opcode.rfind("ld.const.", 0) == 0;
+                const bool wide = opcode.find("64") != std::string::npos;
                 inst.kind = local ? 'S' : cached_const ? 'C' : 'M';
-                inst.width = 4;
+                inst.width = wide ? 8 : 4;
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(address_reg(b)));
                 auto& space = local ? shared : cached_const ? constant : memory;
@@ -552,7 +556,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     inst.addresses.push_back(address);
                     auto found = space.find(address);
                     if (found == space.end()) throw std::runtime_error("PTX atomic on uninitialized address");
-                    auto old = found->second;
+                    auto old = static_cast<std::uint32_t>(found->second);
                     auto value = static_cast<std::uint32_t>(read_reg(state[tid], value_text));
                     if (cas) {
                         auto compare = static_cast<std::uint32_t>(read_reg(state[tid], compare_text));
@@ -566,11 +570,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     else found->second = old ^ value;
                     if (!dest.empty()) state[tid].reg[dest] = old;
                 }
-            } else if (opcode == "st.global.u32" || opcode == "st.global.f32" || opcode == "st.shared.u32") {
+            } else if (opcode == "st.global.u32" || opcode == "st.global.f32" ||
+                       opcode == "st.global.u64" || opcode == "st.global.f64" ||
+                       opcode == "st.shared.u32" || opcode == "st.shared.u64") {
                 next(a); next(b);
-                const bool local = opcode == "st.shared.u32";
+                const bool local = opcode == "st.shared.u32" || opcode == "st.shared.u64";
+                const bool wide = opcode.find("64") != std::string::npos;
                 inst.kind = local ? 'S' : 'M';
-                inst.width = 4;
+                inst.width = wide ? 8 : 4;
                 inst.src.push_back(reg_id(address_reg(a)));
                 inst.src.push_back(reg_id(b));
                 auto& space = local ? shared : memory;
@@ -578,7 +585,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path) {
                     if (!enabled(tid)) continue;
                     auto address = read_reg(state[tid], address_reg(a));
                     inst.addresses.push_back(address);
-                    space[address] = static_cast<std::uint32_t>(read_reg(state[tid], b));
+                    auto value = read_reg(state[tid], b);
+                    space[address] = wide ? value : static_cast<std::uint32_t>(value);
                 }
             } else if (opcode == "bar.sync") {
                 next(a);
