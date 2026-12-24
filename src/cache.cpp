@@ -33,12 +33,13 @@ L1Cache::L1Cache(int lines) : kLines(lines) {
     if (lines <= 0) throw std::runtime_error("L1 must have at least one line");
 }
 
-int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const {
+int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dram, const Interconnect& xbar) const {
     if (inst.kind != 'M') return 1;
     if (!inst.grouped || inst.addresses.empty()) return 3;
     auto order = lru_;
     auto dirty = dirty_;
     int cycles = 0;
+    bool missed = false;
     for (auto line : unique_lines(inst)) {
         auto found = std::find(order.begin(), order.end(), line);
         if (found != order.end()) {
@@ -49,6 +50,7 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
         }
         // A miss pays 4 cycles to the memory partition, 8 cycles in L2, and 4 cycles back.
         // An L2 miss also pays the DRAM latency for that line.
+        missed = true;
         cycles += 16 + (l2.contains(line) ? 0 : dram.latency(line) + l2.eviction_cost(line, dram));
         if (static_cast<int>(order.size()) == kLines) {
             auto victim = order.back();
@@ -59,6 +61,7 @@ int L1Cache::latency(const Instruction& inst, const L2Cache& l2, const Dram& dra
         }
         order.push_front(line);
     }
+    if (missed) cycles += xbar.wait();
     return cycles;
 }
 

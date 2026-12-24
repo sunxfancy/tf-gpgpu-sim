@@ -13,6 +13,7 @@
 #include "shared.hpp"
 #include "texture.hpp"
 #include "trace.hpp"
+#include "xbar.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -67,12 +68,12 @@ int instruction_energy(char kind) {
 }
 
 int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,
-                   const TexCache& texture, const L2Cache& l2, const Dram& dram) {
+                   const TexCache& texture, const L2Cache& l2, const Dram& dram, const Interconnect& xbar) {
     if (inst.kind == 'S') return shared_latency(inst);
     if (inst.kind == 'B') return 1;
-    if (inst.kind == 'C') return constant.latency(inst, dram);
-    if (inst.kind == 'T') return texture.latency(inst, dram);
-    return cache.latency(inst, l2, dram);
+    if (inst.kind == 'C') return constant.latency(inst, dram, xbar);
+    if (inst.kind == 'T') return texture.latency(inst, dram, xbar);
+    return cache.latency(inst, l2, dram, xbar);
 }
 
 struct Cta {
@@ -142,6 +143,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
     std::vector<char> icache_fill(sms, 0);
     L2Cache l2(config.l2_lines);
     Dram dram(config.dram_banks);
+    Interconnect xbar;
     std::vector<int> warp_sm(n, grouped ? -1 : 0);
     std::vector<int> last_issued(sms, -1);
     std::vector<int> occupied(sms, 0);
@@ -191,6 +193,7 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                           pending.end());
         }
         dram.begin_cycle(cycle);
+        xbar.begin_cycle(cycle);
         for (int s = 0; s < sms; ++s) {
             if (icache_fill[s] && cycle >= icache_done[s]) {
                 icaches[s].install(icache_line[s]);
@@ -224,12 +227,13 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                     if (!icache_fill[sm[i]]) {
                         icache_fill[sm[i]] = 1;
                         icache_line[sm[i]] = line;
-                        icache_done[sm[i]] = cycle + 16 + dram.latency(line);
+                        icache_done[sm[i]] = cycle + xbar.wait() + 16 + dram.latency(line);
                         dram.access(line);
+                        xbar.transfer();
                     }
                 }
             }
-            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
+            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram, xbar);
         }
         // Each SM issues at most one ready warp per cycle, round-robin.
         // Plain traces keep the earlier rule that every ready warp may issue.
@@ -254,14 +258,17 @@ int simulate_warps(const std::vector<WarpTrace>& warps, bool verify, bool dump, 
                 if (!keep) opcode[i] = 0;
             }
         }
-        // Reserve DRAM banks in issue order so a later request waits for the bank.
+        // Reserve DRAM banks and the interconnect in issue order so a later request waits.
         for (int i = 0; i < n; ++i) {
             if (!opcode[i]) continue;
             const auto& inst = warps[i].insts[pc[i]];
-            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
+            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram, xbar);
             caches[sm[i]].access_dram(inst, l2, dram);
             constants[sm[i]].access_dram(inst, dram);
             textures[sm[i]].access_dram(inst, dram);
+            if ((inst.kind == 'M' && caches[sm[i]].miss(inst)) ||
+                constants[sm[i]].miss(inst) || textures[sm[i]].miss(inst))
+                xbar.transfer();
         }
         auto step = graph.run(cycle, opcode, ready, free, mem_latency, sm);
         if (verify) {

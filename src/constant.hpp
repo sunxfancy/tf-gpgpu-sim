@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Xiaofan Sun
 #pragma once
 #include "dram.hpp"
+#include "xbar.hpp"
 #include "trace.hpp"
 #include <cstdint>
 #include <list>
@@ -12,7 +13,8 @@
 class ConstCache {
 public:
     explicit ConstCache(int lines = 4);
-    int latency(const Instruction& inst, const Dram& dram) const;
+    int latency(const Instruction& inst, const Dram& dram, const Interconnect& xbar) const;
+    bool miss(const Instruction& inst) const;
     void install(const Instruction& inst, Dram& dram);
     void access_dram(const Instruction& inst, Dram& dram);
 

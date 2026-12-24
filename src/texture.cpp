@@ -16,12 +16,26 @@ std::unordered_set<std::uint64_t> unique_lines(const Instruction& inst) {
 }
 }
 
-int TexCache::latency(const Instruction& inst, const Dram& dram) const {
+int TexCache::latency(const Instruction& inst, const Dram& dram, const Interconnect& xbar) const {
     if (inst.kind != 'T') return 1;
     int cycles = 0;
-    for (auto line : unique_lines(inst))
-        cycles += lines_.count(line) ? 2 : dram.latency(line) + 8;
+    bool missed = false;
+    for (auto line : unique_lines(inst)) {
+        if (lines_.count(line)) cycles += 2;
+        else {
+            missed = true;
+            cycles += dram.latency(line) + 8;
+        }
+    }
+    if (missed) cycles += xbar.wait();
     return cycles ? cycles : 2;
+}
+
+bool TexCache::miss(const Instruction& inst) const {
+    if (inst.kind != 'T') return false;
+    for (auto line : unique_lines(inst))
+        if (!lines_.count(line)) return true;
+    return false;
 }
 
 void TexCache::touch(std::uint64_t line) {

@@ -4,6 +4,7 @@
 #include "dram.hpp"
 #include "l2.hpp"
 #include "trace.hpp"
+#include "xbar.hpp"
 #include <cstdint>
 #include <list>
 #include <unordered_map>
@@ -11,11 +12,12 @@
 
 // Fully associative write-back L1 with 4 lines of 128 bytes. A hit costs 3
 // cycles per line. A miss checks the shared L2, then DRAM, and installs the
-// line. Evicting a dirty line writes it back through L2 and DRAM.
+// line. A miss waits if the shared interconnect is still busy. Evicting a
+// dirty line writes it back through L2 and DRAM.
 class L1Cache {
 public:
     explicit L1Cache(int lines = 4);
-    int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const;
+    int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram, const Interconnect& xbar) const;
     bool miss(const Instruction& inst) const;
     void install(const Instruction& inst, L2Cache& l2, Dram& dram);
     void access_dram(const Instruction& inst, L2Cache& l2, Dram& dram);

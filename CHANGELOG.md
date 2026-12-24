@@ -54,6 +54,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute 64-bit atomics, signed atomic min and max, and reductions.
 - Parse `.shared` and `.local` declarations and resolve their symbol addresses.
 - Resolve constant symbols, register-plus-offset addresses, and more parameter loads.
+- Queue L1, constant, texture, and instruction-cache misses on one shared interconnect.
 
 ### Added
 
