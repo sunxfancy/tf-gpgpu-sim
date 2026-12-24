@@ -112,7 +112,8 @@ bool special_reg(const std::string& text) {
     return text == "%tid.x" || text == "%tid.y" || text == "%tid.z" ||
            text == "%ntid.x" || text == "%ntid.y" || text == "%ntid.z" ||
            text == "%ctaid.x" || text == "%ctaid.y" || text == "%ctaid.z" ||
-           text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z";
+           text == "%nctaid.x" || text == "%nctaid.y" || text == "%nctaid.z" ||
+           text == "%laneid" || text == "%warpid" || text == "%nwarpid";
 }
 
 void read_dims(std::istringstream& in, unsigned& x, unsigned& y, unsigned& z, const char* what) {
@@ -189,6 +190,9 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%nctaid.x") return thread.ncta_x;
     if (text == "%nctaid.y") return thread.ncta_y;
     if (text == "%nctaid.z") return thread.ncta_z;
+    if (text == "%laneid") return tid % 32;
+    if (text == "%warpid") return tid / 32;
+    if (text == "%nwarpid") return (threads + 31) / 32;
     if (!text.empty() && text[0] == '%') return read_reg(thread, text);
     return number(text);
 }
@@ -524,6 +528,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                         state[tid].reg[a] = static_cast<std::uint32_t>(float_operand(state[tid], b, tid, threads));
                     else
                         state[tid].reg[a] = float_bits(static_cast<float>(operand(state[tid], b, tid, threads)));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvt.u64.u32" || opcode == "cvt.s64.s32" ||
+                       opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    if (opcode == "cvt.s64.s32")
+                        state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(value)));
+                    else if (opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64")
+                        state[tid].reg[a] = static_cast<std::uint32_t>(value);
+                    else
+                        state[tid].reg[a] = static_cast<std::uint32_t>(value);
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
