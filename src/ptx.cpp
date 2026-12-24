@@ -1449,18 +1449,27 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!(in >> out)) throw std::runtime_error("missing PTX operand");
                 if (!out.empty() && out.back() == ',') out.pop_back();
             };
+            auto split_brace = [&](std::string text, std::vector<std::string>& regs) {
+                while (!text.empty() && (text.back() == ',' || text.back() == '}')) text.pop_back();
+                if (!text.empty() && text.front() == '{') text.erase(text.begin());
+                for (char& ch : text) if (ch == ',') ch = ' ';
+                std::istringstream parts(text);
+                std::string item;
+                while (parts >> item) {
+                    while (!item.empty() && item.back() == ',') item.pop_back();
+                    if (!item.empty() && item != "{" && item != "}") regs.push_back(item);
+                }
+            };
             auto parse_list = [&](std::vector<std::string>& regs) {
                 std::string token;
-                next(token);
-                if (token == "{") next(token);
-                if (!token.empty() && token.front() == '{') token.erase(token.begin());
-                while (true) {
-                    bool end = !token.empty() && token.back() == '}';
-                    if (end) token.pop_back();
-                    if (!token.empty() && token.back() == ',') token.pop_back();
-                    if (!token.empty()) regs.push_back(token);
-                    if (end) break;
-                    next(token);
+                if (!(in >> token)) throw std::runtime_error("missing PTX operand");
+                if (token == "{") {
+                    if (!(in >> token)) throw std::runtime_error("missing PTX operand");
+                }
+                split_brace(token, regs);
+                while (token.find('}') == std::string::npos) {
+                    if (!(in >> token)) throw std::runtime_error("missing PTX operand");
+                    split_brace(token, regs);
                 }
             };
             auto enabled = [&](unsigned tid) {
@@ -1608,20 +1617,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 const bool fp_wide = wide.find(".ff64") != std::string::npos;
                 auto take_wide = [&](std::vector<std::string>& regs) {
                     std::string token;
-                    next(token);
+                    if (!(in >> token)) throw std::runtime_error("missing PTX operand");
                     if (!token.empty() && token.front() == '{') {
-                        std::string joined = token;
-                        while (joined.find('}') == std::string::npos) {
-                            std::string more;
-                            next(more);
-                            joined += more;
+                        split_brace(token, regs);
+                        while (token.find('}') == std::string::npos) {
+                            if (!(in >> token)) throw std::runtime_error("missing PTX operand");
+                            split_brace(token, regs);
                         }
-                        if (joined.back() == '}') joined.pop_back();
-                        joined.erase(joined.begin());
-                        for (char& ch : joined) if (ch == ',') ch = ' ';
-                        std::istringstream parts(joined);
-                        std::string item;
-                        while (parts >> item) regs.push_back(item);
                     } else if (!token.empty() && token[0] == '%') {
                         regs.push_back(token);
                         std::string cur = token;
@@ -1677,6 +1679,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 auto note_src = [&](const std::string& text) {
                     if (!text.empty() && text[0] == '%') inst.src.push_back(reg_id(text));
                 };
+                auto take_src = [&](std::string& out) {
+                    if (!(in >> out)) throw std::runtime_error("missing PTX operand");
+                    if (!out.empty() && out.front() == '{') {
+                        while (out.find('}') == std::string::npos) {
+                            std::string more;
+                            if (!(in >> more)) throw std::runtime_error("missing PTX operand");
+                            if (!out.empty() && out.back() != ',') out.push_back(',');
+                            out += more;
+                        }
+                    }
+                    if (!out.empty() && out.back() == ',') out.pop_back();
+                };
                 if (wide.rfind("ld.", 0) == 0 || wide.rfind("st.", 0) == 0) {
                     const bool load = wide.rfind("ld.", 0) == 0;
                     const bool local_space = wide.find(".local.") != std::string::npos;
@@ -1727,7 +1741,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     std::vector<std::string> dest;
                     take_wide(dest);
                     std::string src;
-                    next(src);
+                    take_src(src);
                     for (unsigned tid : active) {
                         if (!enabled(tid)) continue;
                         if (lanes_wide == 4) {
@@ -1755,7 +1769,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else {
                         next(a);
                         std::string src;
-                        next(src);
+                        take_src(src);
                         for (unsigned tid : active) {
                             if (!enabled(tid)) continue;
                             state[tid].reg[a] = float_bits(static_cast<float>(bits_double(read_src(state[tid], tid, src))));
@@ -1767,7 +1781,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     std::vector<std::string> dest;
                     take_wide(dest);
                     std::string src;
-                    next(src);
+                    take_src(src);
                     for (unsigned tid : active) {
                         if (!enabled(tid)) continue;
                         double value = bits_double(read_src(state[tid], tid, src));
@@ -1785,9 +1799,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     std::vector<std::string> dest;
                     take_wide(dest);
                     std::string lhs_text, rhs_text, add_text;
-                    next(lhs_text);
-                    next(rhs_text);
-                    if (wide == "mad.ff64" || wide == "fma.ff64") next(add_text);
+                    take_src(lhs_text);
+                    take_src(rhs_text);
+                    if (wide == "mad.ff64" || wide == "fma.ff64") take_src(add_text);
                     for (unsigned tid : active) {
                         if (!enabled(tid)) continue;
                         if (lanes_wide == 4) {
@@ -2027,7 +2041,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     tpc[tid] = found->second;
                 }
                 if (!a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
-            } else if (opcode == "mov.u32" || opcode == "mov.u64" || opcode == "mov.f32") {
+            } else if (opcode == "mov.u32" || opcode == "mov.s32" || opcode == "mov.u64" || opcode == "mov.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -2064,6 +2078,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "cvt.u64.u32" || opcode == "cvt.s64.s32" ||
                        opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64" ||
                        opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32" ||
+                       opcode == "cvt.u32.u32" || opcode == "cvt.s32.s32" || opcode == "cvt.b32.b32" ||
                        opcode == "cvt.s64.u32" || opcode == "cvt.u64.s32" ||
                        opcode == "cvt.s64.u64" || opcode == "cvt.u64.s64") {
                 next(a); next(b);
@@ -2073,7 +2088,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (opcode == "cvt.s64.s32" || opcode == "cvt.u64.s32")
                         state[tid].reg[a] = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(value)));
                     else if (opcode == "cvt.u32.u64" || opcode == "cvt.s32.s64" ||
-                             opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32")
+                             opcode == "cvt.s32.u32" || opcode == "cvt.u32.s32" ||
+                             opcode == "cvt.u32.u32" || opcode == "cvt.s32.s32" || opcode == "cvt.b32.b32")
                         state[tid].reg[a] = static_cast<std::uint32_t>(value);
                     else if (opcode == "cvt.s64.u64" || opcode == "cvt.u64.s64")
                         state[tid].reg[a] = value;
