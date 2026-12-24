@@ -169,6 +169,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Read `%gridid`, `%envreg`, `%pm`, `%globaltimer`, shared-memory size, and cluster special registers.
 - Execute `.kind::f8f6f4` `mma.sync` for FP8, FP6, and FP4 inputs.
 - Execute sparse `.kind::f8f6f4` `mma.sp` for FP8, FP6, and FP4 inputs.
+- Execute block-scaled `.kind::mxf8f6f4` `mma.sync` with `ue8m0` scales.
 
 ### Added
 
