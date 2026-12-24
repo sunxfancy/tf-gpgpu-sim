@@ -874,6 +874,37 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+            } else if (opcode == "abs.f64" || opcode == "neg.f64" || opcode == "sqrt.rn.f64" ||
+                       opcode == "rcp.approx.f64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    double value = double_operand(state[tid], b, tid, threads);
+                    if (opcode == "abs.f64") value = std::fabs(value);
+                    else if (opcode == "neg.f64") value = -value;
+                    else if (opcode == "sqrt.rn.f64") value = std::sqrt(value);
+                    else value = 1.0 / value;
+                    state[tid].reg[a] = double_bits(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "min.f64" || opcode == "max.f64" || opcode == "mad.f64" || opcode == "fma.rn.f64") {
+                next(a); next(b); next(c);
+                std::string addend;
+                if (opcode == "mad.f64" || opcode == "fma.rn.f64") next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = double_operand(state[tid], b, tid, threads);
+                    auto rhs = double_operand(state[tid], c, tid, threads);
+                    double value = opcode == "min.f64" ? std::min(lhs, rhs) :
+                                   opcode == "max.f64" ? std::max(lhs, rhs) :
+                                   lhs * rhs + double_operand(state[tid], addend, tid, threads);
+                    state[tid].reg[a] = double_bits(value);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "add.f64" || opcode == "sub.f64" || opcode == "mul.f64" || opcode == "div.f64") {
                 next(a); next(b); next(c);
                 for (unsigned tid : active) {
@@ -1163,12 +1194,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!start_text.empty() && start_text[0] == '%') inst.src.push_back(reg_id(start_text));
                 if (!len_text.empty() && len_text[0] == '%') inst.src.push_back(reg_id(len_text));
-            } else if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "min.u32" || opcode == "max.u32" ||
+            } else if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "mad.hi.u32" ||
+                       opcode == "mad.hi.s32" || opcode == "min.u32" || opcode == "max.u32" ||
                        opcode == "min.s32" || opcode == "max.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
                        opcode == "div.u32" || opcode == "div.s32") {
                 next(a); next(b); next(c);
                 std::string addend;
-                if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32") next(addend);
+                if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "mad.hi.u32" ||
+                    opcode == "mad.hi.s32") next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto lhs = operand(state[tid], b, tid, threads);
@@ -1178,6 +1211,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                     else if (opcode == "mad.lo.s32") {
                         auto product = static_cast<std::int32_t>(lhs) * static_cast<std::int32_t>(rhs);
                         state[tid].reg[a] = static_cast<std::uint32_t>(product + static_cast<std::int32_t>(operand(state[tid], addend, tid, threads)));
+                    } else if (opcode == "mad.hi.u32") {
+                        auto product = static_cast<std::uint64_t>(static_cast<std::uint32_t>(lhs)) *
+                                       static_cast<std::uint32_t>(rhs);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(product >> 32) +
+                                            static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
+                    } else if (opcode == "mad.hi.s32") {
+                        auto product = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
+                                       static_cast<std::int32_t>(rhs);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(product >> 32) +
+                                            static_cast<std::int32_t>(operand(state[tid], addend, tid, threads)));
                     } else if (opcode == "min.u32") state[tid].reg[a] = std::min(lhs, rhs);
                     else if (opcode == "max.u32") state[tid].reg[a] = std::max(lhs, rhs);
                     else if (opcode == "min.s32")

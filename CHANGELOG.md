@@ -83,6 +83,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Report activity energy by pipeline and memory component.
 - Execute `isspacep` and `bar.warp.sync`.
 - Add CUDA device queries and driver memset entry points.
+- Execute `mad.hi` and additional double-precision operations.
 
 ### Added
 

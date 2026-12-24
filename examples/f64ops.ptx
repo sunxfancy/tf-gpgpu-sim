@@ -1,0 +1,29 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xe00 2
+// gpusim.expect 0xe08 0x401c000000000000
+// gpusim.expect 0xe10 0x4008000000000000
+
+.visible .entry wide_math()
+{
+    .reg .u32 %r<3>;
+    .reg .f64 %fd<6>;
+    .reg .u64 %rd<2>;
+    mad.hi.u32 %r1, 0xffffffff, 2, 1;
+    mov.f64 %fd1, -3.0;
+    abs.f64 %fd2, %fd1;
+    mov.f64 %fd3, 2.0;
+    mov.f64 %fd4, 1.0;
+    fma.rn.f64 %fd5, %fd3, %fd2, %fd4;
+    sqrt.rn.f64 %fd2, 9.0;
+    mov.u64 %rd1, 0xe00;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xe08;
+    st.global.u64 [%rd1], %fd5;
+    mov.u64 %rd1, 0xe10;
+    st.global.u64 [%rd1], %fd2;
+    exit;
+}
