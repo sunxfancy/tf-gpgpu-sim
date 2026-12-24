@@ -1295,7 +1295,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "setp.ge.u16" || opcode == "setp.gt.u16" || opcode == "setp.lt.u16" ||
                        opcode == "setp.le.u16" || opcode == "setp.eq.u16" || opcode == "setp.ne.u16" ||
                        opcode == "setp.ge.s16" || opcode == "setp.gt.s16" || opcode == "setp.lt.s16" ||
-                       opcode == "setp.le.s16" || opcode == "setp.eq.s16" || opcode == "setp.ne.s16") {
+                       opcode == "setp.le.s16" || opcode == "setp.eq.s16" || opcode == "setp.ne.s16" ||
+                       opcode == "setp.ge.u8" || opcode == "setp.gt.u8" || opcode == "setp.lt.u8" ||
+                       opcode == "setp.le.u8" || opcode == "setp.eq.u8" || opcode == "setp.ne.u8" ||
+                       opcode == "setp.ge.s8" || opcode == "setp.gt.s8" || opcode == "setp.lt.s8" ||
+                       opcode == "setp.le.s8" || opcode == "setp.eq.s8" || opcode == "setp.ne.s8") {
                 next(a); next(b); next(c);
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
@@ -1327,6 +1331,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (fp16) {
                         auto lhs = half_operand(state[tid], b, tid, threads);
                         auto rhs = half_operand(state[tid], c, tid, threads);
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.find(".s8") != std::string::npos) {
+                        auto lhs = static_cast<std::int8_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::int8_t>(operand(state[tid], c, tid, threads));
+                        value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
+                                opcode.find(".gt.") != std::string::npos ? lhs > rhs :
+                                opcode.find(".lt.") != std::string::npos ? lhs < rhs :
+                                opcode.find(".le.") != std::string::npos ? lhs <= rhs :
+                                opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
+                    } else if (opcode.find(".u8") != std::string::npos) {
+                        auto lhs = static_cast<std::uint8_t>(operand(state[tid], b, tid, threads));
+                        auto rhs = static_cast<std::uint8_t>(operand(state[tid], c, tid, threads));
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -1459,6 +1479,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "selp.u32" || opcode == "selp.s32" || opcode == "selp.b32" ||
                        opcode == "selp.u64" || opcode == "selp.s64" || opcode == "selp.b64" ||
                        opcode == "selp.u16" || opcode == "selp.s16" || opcode == "selp.b16" ||
+                       opcode == "selp.u8" || opcode == "selp.s8" || opcode == "selp.b8" ||
                        opcode == "selp.f32" || opcode == "selp.f64") {
                 next(a); next(b); next(c);
                 std::string pred_text;
@@ -1714,6 +1735,69 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "mov.b8" || opcode == "mov.u8" || opcode == "mov.s8" ||
+                       opcode == "add.u8" || opcode == "add.s8" || opcode == "sub.u8" || opcode == "sub.s8" ||
+                       opcode == "mul.lo.u8" || opcode == "mul.lo.s8" || opcode == "mul.wide.u8" ||
+                       opcode == "mul.wide.s8" || opcode == "mad.lo.u8" || opcode == "mad.lo.s8" ||
+                       opcode == "min.u8" || opcode == "min.s8" || opcode == "max.u8" || opcode == "max.s8" ||
+                       opcode == "and.b8" || opcode == "or.b8" || opcode == "xor.b8" || opcode == "not.b8" ||
+                       opcode == "shl.b8" || opcode == "shr.u8" || opcode == "shr.s8" ||
+                       opcode == "neg.s8" || opcode == "abs.s8" ||
+                       opcode == "cvt.u8.u32" || opcode == "cvt.s8.s32" || opcode == "cvt.u8.s32" ||
+                       opcode == "cvt.s8.u32" || opcode == "cvt.u32.u8" || opcode == "cvt.s32.s8" ||
+                       opcode == "cvt.u32.s8" || opcode == "cvt.s32.u8" || opcode == "cvt.u8.u16" ||
+                       opcode == "cvt.u16.u8" || opcode == "cvt.s16.s8" || opcode == "cvt.s8.s16") {
+                next(a); next(b);
+                const bool unary = opcode == "mov.b8" || opcode == "mov.u8" || opcode == "mov.s8" ||
+                                   opcode == "not.b8" || opcode == "neg.s8" || opcode == "abs.s8" ||
+                                   opcode.rfind("cvt.", 0) == 0;
+                std::string c, addend;
+                if (!unary) next(c);
+                if (opcode == "mad.lo.u8" || opcode == "mad.lo.s8") next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto raw = operand(state[tid], b, tid, threads);
+                    std::uint8_t lhs = static_cast<std::uint8_t>(raw);
+                    std::uint8_t rhs = unary ? 0 : static_cast<std::uint8_t>(operand(state[tid], c, tid, threads));
+                    std::uint8_t add = addend.empty() ? 0 : static_cast<std::uint8_t>(operand(state[tid], addend, tid, threads));
+                    std::uint32_t result = lhs;
+                    if (opcode == "add.u8" || opcode == "add.s8") result = static_cast<std::uint8_t>(lhs + rhs);
+                    else if (opcode == "sub.u8" || opcode == "sub.s8") result = static_cast<std::uint8_t>(lhs - rhs);
+                    else if (opcode == "mul.lo.u8" || opcode == "mul.lo.s8") result = static_cast<std::uint8_t>(lhs * rhs);
+                    else if (opcode == "mad.lo.u8" || opcode == "mad.lo.s8")
+                        result = static_cast<std::uint8_t>(lhs * rhs + add);
+                    else if (opcode == "mul.wide.u8") result = static_cast<std::uint32_t>(lhs) * rhs;
+                    else if (opcode == "mul.wide.s8")
+                        result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(lhs)) *
+                                                            static_cast<std::int8_t>(rhs));
+                    else if (opcode == "min.u8") result = std::min(lhs, rhs);
+                    else if (opcode == "max.u8") result = std::max(lhs, rhs);
+                    else if (opcode == "min.s8")
+                        result = static_cast<std::uint8_t>(std::min(static_cast<std::int8_t>(lhs), static_cast<std::int8_t>(rhs)));
+                    else if (opcode == "max.s8")
+                        result = static_cast<std::uint8_t>(std::max(static_cast<std::int8_t>(lhs), static_cast<std::int8_t>(rhs)));
+                    else if (opcode == "and.b8") result = lhs & rhs;
+                    else if (opcode == "or.b8") result = lhs | rhs;
+                    else if (opcode == "xor.b8") result = lhs ^ rhs;
+                    else if (opcode == "not.b8") result = static_cast<std::uint8_t>(~lhs);
+                    else if (opcode == "shl.b8") result = static_cast<std::uint8_t>(lhs << (rhs & 7u));
+                    else if (opcode == "shr.u8") result = static_cast<std::uint8_t>(lhs >> (rhs & 7u));
+                    else if (opcode == "shr.s8")
+                        result = static_cast<std::uint8_t>(static_cast<std::int8_t>(lhs) >> (rhs & 7u));
+                    else if (opcode == "neg.s8") result = static_cast<std::uint8_t>(-static_cast<std::int8_t>(lhs));
+                    else if (opcode == "abs.s8") {
+                        auto signed_lhs = static_cast<std::int8_t>(lhs);
+                        result = static_cast<std::uint8_t>(signed_lhs < 0 ? -signed_lhs : signed_lhs);
+                    } else if (opcode == "cvt.u32.u8" || opcode == "cvt.s32.u8" || opcode == "cvt.u16.u8") result = lhs;
+                    else if (opcode == "cvt.s32.s8" || opcode == "cvt.u32.s8" || opcode == "cvt.s16.s8")
+                        result = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(lhs)));
+                    else if (opcode.rfind("cvt.", 0) == 0) result = static_cast<std::uint8_t>(raw);
+                    state[tid].reg[a] = result;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mov.b16" || opcode == "mov.u16" || opcode == "mov.s16" ||
                        opcode == "add.u16" || opcode == "add.s16" || opcode == "sub.u16" || opcode == "sub.s16" ||
                        opcode == "mul.lo.u16" || opcode == "mul.lo.s16" || opcode == "mul.wide.u16" ||
