@@ -290,6 +290,50 @@ CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes) {
     }
 }
 
+const Managed* managed_span(const void* pointer, std::size_t bytes, bool& host_side) {
+    auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    for (const auto& item : managed_by_host) {
+        auto host = reinterpret_cast<std::uintptr_t>(item.second.host);
+        if (address >= host && address + bytes >= address && address + bytes <= host + item.second.bytes) {
+            host_side = true;
+            return &item.second;
+        }
+        if (address >= item.second.device && address + bytes >= address &&
+            address + bytes <= item.second.device + item.second.bytes) {
+            host_side = false;
+            return &item.second;
+        }
+    }
+    return nullptr;
+}
+
+void copy_managed_to_device(const Managed& item, std::size_t offset, std::size_t bytes) {
+    auto* source = static_cast<const std::uint8_t*>(item.host) + offset;
+    for (std::size_t i = 0; i < bytes; ++i) memory.global[item.device + offset + i] = source[i];
+}
+
+void copy_managed_to_host(const Managed& item, std::size_t offset, std::size_t bytes) {
+    auto* dest = static_cast<std::uint8_t*>(item.host) + offset;
+    for (std::size_t i = 0; i < bytes; ++i) {
+        auto found = memory.global.find(item.device + offset + i);
+        dest[i] = found == memory.global.end() ? 0 : found->second;
+    }
+}
+
+CUresult cuMemPrefetchAsync(CUdeviceptr device, std::size_t bytes, CUdevice destination, CUstream stream) {
+    if (!known_stream(stream) || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    bool host_side = false;
+    const Managed* item = managed_span(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(device)), bytes, host_side);
+    if (!item) return CUDA_ERROR_INVALID_VALUE;
+    std::size_t offset = host_side
+        ? static_cast<std::size_t>(device - static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(item->host)))
+        : static_cast<std::size_t>(device - item->device);
+    if (destination == 0) copy_managed_to_device(*item, offset, bytes);
+    else if (destination == -1) copy_managed_to_host(*item, offset, bytes);
+    else return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
 CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) {
     try {
         if (!bytes) return CUDA_ERROR_INVALID_VALUE;
@@ -647,17 +691,57 @@ cudaError_t cudaMemGetInfo(std::size_t* free_bytes, std::size_t* total_bytes) {
 
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind) {
     if (!dst || !src || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
-    if (kind == cudaMemcpyHostToDevice)
-        return cuMemcpyHtoD(device_address(dst), src, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
-    if (kind == cudaMemcpyDeviceToHost)
-        return cuMemcpyDtoH(dst, device_address(src), bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    bool dst_host_side = false, src_host_side = false;
+    const Managed* dst_managed = managed_span(dst, bytes, dst_host_side);
+    const Managed* src_managed = managed_span(src, bytes, src_host_side);
+    auto device_of = [&](const void* pointer, const Managed* managed, bool host_side) {
+        if (!managed) return device_address(pointer);
+        auto address = reinterpret_cast<std::uintptr_t>(pointer);
+        if (!host_side) return static_cast<CUdeviceptr>(address);
+        return managed->device + (address - reinterpret_cast<std::uintptr_t>(managed->host));
+    };
+    if (kind == cudaMemcpyDefault) {
+        bool dst_device = dst_managed || allocations.count(device_address(dst));
+        bool src_device = src_managed || allocations.count(device_address(src));
+        if (!src_device && dst_device) kind = cudaMemcpyHostToDevice;
+        else if (src_device && !dst_device) kind = cudaMemcpyDeviceToHost;
+        else if (src_device && dst_device) kind = cudaMemcpyDeviceToDevice;
+        else kind = cudaMemcpyHostToHost;
+    }
+    if (kind == cudaMemcpyHostToDevice) {
+        auto device = device_of(dst, dst_managed, dst_host_side);
+        if (cuMemcpyHtoD(device, src, bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+        if (dst_managed) {
+            std::size_t offset = static_cast<std::size_t>(device - dst_managed->device);
+            copy_managed_to_host(*dst_managed, offset, bytes);
+        }
+        return cudaSuccess;
+    }
+    if (kind == cudaMemcpyDeviceToHost) {
+        auto device = device_of(src, src_managed, src_host_side);
+        if (src_managed) {
+            std::size_t offset = static_cast<std::size_t>(device - src_managed->device);
+            copy_managed_to_device(*src_managed, offset, bytes);
+        }
+        return cuMemcpyDtoH(dst, device, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    }
     if (kind == cudaMemcpyDeviceToDevice) {
         try {
-            require_range(device_address(dst), bytes);
-            require_range(device_address(src), bytes);
+            auto dst_device = device_of(dst, dst_managed, dst_host_side);
+            auto src_device = device_of(src, src_managed, src_host_side);
+            if (src_managed) {
+                std::size_t offset = static_cast<std::size_t>(src_device - src_managed->device);
+                copy_managed_to_device(*src_managed, offset, bytes);
+            }
+            require_range(dst_device, bytes);
+            require_range(src_device, bytes);
             std::vector<std::uint8_t> copy(bytes);
-            if (cuMemcpyDtoH(copy.data(), device_address(src), bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
-            if (cuMemcpyHtoD(device_address(dst), copy.data(), bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+            if (cuMemcpyDtoH(copy.data(), src_device, bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+            if (cuMemcpyHtoD(dst_device, copy.data(), bytes) != CUDA_SUCCESS) return cudaErrorInvalidValue;
+            if (dst_managed) {
+                std::size_t offset = static_cast<std::size_t>(dst_device - dst_managed->device);
+                copy_managed_to_host(*dst_managed, offset, bytes);
+            }
             return cudaSuccess;
         } catch (const std::exception&) {
             return cudaErrorInvalidValue;
@@ -670,6 +754,12 @@ cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpy
         return cudaSuccess;
     }
     return cudaErrorInvalidValue;
+}
+
+cudaError_t cudaMemPrefetchAsync(const void* pointer, std::size_t bytes, int device, cudaStream_t stream) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemPrefetchAsync(device_address(pointer), bytes, device, stream) == CUDA_SUCCESS
+                    ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes) {

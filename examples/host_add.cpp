@@ -217,7 +217,23 @@ int main(int argc, char** argv) {
             std::cerr << "managed memory mismatch\n";
             return 1;
         }
+        std::uint32_t uploaded[2] = {11, 13};
+        check(cudaMemcpy(managed, uploaded, sizeof(uploaded), cudaMemcpyHostToDevice), "cudaMemcpy");
+        if (managed_words[0] != 11 || managed_words[1] != 13) {
+            std::cerr << "managed upload mismatch\n";
+            return 1;
+        }
+        managed_words[0] = 1;
+        check(cudaMemPrefetchAsync(managed, 8, 0), "cudaMemPrefetchAsync");
+        managed_words[0] = 0;
+        check(cudaMemPrefetchAsync(managed, 8, cudaCpuDeviceId), "cudaMemPrefetchAsync");
+        std::uint32_t downloaded[2] = {};
+        check(cudaMemcpy(downloaded, managed, sizeof(downloaded), cudaMemcpyDefault), "cudaMemcpy");
         check(cudaFree(managed), "cudaFree");
+        if (downloaded[0] != 1 || downloaded[1] != 13) {
+            std::cerr << "managed prefetch mismatch\n";
+            return 1;
+        }
         std::cout << "host_ok\n";
         return 0;
     } catch (int) {

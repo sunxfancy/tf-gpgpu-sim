@@ -807,7 +807,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
             for (unsigned tid : active) inst.mask |= 1u << (tid - base);
             if (!pred.empty()) inst.src.push_back(reg_id(pred));
 
-            if (opcode == "exit") {
+            if (opcode == "nanosleep.u32") {
+                next(a);
+                for (unsigned tid : active)
+                    if (enabled(tid) && !a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
+            } else if (opcode == "exit") {
                 for (unsigned tid : active)
                     if (enabled(tid)) state[tid].done = true;
             } else if (opcode == "ret") {
