@@ -941,6 +941,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned cta_y = (cta / grid_x) % grid_y;
     unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
+    ByteSpace sstarr;
+    std::string sst_dest;
+    std::string sst_base;
+    std::vector<std::uint32_t> sst_fill(threads, 0);
+    bool sst_pending = false;
     struct Mbarrier {
         bool valid = false;
         std::uint32_t expected = 0;
@@ -1030,6 +1035,29 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (state[tid].done) continue;
                     if (!red_dest[other].empty()) state[tid].reg[red_dest[other]] = popc;
                     tpc[tid] += 1;
+                }
+                if (sst_pending && barrier_id[w] == 16) {
+                    auto base_address = operand(state[0], sst_base, 0, threads);
+                    unsigned offset = 0;
+                    for (unsigned tid = 0; tid < threads; ++tid) {
+                        auto bits = static_cast<std::uint32_t>(load_bytes(
+                            sstarr, static_cast<std::uint64_t>(tid) * 4, 4, false,
+                            "PTX sst read from uninitialized slot"));
+                        if (bits_float(bits) == 0.0f) continue;
+                        store_bytes(memory, base_address + offset * 4, bits, 4);
+                        store_bytes(memory, base_address + (threads + offset) * 4, tid, 4);
+                        ++offset;
+                    }
+                    auto end = offset ? base_address + 4ull * (offset - 1) : base_address - 4;
+                    auto fill = sst_fill[threads - 1];
+                    while (offset < threads) {
+                        store_bytes(memory, base_address + offset * 4, fill, 4);
+                        ++offset;
+                    }
+                    for (unsigned tid = 0; tid < threads; ++tid)
+                        if (!state[tid].done) state[tid].reg[sst_dest] = end;
+                    sstarr.clear();
+                    sst_pending = false;
                 }
                 red_dest[other].clear();
                 red_count[other] = 0;
@@ -1225,6 +1253,40 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
                 }
+            } else if (opcode == "pmevent" || opcode.rfind("pmevent.", 0) == 0) {
+                if (in >> a) {
+                    if (!a.empty() && a.back() == ',') a.pop_back();
+                }
+            } else if (opcode == "sst" || opcode == "sst.u32" || opcode == "sst.s32" || opcode == "sst.f32" ||
+                       opcode == "sst.b32") {
+                next(a); next(b); next(c);
+                std::string value_text;
+                next(value_text);
+                for (unsigned lane = 0; lane < lanes; ++lane) {
+                    unsigned tid = base + lane;
+                    if (!state[tid].done && tpc[tid] != pc)
+                        throw std::runtime_error("divergent PTX sst");
+                }
+                sst_dest = a;
+                sst_base = b;
+                sst_pending = true;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    sst_fill[tid] = static_cast<std::uint32_t>(operand(state[tid], a, tid, threads));
+                    auto index = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto value = static_cast<std::uint32_t>(operand(state[tid], value_text, tid, threads));
+                    store_bytes(sstarr, static_cast<std::uint64_t>(index) * 4, value, 4);
+                }
+                inst.kind = 'B';
+                inst.barrier = 16;
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!value_text.empty() && value_text[0] == '%') inst.src.push_back(reg_id(value_text));
+                warps[w].insts.push_back(std::move(inst));
+                at_barrier[w] = 1;
+                barrier_id[w] = 16;
+                continue;
             } else if (opcode == "ssy") {
                 if (in >> a) {
                     if (!a.empty() && a.back() == ',') a.pop_back();
