@@ -1102,6 +1102,87 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch) {
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!second.empty() && second[0] == '%') inst.src.push_back(reg_id(second));
                 if (!third.empty() && third[0] == '%') inst.src.push_back(reg_id(third));
+            } else if (opcode == "clz.b64" || opcode == "popc.b64" || opcode == "brev.b64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    if (opcode == "clz.b64") {
+                        unsigned zeros = 0;
+                        if (!value) zeros = 64;
+                        else while ((value & 0x8000000000000000ull) == 0) {
+                            value <<= 1;
+                            ++zeros;
+                        }
+                        state[tid].reg[a] = zeros;
+                    } else if (opcode == "popc.b64") {
+                        unsigned ones = 0;
+                        for (; value; value &= value - 1) ++ones;
+                        state[tid].reg[a] = ones;
+                    } else {
+                        std::uint64_t reversed = 0;
+                        for (int bit = 0; bit < 64; ++bit)
+                            reversed |= ((value >> bit) & 1ull) << (63 - bit);
+                        state[tid].reg[a] = reversed;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "bfind.u64" || opcode == "bfind.s64") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    if (opcode == "bfind.s64" && (value & 0x8000000000000000ull)) value = ~value;
+                    if (!value) state[tid].reg[a] = 0xffffffffu;
+                    else {
+                        unsigned position = 63;
+                        while ((value & 0x8000000000000000ull) == 0) {
+                            value <<= 1;
+                            --position;
+                        }
+                        state[tid].reg[a] = position;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "bfe.u64" || opcode == "szext.clamp.u32" || opcode == "szext.wrap.u32" ||
+                       opcode == "szext.clamp.s32" || opcode == "szext.wrap.s32") {
+                next(a); next(b); next(c);
+                std::string length_text;
+                if (opcode == "bfe.u64") next(length_text);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto value = operand(state[tid], b, tid, threads);
+                    unsigned width = static_cast<unsigned>(operand(state[tid], c, tid, threads));
+                    if (opcode == "bfe.u64") {
+                        unsigned start = width;
+                        unsigned len = static_cast<unsigned>(operand(state[tid], length_text, tid, threads));
+                        if (!len || start >= 64) state[tid].reg[a] = 0;
+                        else {
+                            unsigned take = std::min(len, 64u - start);
+                            std::uint64_t mask = take == 64 ? ~0ull : ((1ull << take) - 1ull);
+                            state[tid].reg[a] = (value >> start) & mask;
+                        }
+                    } else {
+                        if (opcode.find(".wrap.") != std::string::npos) width &= 31u;
+                        else if (width > 32) width = 32;
+                        std::uint32_t source = static_cast<std::uint32_t>(value);
+                        if (!width) state[tid].reg[a] = 0;
+                        else if (width >= 32) state[tid].reg[a] = source;
+                        else {
+                            std::uint32_t mask = (1u << width) - 1u;
+                            std::uint32_t bits = source & mask;
+                            if (opcode.find(".s32") != std::string::npos && (bits & (1u << (width - 1))))
+                                bits |= ~mask;
+                            state[tid].reg[a] = bits;
+                        }
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!length_text.empty() && length_text[0] == '%') inst.src.push_back(reg_id(length_text));
             } else if (opcode == "clz.b32" || opcode == "popc.b32" || opcode == "brev.b32" ||
                        opcode == "rcp.approx.f32" || opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
                        opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
