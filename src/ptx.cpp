@@ -105,6 +105,18 @@ std::uint64_t mul_hi_u64(std::uint64_t lhs, std::uint64_t rhs) {
     return high + (cross0 >> 32) + (cross1 >> 32) + (mid >> 32);
 }
 
+std::int32_t sat_s32(std::int64_t value) {
+    if (value > std::numeric_limits<std::int32_t>::max()) return std::numeric_limits<std::int32_t>::max();
+    if (value < std::numeric_limits<std::int32_t>::min()) return std::numeric_limits<std::int32_t>::min();
+    return static_cast<std::int32_t>(value);
+}
+
+std::int32_t signed_24(std::uint64_t value) {
+    auto bits = static_cast<std::uint32_t>(value) & 0x00ffffffu;
+    if (bits & 0x00800000u) bits |= 0xff000000u;
+    return static_cast<std::int32_t>(bits);
+}
+
 std::uint64_t mul_hi_s64(std::int64_t lhs, std::int64_t rhs) {
     auto unsigned_lhs = static_cast<std::uint64_t>(lhs);
     auto unsigned_rhs = static_cast<std::uint64_t>(rhs);
@@ -2117,6 +2129,54 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!start_text.empty() && start_text[0] == '%') inst.src.push_back(reg_id(start_text));
                 if (!len_text.empty() && len_text[0] == '%') inst.src.push_back(reg_id(len_text));
+            } else if (opcode == "mul24.lo.u32" || opcode == "mul24.hi.u32" ||
+                       opcode == "mul24.lo.s32" || opcode == "mul24.hi.s32" ||
+                       opcode == "mad24.lo.u32" || opcode == "mad24.hi.u32" ||
+                       opcode == "mad24.lo.s32" || opcode == "mad24.hi.s32" ||
+                       opcode == "mad24.lo.sat.s32" || opcode == "add.sat.s32" ||
+                       opcode == "sub.sat.s32" || opcode == "mad.lo.sat.s32") {
+                next(a); next(b); next(c);
+                std::string addend;
+                if (opcode.rfind("mad", 0) == 0) next(addend);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto lhs = operand(state[tid], b, tid, threads);
+                    auto rhs = operand(state[tid], c, tid, threads);
+                    auto add = addend.empty() ? 0 : operand(state[tid], addend, tid, threads);
+                    if (opcode == "add.sat.s32") {
+                        auto sum = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) +
+                                   static_cast<std::int32_t>(rhs);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(sat_s32(sum));
+                    } else if (opcode == "sub.sat.s32") {
+                        auto diff = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) -
+                                    static_cast<std::int32_t>(rhs);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(sat_s32(diff));
+                    } else if (opcode == "mad.lo.sat.s32") {
+                        auto product = static_cast<std::int64_t>(static_cast<std::int32_t>(lhs)) *
+                                       static_cast<std::int32_t>(rhs);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(
+                            sat_s32(product + static_cast<std::int32_t>(add)));
+                    } else if (opcode.find(".s32") != std::string::npos) {
+                        auto product = static_cast<std::int64_t>(signed_24(lhs)) * signed_24(rhs);
+                        if (opcode.find(".hi.") != std::string::npos) product >>= 16;
+                        else product = static_cast<std::int32_t>(product);
+                        if (opcode.rfind("mad24.", 0) == 0)
+                            product += static_cast<std::int32_t>(add);
+                        if (opcode == "mad24.lo.sat.s32") product = sat_s32(product);
+                        state[tid].reg[a] = static_cast<std::uint32_t>(static_cast<std::int32_t>(product));
+                    } else {
+                        auto product = static_cast<std::uint64_t>(lhs & 0x00ffffffu) * (rhs & 0x00ffffffu);
+                        std::uint32_t result = opcode.find(".hi.") != std::string::npos
+                                                   ? static_cast<std::uint32_t>(product >> 16)
+                                                   : static_cast<std::uint32_t>(product);
+                        if (opcode.rfind("mad24.", 0) == 0) result += static_cast<std::uint32_t>(add);
+                        state[tid].reg[a] = result;
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "mad.lo.u32" || opcode == "mad.lo.s32" || opcode == "mad.hi.u32" ||
                        opcode == "mad.hi.s32" || opcode == "min.u32" || opcode == "max.u32" ||
                        opcode == "min.s32" || opcode == "max.s32" || opcode == "rem.u32" || opcode == "rem.s32" ||
