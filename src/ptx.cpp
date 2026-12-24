@@ -4091,6 +4091,74 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
             } else if ((opcode.rfind("mma.sp.sync.aligned.", 0) == 0 ||
                         opcode.rfind("mma.sp::ordered_metadata.sync.aligned.", 0) == 0) &&
+                       opcode.find(".row.col.f32.") != std::string::npos &&
+                       opcode.find(".m16n8k64.") != std::string::npos &&
+                       opcode.find(".kind") == std::string::npos &&
+                       (opcode.find(".e4m3.") != std::string::npos || opcode.find(".e5m2.") != std::string::npos) &&
+                       opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0) {
+                if (active.size() != 32) throw std::runtime_error("mma requires a full warp");
+                std::string stem = opcode.substr(0, opcode.size() - 4);
+                auto bdot = stem.rfind('.');
+                std::string btype = bdot == std::string::npos ? "" : stem.substr(bdot + 1);
+                stem.resize(bdot == std::string::npos ? 0 : bdot);
+                auto adot = stem.rfind('.');
+                std::string atype = adot == std::string::npos ? "" : stem.substr(adot + 1);
+                if ((atype != "e4m3" && atype != "e5m2") || (btype != "e4m3" && btype != "e5m2"))
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::vector<std::string> dest, af, bf, cf;
+                parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
+                std::string meta, selector_text;
+                next(meta); next(selector_text);
+                if (number(selector_text) != 0) throw std::runtime_error("invalid sparse mma selector");
+                if (dest.size() != 4 || cf.size() != 4 || af.size() != 4 || bf.size() != 4)
+                    throw std::runtime_error("invalid mma fragment");
+                inst.kind = 'A';
+                for (const auto& reg : dest) inst.dest.push_back(reg_id(reg));
+                for (const auto& reg : af) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : bf) inst.src.push_back(reg_id(reg));
+                for (const auto& reg : cf) inst.src.push_back(reg_id(reg));
+                if (!meta.empty() && meta[0] == '%') inst.src.push_back(reg_id(meta));
+                unsigned base = active.front() - (active.front() % 32);
+                auto element = [&](unsigned lane, const std::string& reg, unsigned index, bool e5m2) {
+                    auto bits = static_cast<std::uint32_t>(state[base + lane].reg[reg]);
+                    return fp8_to_float(static_cast<std::uint8_t>((bits >> (8 * index)) & 0xffu), e5m2);
+                };
+                auto index_of = [&](unsigned group, unsigned row, unsigned chunk_col, unsigned which) {
+                    unsigned tid = group * 4 + (chunk_col >= 32 ? 2u : 0u) + (row >= 8 ? 1u : 0u);
+                    unsigned local = (chunk_col % 32) / 4;
+                    auto bits = static_cast<std::uint32_t>(state[base + tid].reg[meta]);
+                    return (bits >> (local * 4 + which * 2)) & 3u;
+                };
+                float a[16][64] = {};
+                float b[64][8] = {};
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 16; ++i) {
+                        unsigned row = (i < 4 || (i >= 8 && i < 12)) ? group : group + 8;
+                        unsigned first = tidg * 8 + (i >= 8 ? 32u : 0u);
+                        unsigned chunk_col = first + ((i & 3u) / 2u) * 4;
+                        unsigned column = chunk_col + index_of(group, row, chunk_col, i & 1u);
+                        a[row][column] = element(lane, af[i / 4], i & 3, atype == "e5m2");
+                    }
+                    for (unsigned i = 0; i < 16; ++i) {
+                        unsigned row = tidg * 4 + (i & 3) + (i / 4) * 16;
+                        b[row][group] = element(lane, bf[i / 4], i & 3, btype == "e5m2");
+                    }
+                }
+                for (unsigned lane = 0; lane < 32; ++lane) {
+                    unsigned group = lane >> 2;
+                    unsigned tidg = lane % 4;
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned row = i < 2 ? group : group + 8;
+                        unsigned col = tidg * 2 + (i & 1);
+                        float sum = bits_float(state[base + lane].reg[cf[i]]);
+                        for (unsigned k = 0; k < 64; ++k) sum = std::fma(a[row][k], b[k][col], sum);
+                        state[base + lane].reg[dest[i]] = float_bits(sum);
+                    }
+                }
+            } else if ((opcode.rfind("mma.sp.sync.aligned.", 0) == 0 ||
+                        opcode.rfind("mma.sp::ordered_metadata.sync.aligned.", 0) == 0) &&
                        opcode.find(".row.col.f32.tf32.tf32.f32") != std::string::npos) {
                 const bool wide = opcode.find(".m16n8k16.") != std::string::npos;
                 const bool narrow = opcode.find(".m16n8k8.") != std::string::npos;

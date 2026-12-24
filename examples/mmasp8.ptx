@@ -1,0 +1,92 @@
+.version 8.7
+.target sm_89
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x2000 0x42800000
+// gpusim.expect 0x2004 0x43300000
+// gpusim.expect 0x2008 0x42800000
+// gpusim.expect 0x200c 0x43300000
+// gpusim.expect 0x2010 0x42800000
+// gpusim.expect 0x2014 0x43300000
+
+.visible .entry sparse_fp8_mma()
+{
+    .reg .u32 %tid, %tig;
+    .reg .b32 %ra<4>, %rb<4>, %rd<4>, %re;
+    .reg .f32 %f<4>;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    and.b32 %tig, %tid, 3;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+
+    // A is e4m3 1.0. B repeats 1, 2, 4, 8 in every group of four rows.
+    mov.b32 %ra0, 0x38383838;
+    mov.b32 %ra1, 0x38383838;
+    mov.b32 %ra2, 0x38383838;
+    mov.b32 %ra3, 0x38383838;
+    mov.b32 %rb0, 0x50484038;
+    mov.b32 %rb1, 0x50484038;
+    mov.b32 %rb2, 0x50484038;
+    mov.b32 %rb3, 0x50484038;
+
+    // Columns 0-31: thread 0 keeps indices 0 and 1, thread 1 keeps indices 2 and 3.
+    // Columns 32-63: thread 2 keeps indices 0 and 2, thread 3 keeps indices 1 and 3.
+    mov.b32 %re, 0;
+    setp.eq.u32 %p2, %tig, 0;
+    @%p2 mov.b32 %re, 0x44444444;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0xeeeeeeee;
+    setp.eq.u32 %p2, %tig, 2;
+    @%p2 mov.b32 %re, 0x88888888;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0xdddddddd;
+    mma.sp.sync.aligned.m16n8k64.row.col.f32.e4m3.e4m3.f32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%f0, %f1, %f2, %f3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra MIXED;
+    // Row 0 kept B values sum to 64. Row 8 kept B values sum to 176.
+    mov.u64 %rdst, 0x2000;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2004;
+    st.global.f32 [%rdst], %rd2;
+
+MIXED:
+    // Same sparsity, with e5m2 ones in A and e4m3 B.
+    mov.b32 %ra0, 0x3c3c3c3c;
+    mov.b32 %ra1, 0x3c3c3c3c;
+    mov.b32 %ra2, 0x3c3c3c3c;
+    mov.b32 %ra3, 0x3c3c3c3c;
+    mma.sp.sync.aligned.m16n8k64.row.col.f32.e5m2.e4m3.f32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%f0, %f1, %f2, %f3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra PACKED;
+    mov.u64 %rdst, 0x2008;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x200c;
+    st.global.f32 [%rdst], %rd2;
+
+PACKED:
+    // A repeats e4m3 1, 2, 4, 8 in every group of four columns. B is 1.0.
+    // Packed A stores only the kept columns, so each register follows the metadata.
+    mov.b32 %ra0, 0x40384038;
+    mov.b32 %ra1, 0x50485048;
+    mov.b32 %ra2, 0x48384838;
+    mov.b32 %ra3, 0x50405040;
+    mov.b32 %rb0, 0x38383838;
+    mov.b32 %rb1, 0x38383838;
+    mov.b32 %rb2, 0x38383838;
+    mov.b32 %rb3, 0x38383838;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k64.row.col.f32.e4m3.e4m3.f32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1, %rb2, %rb3}, {%f0, %f1, %f2, %f3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // Row 0 kept A values sum to 64. Row 8 kept A values sum to 176.
+    mov.u64 %rdst, 0x2010;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2014;
+    st.global.f32 [%rdst], %rd2;
+DONE:
+    exit;
+}
