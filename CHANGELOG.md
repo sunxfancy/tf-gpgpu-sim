@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
 - Move PTX operand parsing and numeric conversion out of `ptx.cpp` into `ptx_support.cpp`.
 - Move `mma.sync` and `mma.sp` execution out of `run_ptx` into `ptx_mma.cpp`.
+- Move `wmma.load`, `wmma.store`, and `wmma.mma` execution out of `run_ptx` into `ptx_wmma.cpp`.
 - Keep grouped-trace instruction fields and print them with `--dump`.
 - Stall grouped-trace issue on register dependencies with a scoreboard.
 - Coalesce grouped-trace memory addresses into 128-byte transactions.
