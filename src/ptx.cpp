@@ -1591,14 +1591,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     if (unpack) {
                         auto bits = operand(state[tid], b, tid, threads);
-                        if (pack_dest.size() < 2) throw std::runtime_error("invalid PTX mov operand");
-                        if (pack_dest[0] != "_") state[tid].reg[pack_dest[0]] = bits & 0xffffffffu;
-                        if (pack_dest[1] != "_") state[tid].reg[pack_dest[1]] = bits >> 32;
+                        if (pack_dest.size() == 4) {
+                            for (unsigned lane = 0; lane < 4; ++lane)
+                                if (pack_dest[lane] != "_")
+                                    state[tid].reg[pack_dest[lane]] = (bits >> (16 * lane)) & 0xffffu;
+                        } else if (pack_dest.size() == 2) {
+                            if (pack_dest[0] != "_") state[tid].reg[pack_dest[0]] = bits & 0xffffffffu;
+                            if (pack_dest[1] != "_") state[tid].reg[pack_dest[1]] = bits >> 32;
+                        } else {
+                            throw std::runtime_error("invalid PTX mov operand");
+                        }
                     } else if (pack) {
-                        if (pack_src.size() < 2) throw std::runtime_error("invalid PTX mov operand");
-                        auto low = operand(state[tid], pack_src[0], tid, threads) & 0xffffffffu;
-                        auto high = operand(state[tid], pack_src[1], tid, threads) & 0xffffffffu;
-                        state[tid].reg[a] = low | (high << 32);
+                        if (pack_src.size() != 2 && pack_src.size() != 4) throw std::runtime_error("invalid PTX mov operand");
+                        const unsigned width = pack_src.size() == 4 ? 16u : 32u;
+                        const std::uint64_t mask = width == 16 ? 0xffffu : 0xffffffffu;
+                        std::uint64_t packed = 0;
+                        for (unsigned lane = 0; lane < pack_src.size(); ++lane)
+                            packed |= (operand(state[tid], pack_src[lane], tid, threads) & mask) << (width * lane);
+                        state[tid].reg[a] = packed;
                     } else {
                         state[tid].reg[a] = opcode == "mov.f32" ? float_bits(float_operand(state[tid], b, tid, threads))
                                                                 : operand(state[tid], b, tid, threads);
@@ -4173,7 +4183,53 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "cvt.s16.u32" || opcode == "cvt.u32.u16" || opcode == "cvt.s32.s16" ||
                        opcode == "cvt.u32.s16" || opcode == "cvt.s32.u16" || opcode == "cvt.u16.u64" ||
                        opcode == "cvt.s64.s16") {
-                next(a); next(b);
+                next(a);
+                if (opcode == "mov.b16" && !a.empty() && a.front() == '{') {
+                    std::string joined = a;
+                    while (joined.find('}') == std::string::npos) {
+                        std::string more;
+                        next(more);
+                        joined += " " + more;
+                    }
+                    for (char& ch : joined) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
+                    std::istringstream parts(joined);
+                    std::vector<std::string> pack_dest;
+                    std::string item;
+                    while (parts >> item) pack_dest.push_back(item);
+                    next(b);
+                    if (pack_dest.size() != 2) throw std::runtime_error("invalid PTX mov operand");
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto bits = static_cast<std::uint16_t>(operand(state[tid], b, tid, threads));
+                        if (pack_dest[0] != "_") state[tid].reg[pack_dest[0]] = bits & 0xffu;
+                        if (pack_dest[1] != "_") state[tid].reg[pack_dest[1]] = bits >> 8;
+                    }
+                    for (const auto& dest : pack_dest) if (dest != "_") inst.dest.push_back(reg_id(dest));
+                    if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                } else {
+                next(b);
+                if (opcode == "mov.b16" && !b.empty() && b.front() == '{') {
+                    std::string joined = b;
+                    while (joined.find('}') == std::string::npos) {
+                        std::string more;
+                        next(more);
+                        joined += " " + more;
+                    }
+                    for (char& ch : joined) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
+                    std::istringstream parts(joined);
+                    std::vector<std::string> pack_src;
+                    std::string item;
+                    while (parts >> item) pack_src.push_back(item);
+                    if (pack_src.size() != 2) throw std::runtime_error("invalid PTX mov operand");
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto low = operand(state[tid], pack_src[0], tid, threads) & 0xffu;
+                        auto high = operand(state[tid], pack_src[1], tid, threads) & 0xffu;
+                        state[tid].reg[a] = static_cast<std::uint16_t>(low | (high << 8));
+                    }
+                    inst.dest = {reg_id(a)};
+                    for (const auto& src : pack_src) if (!src.empty() && src[0] == '%') inst.src.push_back(reg_id(src));
+                } else {
                 const bool unary = opcode == "mov.b16" || opcode == "mov.u16" || opcode == "mov.s16" ||
                                    opcode == "not.b16" || opcode == "neg.s16" || opcode == "abs.s16" ||
                                    opcode.rfind("cvt.", 0) == 0;
@@ -4249,6 +4305,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+                }
+                }
             } else if (opcode == "mov.b32") {
                 std::vector<std::string> pack_dest, pack_src;
                 bool unpack = false, pack = false;
@@ -4286,14 +4344,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     if (unpack) {
                         auto bits = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                        if (pack_dest.size() < 2) throw std::runtime_error("invalid PTX mov operand");
-                        if (pack_dest[0] != "_") state[tid].reg[pack_dest[0]] = bits & 0xffffu;
-                        if (pack_dest[1] != "_") state[tid].reg[pack_dest[1]] = bits >> 16;
+                        if (pack_dest.size() == 4) {
+                            for (unsigned lane = 0; lane < 4; ++lane)
+                                if (pack_dest[lane] != "_")
+                                    state[tid].reg[pack_dest[lane]] = (bits >> (8 * lane)) & 0xffu;
+                        } else if (pack_dest.size() == 2) {
+                            if (pack_dest[0] != "_") state[tid].reg[pack_dest[0]] = bits & 0xffffu;
+                            if (pack_dest[1] != "_") state[tid].reg[pack_dest[1]] = bits >> 16;
+                        } else {
+                            throw std::runtime_error("invalid PTX mov operand");
+                        }
                     } else if (pack) {
-                        if (pack_src.size() < 2) throw std::runtime_error("invalid PTX mov operand");
-                        auto low = operand(state[tid], pack_src[0], tid, threads) & 0xffffu;
-                        auto high = operand(state[tid], pack_src[1], tid, threads) & 0xffffu;
-                        state[tid].reg[a] = static_cast<std::uint32_t>(low | (high << 16));
+                        if (pack_src.size() != 2 && pack_src.size() != 4) throw std::runtime_error("invalid PTX mov operand");
+                        const unsigned width = pack_src.size() == 4 ? 8u : 16u;
+                        const std::uint32_t mask = width == 8 ? 0xffu : 0xffffu;
+                        std::uint32_t packed = 0;
+                        for (unsigned lane = 0; lane < pack_src.size(); ++lane)
+                            packed |= static_cast<std::uint32_t>(operand(state[tid], pack_src[lane], tid, threads) & mask) << (width * lane);
+                        state[tid].reg[a] = packed;
                     } else {
                         state[tid].reg[a] = operand(state[tid], b, tid, threads);
                     }
