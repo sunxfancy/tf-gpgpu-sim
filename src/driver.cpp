@@ -95,6 +95,7 @@ struct RegisteredTexture {
     int norm = 0;
 };
 std::unordered_map<const void*, RegisteredTexture> registered_textures;
+std::unordered_map<const void*, TextureBind> runtime_binds;
 std::unordered_set<void*> registered_host;
 struct Mipmap {
     std::vector<CUarray> levels;
@@ -127,8 +128,70 @@ unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
     return static_cast<unsigned>(bits / 8);
 }
 
+bool fill_texture(PtxTexture& out, const TextureBind& bind, const void* texref, unsigned long long texobject) {
+    out = PtxTexture{};
+    out.sampler = true;
+    if (texobject && texobjects.count(texobject)) {
+        const auto& desc = texobjects[texobject].texture;
+        out.filter = desc.filterMode;
+        out.flags = desc.flags;
+        for (unsigned i = 0; i < 3; ++i) out.address[i] = desc.addressMode[i];
+        for (unsigned i = 0; i < 4; ++i) out.border[i] = desc.borderColor[i];
+    } else if (texref && texattrs.count(const_cast<void*>(texref))) {
+        const auto& attr = texattrs[const_cast<void*>(texref)];
+        out.filter = attr.filter;
+        out.flags = attr.flags;
+        for (unsigned i = 0; i < 3; ++i) out.address[i] = attr.address_mode[i];
+        for (unsigned i = 0; i < 4; ++i) out.border[i] = attr.border[i];
+    }
+    if (!bind.elem) return false;
+    const std::uint8_t* source = nullptr;
+    std::vector<std::uint8_t> linear;
+    std::size_t bytes = bind.bytes;
+    if (bind.from_array) {
+        if (!arrays.count(bind.array)) return false;
+        auto* stored = static_cast<CudaArray*>(bind.array);
+        source = stored->bytes.data();
+        bytes = stored->bytes.size();
+        out.width = static_cast<unsigned>(stored->width);
+        out.height = static_cast<unsigned>(stored->height);
+    } else {
+        std::size_t row = bind.width * bind.elem;
+        if (bind.pitch && bind.height && row) {
+            linear.resize(row * bind.height);
+            for (std::size_t y = 0; y < bind.height; ++y) {
+                for (std::size_t i = 0; i < row; ++i) {
+                    auto found = memory.global.find(bind.address + y * bind.pitch + i);
+                    linear[y * row + i] = found == memory.global.end() ? 0 : found->second;
+                }
+            }
+            bytes = linear.size();
+            out.width = static_cast<unsigned>(bind.width);
+            out.height = static_cast<unsigned>(bind.height);
+        } else {
+            linear.resize(bytes);
+            for (std::size_t i = 0; i < bytes; ++i) {
+                auto found = memory.global.find(bind.address + i);
+                linear[i] = found == memory.global.end() ? 0 : found->second;
+            }
+            out.width = static_cast<unsigned>(bytes / bind.elem);
+            out.height = 1;
+        }
+        source = linear.data();
+    }
+    std::size_t count = bytes / bind.elem;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint64_t value = 0;
+        for (unsigned byte = 0; byte < bind.elem && byte < 8; ++byte)
+            value |= static_cast<std::uint64_t>(source[i * bind.elem + byte]) << (8 * byte);
+        out.texels[i] = value;
+    }
+    return true;
+}
+
 void refresh_texture() {
     memory.texture.clear();
+    memory.textures.clear();
     memory.texture_bound = texture_bound;
     memory.tex_sampler = texture_bound;
     memory.tex_filter = 0;
@@ -150,47 +213,19 @@ void refresh_texture() {
     }
     memory.tex_width = 0;
     memory.tex_height = 0;
-    if (!texture_bound || !texture_bind.elem) return;
-    const std::uint8_t* source = nullptr;
-    std::vector<std::uint8_t> linear;
-    std::size_t bytes = texture_bind.bytes;
-    if (texture_bind.from_array) {
-        if (!arrays.count(texture_bind.array)) return;
-        auto* stored = static_cast<CudaArray*>(texture_bind.array);
-        source = stored->bytes.data();
-        bytes = stored->bytes.size();
-        memory.tex_width = static_cast<unsigned>(stored->width);
-        memory.tex_height = static_cast<unsigned>(stored->height);
-    } else {
-        std::size_t row = texture_bind.width * texture_bind.elem;
-        if (texture_bind.pitch && texture_bind.height && row) {
-            linear.resize(row * texture_bind.height);
-            for (std::size_t y = 0; y < texture_bind.height; ++y) {
-                for (std::size_t i = 0; i < row; ++i) {
-                    auto found = memory.global.find(texture_bind.address + y * texture_bind.pitch + i);
-                    linear[y * row + i] = found == memory.global.end() ? 0 : found->second;
-                }
-            }
-            bytes = linear.size();
-            memory.tex_width = static_cast<unsigned>(texture_bind.width);
-            memory.tex_height = static_cast<unsigned>(texture_bind.height);
-        } else {
-            linear.resize(bytes);
-            for (std::size_t i = 0; i < bytes; ++i) {
-                auto found = memory.global.find(texture_bind.address + i);
-                linear[i] = found == memory.global.end() ? 0 : found->second;
-            }
-            memory.tex_width = static_cast<unsigned>(bytes / texture_bind.elem);
-            memory.tex_height = 1;
+    if (texture_bound && texture_bind.elem) {
+        PtxTexture current;
+        if (fill_texture(current, texture_bind, bound_texref, bound_texobject)) {
+            memory.texture = current.texels;
+            memory.tex_width = current.width;
+            memory.tex_height = current.height;
         }
-        source = linear.data();
     }
-    std::size_t count = bytes / texture_bind.elem;
-    for (std::size_t i = 0; i < count; ++i) {
-        std::uint64_t value = 0;
-        for (unsigned byte = 0; byte < texture_bind.elem && byte < 8; ++byte)
-            value |= static_cast<std::uint64_t>(source[i * texture_bind.elem + byte]) << (8 * byte);
-        memory.texture[i] = value;
+    for (const auto& item : registered_textures) {
+        auto bound = runtime_binds.find(item.first);
+        if (bound == runtime_binds.end()) continue;
+        PtxTexture named;
+        if (fill_texture(named, bound->second, item.first, 0)) memory.textures[item.second.name] = std::move(named);
     }
 }
 
@@ -2222,8 +2257,10 @@ cudaError_t cudaDeviceReset() {
     links.clear();
     launch_stack.clear();
     registered_textures.clear();
+    runtime_binds.clear();
     memory.global.clear();
     memory.texture.clear();
+    memory.textures.clear();
     memory.texture_bound = false;
     memory.tex_width = 0;
     memory.tex_height = 0;
@@ -2344,6 +2381,7 @@ cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void*
     texture_bound = true;
     bound_texref = texref;
     bound_texobject = 0;
+    runtime_binds[texref] = texture_bind;
     auto registered = registered_textures.find(texref);
     if (registered != registered_textures.end() && registered->second.norm)
         texattrs[const_cast<void*>(texref)].flags |= 2u;
@@ -2361,6 +2399,7 @@ cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const 
     texture_bound = true;
     bound_texref = texref;
     bound_texobject = 0;
+    runtime_binds[texref] = texture_bind;
     auto registered = registered_textures.find(texref);
     if (registered != registered_textures.end() && registered->second.norm)
         texattrs[const_cast<void*>(texref)].flags |= 2u;
@@ -2369,6 +2408,7 @@ cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const 
 
 cudaError_t cudaUnbindTexture(const void* texref) {
     if (!texref) return remember(cudaErrorInvalidValue);
+    runtime_binds.erase(texref);
     texture_bound = false;
     bound_texref = nullptr;
     bound_texobject = 0;

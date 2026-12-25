@@ -18,12 +18,25 @@ struct PtxGlobal {
     std::vector<std::uint64_t> init;
 };
 
+// One bound texture, kept under the name the kernel uses to fetch it.
+struct PtxTexture {
+    std::unordered_map<std::uint64_t, std::uint64_t> texels;
+    unsigned width = 0;
+    unsigned height = 0;
+    bool sampler = false;
+    unsigned filter = 0;
+    unsigned flags = 0;
+    unsigned address[3] = {0, 0, 0};
+    float border[4] = {};
+};
+
 // Device memory that survives across kernel launches.
 struct PtxMemory {
     std::unordered_map<std::uint64_t, std::uint8_t> global;
     std::unordered_map<std::string, std::uint64_t> symbol;
     std::uint64_t symbol_next = 0;
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
+    std::unordered_map<std::string, PtxTexture> textures;
     unsigned tex_width = 0;
     unsigned tex_height = 0;
     bool texture_bound = false;
