@@ -1438,6 +1438,46 @@ int main(int argc, char** argv) {
             return 1;
         }
         }
+        {
+        const char* const_ptx =
+            ".version 6.4\n.target sm_50\n.address_size 64\n"
+            ".const .align 4 .u32 ctab[2];\n"
+            ".visible .entry constsym(.param .u64 out)\n{\n"
+            ".reg .u32 %r<3>;\n.reg .u64 %rd<3>;\n"
+            "ld.param.u64 %rd1, [out];\n"
+            "cvta.to.global.u64 %rd2, %rd1;\n"
+            "ld.const.u32 %r1, [ctab];\n"
+            "ld.const.u32 %r2, [ctab+4];\n"
+            "st.global.u32 [%rd2], %r1;\n"
+            "add.u64 %rd2, %rd2, 4;\n"
+            "st.global.u32 [%rd2], %r2;\n"
+            "exit;\n}\n";
+        void** const_fatbin = __cudaRegisterFatBinary(const_cast<char*>(const_ptx));
+        static char const_host;
+        static char const_symbol;
+        __cudaRegisterFunction(const_fatbin, &const_host, const_cast<char*>("constsym"), "constsym",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        __cudaRegisterVar(const_fatbin, &const_symbol, &const_symbol, "ctab", 0, 8, 1, 0);
+        std::uint32_t written[2] = {5, 9};
+        check(cudaMemcpyToSymbol(&const_symbol, written, sizeof(written), 0, cudaMemcpyHostToDevice),
+              "cudaMemcpyToSymbol");
+        std::uint32_t read_back[2] = {};
+        check(cudaMemcpyFromSymbol(read_back, &const_symbol, sizeof(read_back), 0, cudaMemcpyDeviceToHost),
+              "cudaMemcpyFromSymbol");
+        void* const_out = nullptr;
+        check(cudaMalloc(&const_out, 8), "cudaMalloc");
+        auto const_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(const_out));
+        void* const_params[1] = {&const_address};
+        check(cudaLaunchKernel(&const_host, dim3(1), dim3(1), const_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t const_values[2] = {};
+        check(cudaMemcpy(const_values, const_out, sizeof(const_values), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(const_out), "cudaFree");
+        __cudaUnregisterFatBinary(const_fatbin);
+        if (read_back[0] != 5 || read_back[1] != 9 || const_values[0] != 5 || const_values[1] != 9) {
+            std::cerr << "constant symbol mismatch\n";
+            return 1;
+        }
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

@@ -358,6 +358,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     ++index;
                 }
             }
+            if (const_decl && launch) {
+                auto copied = launch->constants.find(name);
+                if (copied != launch->constants.end()) {
+                    if (copied->second.size() > bytes) throw std::runtime_error("PTX constant copy is too large");
+                    for (std::size_t i = 0; i < copied->second.size(); ++i)
+                        constant[symbols[name] + i] = copied->second[i];
+                }
+            }
         } else if (line.find(".func") != std::string::npos || line.find(".entry") != std::string::npos) {
             std::string name = line;
             auto paren = name.rfind('(');

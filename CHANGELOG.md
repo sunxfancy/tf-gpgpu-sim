@@ -234,6 +234,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Copy registered constant symbols into the kernel so `ld.const` reads values written by `cudaMemcpyToSymbol`.
 - Execute uniform straight-line kernels as a TensorFlow thread wave, and keep the interpreter for every other kernel.
 - Keep each bound texture under its registered name so one kernel can fetch more than one texture.
 - Pack and unpack `mov.b16`, and pack or unpack four narrow registers with `mov.b32` and `mov.b64`.
