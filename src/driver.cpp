@@ -1366,6 +1366,22 @@ CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, CUfunction
     return CUDA_SUCCESS;
 }
 
+struct RegisteredVar {
+    std::string path;
+    std::string name;
+    std::size_t bytes = 0;
+    bool constant = false;
+    std::vector<std::uint8_t> data;
+};
+std::unordered_map<const void*, RegisteredVar> variables;
+
+void fill_launch_constants(PtxLaunch& launch, const std::string& path) {
+    for (const auto& item : variables) {
+        if (!item.second.constant || item.second.path != path) continue;
+        launch.constants[item.second.name] = item.second.data;
+    }
+}
+
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
                         unsigned block_x, unsigned block_y, unsigned block_z,
@@ -1382,6 +1398,7 @@ CUresult cuLaunchKernel(CUfunction function,
         launch.entry = found->second.name;
         for (const auto& symbol : found->second.module->globals)
             launch.globals[symbol.first] = symbol.second.address;
+        fill_launch_constants(launch, found->second.module->path);
         launch.set_threads = true;
         launch.set_grid = true;
         launch.grid[0] = grid_x;
@@ -1972,12 +1989,6 @@ struct Registered {
 };
 std::unordered_map<void**, std::string> fatbins;
 std::unordered_map<const void*, Registered> kernels;
-struct RegisteredVar {
-    std::string path;
-    std::string name;
-    std::size_t bytes = 0;
-};
-std::unordered_map<const void*, RegisteredVar> variables;
 std::unordered_map<std::string, CUmodule> loaded_modules;
 std::unordered_map<void**, std::string> owned_images;
 
@@ -2044,10 +2055,13 @@ void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* de
 }
 
 void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char*, const char* deviceName,
-                       int, std::size_t size, int, int global) {
+                       int, std::size_t size, int constant, int global) {
     auto found = fatbins.find(fatCubinHandle);
-    if (found == fatbins.end() || !hostVar || !deviceName || !global || !size) return;
-    variables[hostVar] = RegisteredVar{found->second, deviceName, size};
+    if (found == fatbins.end() || !hostVar || !deviceName || !size) return;
+    if (!global && !constant) return;
+    RegisteredVar stored{found->second, deviceName, size, constant != 0 && global == 0, {}};
+    if (stored.constant) stored.data.assign(size, 0);
+    variables[hostVar] = std::move(stored);
 }
 
 void __cudaRegisterFatBinaryEnd(void** fatCubinHandle) {
@@ -2140,6 +2154,13 @@ cudaError_t cudaGetSymbolSize(std::size_t* size, const void* symbol) {
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset, cudaMemcpyKind kind) {
     if (!src || kind != cudaMemcpyHostToDevice) return remember(cudaErrorInvalidValue);
+    auto constant = variables.find(symbol);
+    if (constant != variables.end() && constant->second.constant) {
+        if (!bytes || offset > constant->second.bytes || bytes > constant->second.bytes - offset)
+            return remember(cudaErrorInvalidValue);
+        std::memcpy(constant->second.data.data() + offset, src, bytes);
+        return cudaSuccess;
+    }
     CUdeviceptr address = 0;
     if (symbol_range(symbol, offset, bytes, address) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
     return remember(cuMemcpyHtoD(address, src, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
@@ -2148,6 +2169,13 @@ cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t 
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
                                  std::size_t offset, cudaMemcpyKind kind) {
     if (!dst || kind != cudaMemcpyDeviceToHost) return remember(cudaErrorInvalidValue);
+    auto constant = variables.find(symbol);
+    if (constant != variables.end() && constant->second.constant) {
+        if (!bytes || offset > constant->second.bytes || bytes > constant->second.bytes - offset)
+            return remember(cudaErrorInvalidValue);
+        std::memcpy(dst, constant->second.data.data() + offset, bytes);
+        return cudaSuccess;
+    }
     CUdeviceptr address = 0;
     if (symbol_range(symbol, offset, bytes, address) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
     return remember(cuMemcpyDtoH(dst, address, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
