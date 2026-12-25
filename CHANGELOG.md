@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Parse several PTX statements on one line, including brace scopes written on that line. A `.reg` declaration inside a scope is a different register from the same name outside it. `examples/ptxsplit.ptx` reports `cycles=52 issued=8 warps=1`.
 - Give each PTX call its own register set, matching GPGPU-Sim. A callee write no longer changes the caller's registers. `examples/callreg.ptx` reports `cycles=51 issued=8 warps=1`.
 - Pass `.reg` parameters and return values on `call`.
 - Execute `.extern .shared` dynamic shared memory. The launch shared-memory size sets the region, and `%dynamic_smem_size` returns that size. `examples/dynshared.ptx` reports `cycles=59 issued=18 warps=1`.
