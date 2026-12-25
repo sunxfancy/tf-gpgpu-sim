@@ -4,6 +4,7 @@
 #include "driver.hpp"
 #include "ptx.hpp"
 #include "sim.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -61,6 +62,7 @@ struct TextureBind {
     unsigned elem = 4;
     std::size_t width = 0;
     std::size_t height = 1;
+    std::size_t pitch = 0;
 };
 TextureBind texture_bind;
 bool texture_bound = false;
@@ -74,9 +76,25 @@ struct TexAttr {
     unsigned format = 3;
     int channels = 1;
     unsigned anisotropy = 1;
+    unsigned mip_filter = 0;
+    float mip_bias = 0;
+    float mip_min = 0;
+    float mip_max = 0;
+    float border[4] = {};
 };
 std::unordered_map<void*, TexAttr> texattrs;
 std::unordered_set<void*> registered_host;
+struct Mipmap {
+    std::vector<CUarray> levels;
+    CUDA_ARRAY3D_DESCRIPTOR desc{};
+};
+std::unordered_map<void*, Mipmap> mipmaps;
+std::unordered_set<void*> mip_levels;
+struct TexObject {
+    CUDA_RESOURCE_DESC resource{};
+    CUDA_TEXTURE_DESC texture{};
+};
+std::unordered_map<unsigned long long, TexObject> texobjects;
 
 unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
     if (!desc) return 4;
@@ -102,14 +120,28 @@ void refresh_texture() {
         memory.tex_width = static_cast<unsigned>(stored->width);
         memory.tex_height = static_cast<unsigned>(stored->height);
     } else {
-        linear.resize(bytes);
-        for (std::size_t i = 0; i < bytes; ++i) {
-            auto found = memory.global.find(texture_bind.address + i);
-            linear[i] = found == memory.global.end() ? 0 : found->second;
+        std::size_t row = texture_bind.width * texture_bind.elem;
+        if (texture_bind.pitch && texture_bind.height && row) {
+            linear.resize(row * texture_bind.height);
+            for (std::size_t y = 0; y < texture_bind.height; ++y) {
+                for (std::size_t i = 0; i < row; ++i) {
+                    auto found = memory.global.find(texture_bind.address + y * texture_bind.pitch + i);
+                    linear[y * row + i] = found == memory.global.end() ? 0 : found->second;
+                }
+            }
+            bytes = linear.size();
+            memory.tex_width = static_cast<unsigned>(texture_bind.width);
+            memory.tex_height = static_cast<unsigned>(texture_bind.height);
+        } else {
+            linear.resize(bytes);
+            for (std::size_t i = 0; i < bytes; ++i) {
+                auto found = memory.global.find(texture_bind.address + i);
+                linear[i] = found == memory.global.end() ? 0 : found->second;
+            }
+            memory.tex_width = static_cast<unsigned>(bytes / texture_bind.elem);
+            memory.tex_height = 1;
         }
         source = linear.data();
-        memory.tex_width = static_cast<unsigned>(bytes / texture_bind.elem);
-        memory.tex_height = 1;
     }
     std::size_t count = bytes / texture_bind.elem;
     for (std::size_t i = 0; i < count; ++i) {
@@ -2018,6 +2050,10 @@ cudaError_t cudaDeviceReset() {
     texrefs.clear();
     texattrs.clear();
     registered_host.clear();
+    for (auto& item : mipmaps) delete static_cast<Mipmap*>(item.first);
+    mipmaps.clear();
+    mip_levels.clear();
+    texobjects.clear();
     texture_bound = false;
     texture_bind = TextureBind{};
     surface_bound = false;
@@ -2051,7 +2087,7 @@ cudaError_t cudaMallocArray(cudaArray_t* array, const cudaChannelFormatDesc* des
 
 cudaError_t cudaFreeArray(cudaArray_t array) {
     auto found = arrays.find(array);
-    if (found == arrays.end()) return remember(cudaErrorInvalidValue);
+    if (found == arrays.end() || mip_levels.count(array)) return remember(cudaErrorInvalidValue);
     if (texture_bound && texture_bind.from_array && texture_bind.array == array) texture_bound = false;
     if (surface_bound && surface_array == array) {
         surface_bound = false;
@@ -2527,4 +2563,214 @@ cudaError_t cudaGetTextureAlignmentOffset(std::size_t* offset, const void* texre
     if (!offset || !texref) return remember(cudaErrorInvalidValue);
     *offset = 0;
     return cudaSuccess;
+}
+
+std::size_t mip_extent(std::size_t base, unsigned level) {
+    if (!base) return 0;
+    std::size_t value = base >> level;
+    return value ? value : 1;
+}
+
+unsigned mip_limit(const CUDA_ARRAY3D_DESCRIPTOR& desc) {
+    std::size_t extent = std::max(desc.Width, std::max(desc.Height, desc.Depth));
+    unsigned levels = 1;
+    while (extent > 1) {
+        extent >>= 1;
+        ++levels;
+    }
+    return levels;
+}
+
+CUresult cuMipmappedArrayCreate(CUmipmappedArray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc, unsigned levels) {
+    if (!array || !desc || !desc->Width || !context_created) return CUDA_ERROR_INVALID_VALUE;
+    unsigned limit = mip_limit(*desc);
+    if (!levels) levels = 1;
+    if (levels > limit) levels = limit;
+    auto* handle = new Mipmap;
+    handle->desc = *desc;
+    for (unsigned level = 0; level < levels; ++level) {
+        CUDA_ARRAY3D_DESCRIPTOR level_desc = *desc;
+        level_desc.Width = mip_extent(desc->Width, level);
+        level_desc.Height = mip_extent(desc->Height, level);
+        level_desc.Depth = mip_extent(desc->Depth, level);
+        CUarray created = nullptr;
+        if (cuArray3DCreate(&created, &level_desc) != CUDA_SUCCESS) {
+            for (CUarray existing : handle->levels) {
+                mip_levels.erase(existing);
+                cudaFreeArray(existing);
+            }
+            delete handle;
+            return CUDA_ERROR_INVALID_VALUE;
+        }
+        mip_levels.insert(created);
+        handle->levels.push_back(created);
+    }
+    mipmaps[handle] = Mipmap{};
+    *array = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMipmappedArrayGetLevel(CUarray* level, CUmipmappedArray array, unsigned index) {
+    auto found = mipmaps.find(array);
+    if (!level || found == mipmaps.end()) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<Mipmap*>(array);
+    if (index >= stored->levels.size()) return CUDA_ERROR_INVALID_VALUE;
+    *level = stored->levels[index];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMipmappedArrayDestroy(CUmipmappedArray array) {
+    auto found = mipmaps.find(array);
+    if (found == mipmaps.end()) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<Mipmap*>(array);
+    for (CUarray level : stored->levels) {
+        mip_levels.erase(level);
+        cudaFreeArray(level);
+    }
+    mipmaps.erase(found);
+    delete stored;
+    return CUDA_SUCCESS;
+}
+
+bool bind_texture_resource(const CUDA_RESOURCE_DESC& resource) {
+    if (resource.resType == CU_RESOURCE_TYPE_ARRAY) {
+        if (!arrays.count(resource.res.array.hArray)) return false;
+        auto* stored = static_cast<CudaArray*>(resource.res.array.hArray);
+        texture_bind = TextureBind{true, resource.res.array.hArray, 0, stored->bytes.size(), stored->elem,
+                                   stored->width, stored->height, 0};
+        texture_bound = true;
+        return true;
+    }
+    if (resource.resType == CU_RESOURCE_TYPE_MIPMAPPED_ARRAY) {
+        CUarray level = nullptr;
+        if (cuMipmappedArrayGetLevel(&level, resource.res.mipmap.hMipmappedArray, 0) != CUDA_SUCCESS) return false;
+        CUDA_RESOURCE_DESC array_desc{};
+        array_desc.resType = CU_RESOURCE_TYPE_ARRAY;
+        array_desc.res.array.hArray = level;
+        return bind_texture_resource(array_desc);
+    }
+    if (resource.resType == CU_RESOURCE_TYPE_LINEAR) {
+        unsigned elem = array_elem_bytes(resource.res.linear.format, resource.res.linear.numChannels);
+        if (!elem || !resource.res.linear.sizeInBytes || resource.res.linear.sizeInBytes % elem) return false;
+        try {
+            require_range(resource.res.linear.devPtr, resource.res.linear.sizeInBytes);
+        } catch (const std::exception&) {
+            return false;
+        }
+        texture_bind = TextureBind{false, nullptr, resource.res.linear.devPtr, resource.res.linear.sizeInBytes, elem,
+                                   resource.res.linear.sizeInBytes / elem, 1, 0};
+        texture_bound = true;
+        return true;
+    }
+    if (resource.resType == CU_RESOURCE_TYPE_PITCH2D) {
+        unsigned elem = array_elem_bytes(resource.res.pitch2D.format, resource.res.pitch2D.numChannels);
+        std::size_t row = resource.res.pitch2D.width * elem;
+        if (!elem || !resource.res.pitch2D.width || !resource.res.pitch2D.height ||
+            resource.res.pitch2D.pitchInBytes < row)
+            return false;
+        try {
+            require_range(resource.res.pitch2D.devPtr,
+                          (resource.res.pitch2D.height - 1) * resource.res.pitch2D.pitchInBytes + row);
+        } catch (const std::exception&) {
+            return false;
+        }
+        texture_bind = TextureBind{false, nullptr, resource.res.pitch2D.devPtr,
+                                   resource.res.pitch2D.pitchInBytes * resource.res.pitch2D.height, elem,
+                                   resource.res.pitch2D.width, resource.res.pitch2D.height,
+                                   resource.res.pitch2D.pitchInBytes};
+        texture_bound = true;
+        return true;
+    }
+    return false;
+}
+
+CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC* resource,
+                           const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC*) {
+    if (!object || !resource || !texture || resource->flags || !context_created) return CUDA_ERROR_INVALID_VALUE;
+    if (!bind_texture_resource(*resource)) return CUDA_ERROR_INVALID_VALUE;
+    CUtexObject handle = next_handle++;
+    texobjects[handle] = TexObject{*resource, *texture};
+    *object = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexObjectDestroy(CUtexObject object) {
+    if (!texobjects.erase(object)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexObjectGetResourceDesc(CUDA_RESOURCE_DESC* resource, CUtexObject object) {
+    auto found = texobjects.find(object);
+    if (!resource || found == texobjects.end()) return CUDA_ERROR_INVALID_VALUE;
+    *resource = found->second.resource;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexObjectGetTextureDesc(CUDA_TEXTURE_DESC* texture, CUtexObject object) {
+    auto found = texobjects.find(object);
+    if (!texture || found == texobjects.end()) return CUDA_ERROR_INVALID_VALUE;
+    *texture = found->second.texture;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetMipmapFilterMode(CUtexref texref, unsigned mode) {
+    if (!texrefs.count(texref) || mode > 1) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].mip_filter = mode;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetMipmapFilterMode(unsigned* mode, CUtexref texref) {
+    if (!mode || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *mode = texattrs[texref].mip_filter;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetMipmapLevelBias(CUtexref texref, float bias) {
+    if (!texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].mip_bias = bias;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetMipmapLevelBias(float* bias, CUtexref texref) {
+    if (!bias || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *bias = texattrs[texref].mip_bias;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetMipmapLevelClamp(CUtexref texref, float minimum, float maximum) {
+    if (!texrefs.count(texref) || minimum > maximum) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].mip_min = minimum;
+    texattrs[texref].mip_max = maximum;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetMipmapLevelClamp(float* minimum, float* maximum, CUtexref texref) {
+    if (!minimum || !maximum || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *minimum = texattrs[texref].mip_min;
+    *maximum = texattrs[texref].mip_max;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetMaxAnisotropy(CUtexref texref, unsigned anisotropy) {
+    if (!texrefs.count(texref) || !anisotropy) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].anisotropy = anisotropy;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetMaxAnisotropy(int* anisotropy, CUtexref texref) {
+    if (!anisotropy || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *anisotropy = static_cast<int>(texattrs[texref].anisotropy);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetBorderColor(CUtexref texref, float* color) {
+    if (!texrefs.count(texref) || !color) return CUDA_ERROR_INVALID_VALUE;
+    for (int i = 0; i < 4; ++i) texattrs[texref].border[i] = color[i];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetBorderColor(float* color, CUtexref texref) {
+    if (!color || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    for (int i = 0; i < 4; ++i) color[i] = texattrs[texref].border[i];
+    return CUDA_SUCCESS;
 }

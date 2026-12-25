@@ -938,6 +938,83 @@ int main(int argc, char** argv) {
             std::cerr << "texture alignment mismatch\n";
             return 1;
         }
+        CUDA_ARRAY3D_DESCRIPTOR mip_desc{};
+        mip_desc.Width = 4;
+        mip_desc.Height = 1;
+        mip_desc.Depth = 0;
+        mip_desc.Format = 3;
+        mip_desc.NumChannels = 1;
+        CUmipmappedArray mipmap = nullptr;
+        check(cuMipmappedArrayCreate(&mipmap, &mip_desc, 3), "cuMipmappedArrayCreate");
+        CUarray mip_level = nullptr;
+        check(cuMipmappedArrayGetLevel(&mip_level, mipmap, 0), "cuMipmappedArrayGetLevel");
+        std::uint32_t mip_words[4] = {11, 13, 17, 19};
+        check(cuMemcpyHtoA(mip_level, 0, mip_words, sizeof(mip_words)), "cuMemcpyHtoA");
+        CUDA_ARRAY3D_DESCRIPTOR mip_level_desc{};
+        check(cuArray3DGetDescriptor(&mip_level_desc, mip_level), "cuArray3DGetDescriptor");
+        if (mip_level_desc.Width != 4) {
+            std::cerr << "mipmap level mismatch\n";
+            return 1;
+        }
+        CUDA_RESOURCE_DESC tex_resource{};
+        tex_resource.resType = CU_RESOURCE_TYPE_MIPMAPPED_ARRAY;
+        tex_resource.res.mipmap.hMipmappedArray = mipmap;
+        CUDA_TEXTURE_DESC tex_desc{};
+        tex_desc.filterMode = 0;
+        tex_desc.maxAnisotropy = 1;
+        CUtexObject tex_object = 0;
+        check(cuTexObjectCreate(&tex_object, &tex_resource, &tex_desc, nullptr), "cuTexObjectCreate");
+        CUDA_RESOURCE_DESC tex_resource_back{};
+        check(cuTexObjectGetResourceDesc(&tex_resource_back, tex_object), "cuTexObjectGetResourceDesc");
+        if (tex_resource_back.resType != CU_RESOURCE_TYPE_MIPMAPPED_ARRAY ||
+            tex_resource_back.res.mipmap.hMipmappedArray != mipmap) {
+            std::cerr << "texture object resource mismatch\n";
+            return 1;
+        }
+        CUmodule mip_module = nullptr;
+        CUfunction mip_function = nullptr;
+        check(cuModuleLoad(&mip_module, tex_path.c_str()), "cuModuleLoad");
+        check(cuModuleGetFunction(&mip_function, mip_module, "texbind"), "cuModuleGetFunction");
+        void* mip_out = nullptr;
+        check(cudaMalloc(&mip_out, 4), "cudaMalloc");
+        auto mip_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(mip_out));
+        void* mip_params[1] = {&mip_address};
+        check(cuLaunchKernel(mip_function, 1, 1, 1, 1, 1, 1, 0, nullptr, mip_params, nullptr), "cuLaunchKernel");
+        std::uint32_t mip_value = 0;
+        check(cudaMemcpy(&mip_value, mip_out, sizeof(mip_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (mip_value != 13) {
+            std::cerr << "mipmap texture mismatch\n";
+            return 1;
+        }
+        check(cudaFree(mip_out), "cudaFree");
+        check(cuModuleUnload(mip_module), "cuModuleUnload");
+        check(cuTexObjectDestroy(tex_object), "cuTexObjectDestroy");
+        check(cuMipmappedArrayDestroy(mipmap), "cuMipmappedArrayDestroy");
+        CUtexref mip_tex = nullptr;
+        check(cuTexRefCreate(&mip_tex), "cuTexRefCreate");
+        check(cuTexRefSetMipmapFilterMode(mip_tex, 1), "cuTexRefSetMipmapFilterMode");
+        check(cuTexRefSetMipmapLevelBias(mip_tex, 0.5f), "cuTexRefSetMipmapLevelBias");
+        check(cuTexRefSetMipmapLevelClamp(mip_tex, 0.f, 2.f), "cuTexRefSetMipmapLevelClamp");
+        check(cuTexRefSetMaxAnisotropy(mip_tex, 4), "cuTexRefSetMaxAnisotropy");
+        float border[4] = {0.25f, 0.5f, 0.75f, 1.f};
+        check(cuTexRefSetBorderColor(mip_tex, border), "cuTexRefSetBorderColor");
+        unsigned mip_filter = 0;
+        float mip_bias = 0;
+        float mip_min = 0;
+        float mip_max = 0;
+        int anisotropy = 0;
+        float border_back[4] = {};
+        check(cuTexRefGetMipmapFilterMode(&mip_filter, mip_tex), "cuTexRefGetMipmapFilterMode");
+        check(cuTexRefGetMipmapLevelBias(&mip_bias, mip_tex), "cuTexRefGetMipmapLevelBias");
+        check(cuTexRefGetMipmapLevelClamp(&mip_min, &mip_max, mip_tex), "cuTexRefGetMipmapLevelClamp");
+        check(cuTexRefGetMaxAnisotropy(&anisotropy, mip_tex), "cuTexRefGetMaxAnisotropy");
+        check(cuTexRefGetBorderColor(border_back, mip_tex), "cuTexRefGetBorderColor");
+        if (mip_filter != 1 || mip_bias != 0.5f || mip_min != 0.f || mip_max != 2.f ||
+            anisotropy != 4 || border_back[0] != 0.25f || border_back[3] != 1.f) {
+            std::cerr << "texture mipmap attribute mismatch\n";
+            return 1;
+        }
+        check(cuTexRefDestroy(mip_tex), "cuTexRefDestroy");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

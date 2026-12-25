@@ -370,6 +370,83 @@ CUresult cuCtxAttach(CUcontext* context, unsigned flags);
 CUresult cuCtxDetach(CUcontext context);
 CUresult cuDeviceCanAccessPeer(int* can_access, CUdevice device, CUdevice peer);
 cudaError_t cudaGetTextureAlignmentOffset(std::size_t* offset, const void* texref);
+using CUmipmappedArray = void*;
+using CUtexObject = unsigned long long;
+enum CUresourcetype {
+    CU_RESOURCE_TYPE_ARRAY = 0,
+    CU_RESOURCE_TYPE_MIPMAPPED_ARRAY = 1,
+    CU_RESOURCE_TYPE_LINEAR = 2,
+    CU_RESOURCE_TYPE_PITCH2D = 3
+};
+struct CUDA_RESOURCE_DESC {
+    CUresourcetype resType;
+    union {
+        struct {
+            CUarray hArray;
+        } array;
+        struct {
+            CUmipmappedArray hMipmappedArray;
+        } mipmap;
+        struct {
+            CUdeviceptr devPtr;
+            unsigned format;
+            unsigned numChannels;
+            std::size_t sizeInBytes;
+        } linear;
+        struct {
+            CUdeviceptr devPtr;
+            unsigned format;
+            unsigned numChannels;
+            std::size_t width;
+            std::size_t height;
+            std::size_t pitchInBytes;
+        } pitch2D;
+        struct {
+            int reserved[32];
+        } reserved;
+    } res;
+    unsigned flags;
+};
+struct CUDA_TEXTURE_DESC {
+    unsigned addressMode[3];
+    unsigned filterMode;
+    unsigned flags;
+    unsigned maxAnisotropy;
+    unsigned mipmapFilterMode;
+    float mipmapLevelBias;
+    float minMipmapLevelClamp;
+    float maxMipmapLevelClamp;
+    float borderColor[4];
+    int reserved[12];
+};
+struct CUDA_RESOURCE_VIEW_DESC {
+    unsigned format;
+    std::size_t width;
+    std::size_t height;
+    std::size_t depth;
+    unsigned firstMipmapLevel;
+    unsigned lastMipmapLevel;
+    unsigned firstLayer;
+    unsigned lastLayer;
+};
+CUresult cuMipmappedArrayCreate(CUmipmappedArray* array, const CUDA_ARRAY3D_DESCRIPTOR* desc, unsigned levels);
+CUresult cuMipmappedArrayGetLevel(CUarray* level, CUmipmappedArray array, unsigned index);
+CUresult cuMipmappedArrayDestroy(CUmipmappedArray array);
+CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC* resource,
+                           const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC* view);
+CUresult cuTexObjectDestroy(CUtexObject object);
+CUresult cuTexObjectGetResourceDesc(CUDA_RESOURCE_DESC* resource, CUtexObject object);
+CUresult cuTexObjectGetTextureDesc(CUDA_TEXTURE_DESC* texture, CUtexObject object);
+CUresult cuTexRefSetMipmapFilterMode(CUtexref texref, unsigned mode);
+CUresult cuTexRefGetMipmapFilterMode(unsigned* mode, CUtexref texref);
+CUresult cuTexRefSetMipmapLevelBias(CUtexref texref, float bias);
+CUresult cuTexRefGetMipmapLevelBias(float* bias, CUtexref texref);
+CUresult cuTexRefSetMipmapLevelClamp(CUtexref texref, float minimum, float maximum);
+CUresult cuTexRefGetMipmapLevelClamp(float* minimum, float* maximum, CUtexref texref);
+CUresult cuTexRefSetMaxAnisotropy(CUtexref texref, unsigned anisotropy);
+CUresult cuTexRefGetMaxAnisotropy(int* anisotropy, CUtexref texref);
+CUresult cuTexRefSetBorderColor(CUtexref texref, float* color);
+CUresult cuTexRefGetBorderColor(float* color, CUtexref texref);
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
