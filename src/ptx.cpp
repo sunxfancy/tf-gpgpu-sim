@@ -1474,6 +1474,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::vector<std::string> red_dest(warps.size());
     std::vector<char> at_barrier(warps.size(), 0);
     std::vector<unsigned> barrier_id(warps.size(), 0);
+    std::vector<std::size_t> wgmma_done((warps.size() + 3) / 4, static_cast<std::size_t>(-1));
     int steps = 0;
     while (true) {
         bool any = false;
@@ -9143,6 +9144,159 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode.rfind("wgmma.mma_async.", 0) == 0) {
+                if (threads < 128 || (w % 4) > 3) throw std::runtime_error("wgmma requires a warpgroup");
+                unsigned group = w / 4;
+                unsigned group_base = group * 128;
+                if (group_base + 128 > threads) throw std::runtime_error("wgmma requires a warpgroup");
+                auto warp_pc = [&](unsigned warp) {
+                    std::size_t found = program.size();
+                    unsigned warp_base = warp * 32;
+                    for (unsigned lane = 0; lane < 32; ++lane)
+                        if (!state[warp_base + lane].done) found = std::min(found, tpc[warp_base + lane]);
+                    return found;
+                };
+                bool ready = true;
+                for (unsigned peer = group * 4; peer < group * 4 + 4; ++peer)
+                    if (warp_done[peer] || warp_pc(peer) != pc) ready = false;
+                if (wgmma_done[group] == pc) {
+                    inst.kind = 'A';
+                } else if (!ready || w != group * 4) {
+                    continue;
+                } else {
+                    if (opcode.find(".m64n") == std::string::npos || opcode.find("k16") == std::string::npos ||
+                        opcode.find(".f32.") == std::string::npos ||
+                        (opcode.find(".f16.f16") == std::string::npos && opcode.find(".bf16.bf16") == std::string::npos))
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    auto n_at = opcode.find(".m64n") + 5;
+                    auto n_end = opcode.find('k', n_at);
+                    unsigned shape_n = static_cast<unsigned>(number(opcode.substr(n_at, n_end - n_at)));
+                    if (!shape_n || shape_n % 8 || shape_n > 256) throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    const bool bf16 = opcode.find(".bf16.bf16") != std::string::npos;
+                    std::vector<std::string> dest, af;
+                    parse_list(dest);
+                    std::string second;
+                    next(second);
+                    bool a_regs = !second.empty() && second.front() == '{';
+                    std::string adesc, bdesc;
+                    if (a_regs) {
+                        std::string joined = second;
+                        while (joined.find('}') == std::string::npos) {
+                            std::string more;
+                            next(more);
+                            if (!joined.empty() && joined.back() != ',' && !more.empty() && more.front() != ',') joined += ",";
+                            joined += more;
+                        }
+                        if (!joined.empty() && joined.front() == '{') joined.erase(joined.begin());
+                        if (!joined.empty() && joined.back() == '}') joined.pop_back();
+                        for (char& ch : joined) if (ch == ',') ch = ' ';
+                        std::istringstream parts(joined);
+                        std::string item;
+                        while (parts >> item) af.push_back(item);
+                        next(bdesc);
+                    } else {
+                        adesc = second;
+                        next(bdesc);
+                    }
+                    std::string scale_d, scale_a, scale_b, trans_a = "0", trans_b = "0";
+                    next(scale_d); next(scale_a); next(scale_b);
+                    if (!a_regs) next(trans_a);
+                    next(trans_b);
+                    if (dest.size() != shape_n / 2 || (a_regs && af.size() != 4))
+                        throw std::runtime_error("invalid wgmma fragment");
+                    auto decode = [](std::uint64_t desc) {
+                        struct Matrix {
+                            std::uint64_t start = 0, lbo = 0, sbo = 0;
+                            unsigned swizzle = 0;
+                        } matrix;
+                        matrix.start = (desc & 0x3fffu) << 4;
+                        matrix.lbo = ((desc >> 16) & 0x3fffu) << 4;
+                        matrix.sbo = ((desc >> 32) & 0x3fffu) << 4;
+                        matrix.swizzle = static_cast<unsigned>((desc >> 62) & 3u);
+                        return matrix;
+                    };
+                    auto load_half = [&](std::uint64_t address) {
+                        auto bits = static_cast<std::uint16_t>(load_bytes(shared, address, 2, false, "PTX load from uninitialized address"));
+                        return bf16 ? bf16_to_float(bits) : half_to_float(bits);
+                    };
+                    auto matrix_value = [&](const decltype(decode(0))& matrix, unsigned major, unsigned minor, bool transpose) {
+                        if (matrix.swizzle) throw std::runtime_error("wgmma swizzle is unsupported");
+                        std::uint64_t address = matrix.start;
+                        if (!transpose) address += static_cast<std::uint64_t>(minor) * matrix.lbo + static_cast<std::uint64_t>(major) * 2u;
+                        else address += static_cast<std::uint64_t>(major) * matrix.lbo + static_cast<std::uint64_t>(minor) * 2u;
+                        if (matrix.sbo && minor >= 8) address += static_cast<std::uint64_t>(minor / 8) * matrix.sbo;
+                        return load_half(address);
+                    };
+                    std::vector<std::vector<float>> a(64, std::vector<float>(16));
+                    std::vector<std::vector<float>> b(16, std::vector<float>(shape_n));
+                    auto bmat = decode(operand(state[group_base], bdesc, group_base, threads));
+                    bool trans_b_flag = operand(state[group_base], trans_b, group_base, threads) != 0;
+                    for (unsigned k = 0; k < 16; ++k)
+                        for (unsigned n = 0; n < shape_n; ++n)
+                            b[k][n] = matrix_value(bmat, k, n, trans_b_flag);
+                    if (a_regs) {
+                        for (unsigned tid = group_base; tid < group_base + 128; ++tid) {
+                            unsigned lane = tid % 32;
+                            unsigned warp = (tid - group_base) / 32;
+                            unsigned row = warp * 16 + lane / 4;
+                            for (unsigned i = 0; i < 8; ++i) {
+                                auto packed = static_cast<std::uint32_t>(state[tid].reg[af[i / 2]]);
+                                auto bits = static_cast<std::uint16_t>((i & 1) ? packed >> 16 : packed);
+                                unsigned elem_row = row + ((i & 2) ? 8u : 0u);
+                                unsigned k = (lane % 4) * 4 + (i & 1) + ((i & 4) ? 2u : 0u);
+                                a[elem_row][k] = bf16 ? bf16_to_float(bits) : half_to_float(bits);
+                            }
+                        }
+                    } else {
+                        auto amat = decode(operand(state[group_base], adesc, group_base, threads));
+                        bool trans_a_flag = operand(state[group_base], trans_a, group_base, threads) != 0;
+                        for (unsigned m = 0; m < 64; ++m)
+                            for (unsigned k = 0; k < 16; ++k)
+                                a[m][k] = matrix_value(amat, k, m, trans_a_flag);
+                    }
+                    float scale_a_value = static_cast<std::int32_t>(operand(state[group_base], scale_a, group_base, threads)) < 0 ? -1.0f : 1.0f;
+                    float scale_b_value = static_cast<std::int32_t>(operand(state[group_base], scale_b, group_base, threads)) < 0 ? -1.0f : 1.0f;
+                    bool accumulate = operand(state[group_base], scale_d, group_base, threads) != 0;
+                    for (unsigned tid = group_base; tid < group_base + 128; ++tid) {
+                        unsigned lane = tid % 32;
+                        unsigned warp = (tid - group_base) / 32;
+                        unsigned row = warp * 16 + lane / 4;
+                        unsigned col = (lane % 4) * 2;
+                        for (unsigned g = 0; g < shape_n / 8; ++g) {
+                            for (unsigned li = 0; li < 4; ++li) {
+                                unsigned elem_row = row + ((li >= 2) ? 8u : 0u);
+                                unsigned elem_col = col + g * 8 + (li & 1u);
+                                float sum = 0;
+                                for (unsigned k = 0; k < 16; ++k)
+                                    sum += scale_a_value * a[elem_row][k] * scale_b_value * b[k][elem_col];
+                                unsigned reg = g * 4 + li;
+                                if (accumulate) sum += bits_float(static_cast<std::uint32_t>(state[tid].reg[dest[reg]]));
+                                state[tid].reg[dest[reg]] = float_bits(sum);
+                            }
+                        }
+                    }
+                    wgmma_done[group] = pc;
+                    inst.kind = 'A';
+                }
+            } else if (opcode.rfind("cp.reduce.async.bulk.", 0) == 0) {
+                if (opcode.find(".add.") == std::string::npos || opcode.find(".u32") == std::string::npos)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::string destination, source, size_text;
+                next(destination); next(source); next(size_text);
+                inst.kind = 'M';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto dst = address_value(tid, destination);
+                    auto src = address_value(tid, source);
+                    auto size = operand(state[tid], size_text, tid, threads);
+                    if (!size || size % 4) throw std::runtime_error("invalid cp.reduce.async.bulk size");
+                    for (std::uint64_t offset = 0; offset < size; offset += 4) {
+                        auto add = load_bytes(shared, src + offset, 4, false, "PTX load from uninitialized address");
+                        auto old = load_bytes(memory, dst + offset, 4, false, "PTX load from uninitialized address");
+                        store_bytes(memory, dst + offset, old + add, 4);
+                    }
+                    inst.addresses.push_back(dst);
+                }
             } else if (opcode.rfind("st.bulk", 0) == 0) {
                 std::string address_text, size_text, fill_text;
                 next(address_text);

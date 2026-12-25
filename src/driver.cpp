@@ -66,6 +66,7 @@ struct TextureBind {
     std::size_t width = 0;
     std::size_t height = 1;
     std::size_t pitch = 0;
+    void* mipmap = nullptr;
 };
 TextureBind texture_bind;
 bool texture_bound = false;
@@ -3201,7 +3202,60 @@ CUresult cuTexRefSetAddress2D(CUtexref texref, const CUDA_ARRAY_DESCRIPTOR* desc
 CUresult cuTexRefSetMipmappedArray(CUtexref texref, CUmipmappedArray array, unsigned) {
     CUarray level = nullptr;
     if (cuMipmappedArrayGetLevel(&level, array, 0) != CUDA_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
-    return cuTexRefSetArray(texref, level, 0);
+    CUresult bound = cuTexRefSetArray(texref, level, 0);
+    if (bound != CUDA_SUCCESS) return bound;
+    texrefs[texref].mipmap = array;
+    if (texture_bind.array == level) texture_bind.mipmap = array;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetMipmappedArray(CUmipmappedArray* array, CUtexref texref) {
+    auto found = texrefs.find(texref);
+    if (!array || found == texrefs.end() || !found->second.mipmap) return CUDA_ERROR_INVALID_VALUE;
+    *array = found->second.mipmap;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuParamSetTexRef(CUfunction function, int texunit, CUtexref texref) {
+    auto found = texrefs.find(texref);
+    if (!functions.count(function) || texunit < 0 || found == texrefs.end()) return CUDA_ERROR_INVALID_VALUE;
+    texture_bind = found->second;
+    texture_bound = true;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpy3DPeer(const CUDA_MEMCPY3D_PEER* copy) {
+    if (!copy) return CUDA_ERROR_INVALID_VALUE;
+    CUDA_MEMCPY3D local{};
+    local.srcXInBytes = copy->srcXInBytes;
+    local.srcY = copy->srcY;
+    local.srcZ = copy->srcZ;
+    local.srcLOD = copy->srcLOD;
+    local.srcMemoryType = copy->srcMemoryType;
+    local.srcHost = copy->srcHost;
+    local.srcDevice = copy->srcDevice;
+    local.srcArray = copy->srcArray;
+    local.srcPitch = copy->srcPitch;
+    local.srcHeight = copy->srcHeight;
+    local.dstXInBytes = copy->dstXInBytes;
+    local.dstY = copy->dstY;
+    local.dstZ = copy->dstZ;
+    local.dstLOD = copy->dstLOD;
+    local.dstMemoryType = copy->dstMemoryType;
+    local.dstHost = copy->dstHost;
+    local.dstDevice = copy->dstDevice;
+    local.dstArray = copy->dstArray;
+    local.dstPitch = copy->dstPitch;
+    local.dstHeight = copy->dstHeight;
+    local.WidthInBytes = copy->WidthInBytes;
+    local.Height = copy->Height;
+    local.Depth = copy->Depth;
+    return cuMemcpy3D(&local);
+}
+
+CUresult cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpy3DPeer(copy);
 }
 
 CUresult cuSurfRefGetArray(CUarray* array, CUsurfref) {

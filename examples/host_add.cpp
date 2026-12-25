@@ -1286,6 +1286,33 @@ int main(int argc, char** argv) {
         check(cuMemsetD32_v2(alias_word, 31, 1), "cuMemsetD32_v2");
         std::uint32_t alias_back = 0;
         check(cuMemcpyDtoH_v2(&alias_back, alias_word, 4), "cuMemcpyDtoH_v2");
+        CUdeviceptr peer_src = 0;
+        CUdeviceptr peer_dst = 0;
+        check(cuMemAlloc(&peer_src, 4), "cuMemAlloc");
+        check(cuMemAlloc(&peer_dst, 4), "cuMemAlloc");
+        std::uint32_t peer_value = 41;
+        check(cuMemcpyHtoD(peer_src, &peer_value, 4), "cuMemcpyHtoD");
+        CUDA_MEMCPY3D_PEER peer{};
+        peer.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        peer.srcDevice = peer_src;
+        peer.srcPitch = 4;
+        peer.srcHeight = 1;
+        peer.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+        peer.dstDevice = peer_dst;
+        peer.dstPitch = 4;
+        peer.dstHeight = 1;
+        peer.WidthInBytes = 4;
+        peer.Height = 1;
+        peer.Depth = 1;
+        check(cuMemcpy3DPeer(&peer), "cuMemcpy3DPeer");
+        std::uint32_t peer_back = 0;
+        check(cuMemcpyDtoH(&peer_back, peer_dst, 4), "cuMemcpyDtoH");
+        if (peer_back != 41) {
+            std::cerr << "peer copy mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(peer_src), "cuMemFree");
+        check(cuMemFree(peer_dst), "cuMemFree");
         if (alias_back != 31) {
             std::cerr << "memcpy v2 mismatch\n";
             return 1;

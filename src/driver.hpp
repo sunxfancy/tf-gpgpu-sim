@@ -365,6 +365,36 @@ struct CUDA_MEMCPY3D {
 };
 CUresult cuMemcpy3D(const CUDA_MEMCPY3D* copy);
 CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D* copy, CUstream stream);
+struct CUDA_MEMCPY3D_PEER {
+    std::size_t srcXInBytes;
+    std::size_t srcY;
+    std::size_t srcZ;
+    std::size_t srcLOD;
+    CUmemorytype srcMemoryType;
+    const void* srcHost;
+    CUdeviceptr srcDevice;
+    CUarray srcArray;
+    CUcontext srcContext;
+    std::size_t srcPitch;
+    std::size_t srcHeight;
+    std::size_t dstXInBytes;
+    std::size_t dstY;
+    std::size_t dstZ;
+    std::size_t dstLOD;
+    CUmemorytype dstMemoryType;
+    void* dstHost;
+    CUdeviceptr dstDevice;
+    CUarray dstArray;
+    CUcontext dstContext;
+    std::size_t dstPitch;
+    std::size_t dstHeight;
+    std::size_t WidthInBytes;
+    std::size_t Height;
+    std::size_t Depth;
+};
+CUresult cuMemcpy3DPeer(const CUDA_MEMCPY3D_PEER* copy);
+CUresult cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER* copy, CUstream stream);
+CUresult cuParamSetTexRef(CUfunction function, int texunit, CUtexref texref);
 CUresult cuMemsetD2D16(CUdeviceptr device, std::size_t pitch, unsigned short value, std::size_t width, std::size_t height);
 CUresult cuPointerGetAttributes(unsigned count, int* attributes, void** data, CUdeviceptr pointer);
 CUresult cuCtxAttach(CUcontext* context, unsigned flags);
@@ -372,6 +402,7 @@ CUresult cuCtxDetach(CUcontext context);
 CUresult cuDeviceCanAccessPeer(int* can_access, CUdevice device, CUdevice peer);
 cudaError_t cudaGetTextureAlignmentOffset(std::size_t* offset, const void* texref);
 using CUmipmappedArray = void*;
+CUresult cuTexRefGetMipmappedArray(CUmipmappedArray* array, CUtexref texref);
 using CUtexObject = unsigned long long;
 enum CUresourcetype {
     CU_RESOURCE_TYPE_ARRAY = 0,
