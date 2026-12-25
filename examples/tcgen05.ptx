@@ -1,0 +1,54 @@
+.version 8.6
+.target sm_100
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x5500 0
+// gpusim.expect 0x5504 7
+// gpusim.expect 0x5508 0x38
+// gpusim.expect 0x550c 0x3c00
+
+.shared .align 4 .b8 tmem_slot[4];
+.shared .align 8 .b8 tbar[8];
+
+.visible .entry tensor_memory()
+{
+    .reg .b32 %r<8>;
+    .reg .b32 %t<2>;
+    .reg .b16 %h;
+    .reg .u32 %tid;
+    .reg .u64 %rd<4>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u64 %rd1, tmem_slot;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rd1], 32;
+    ld.shared.b32 %r1, [%rd1];
+    mov.b32 %t0, %tid;
+    tcgen05.st.sync.aligned.32x32b.x1.b32 [%r1], {%t0};
+    tcgen05.wait::st.sync.aligned;
+    tcgen05.ld.sync.aligned.32x32b.x1.b32 {%t1}, [%r1];
+    tcgen05.wait::ld.sync.aligned;
+    setp.ne.u32 %p1, %tid, 7;
+    @%p1 bra CVT;
+    mov.u64 %rd2, 0x5500;
+    st.global.u32 [%rd2], %r1;
+    mov.u64 %rd2, 0x5504;
+    st.global.u32 [%rd2], %t1;
+CVT:
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u32 %r2, 0x3c00;
+    cvt.rn.satfinite.e4m3.f16 %r3, %r2;
+    cvt.rn.f16.e4m3 %h, %r3;
+    mov.u64 %rd2, 0x5508;
+    st.global.u32 [%rd2], %r3;
+    cvt.u32.u16 %r4, %h;
+    mov.u64 %rd2, 0x550c;
+    st.global.u32 [%rd2], %r4;
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %r1, 32;
+    tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;
+    tcgen05.fence::before_thread_sync;
+    tcgen05.fence::after_thread_sync;
+DONE:
+    exit;
+}

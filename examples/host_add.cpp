@@ -1279,6 +1279,15 @@ int main(int argc, char** argv) {
         }
         int valid_devices[1] = {0};
         check(cudaSetValidDevices(valid_devices, 1), "cudaSetValidDevices");
+        check(cuProfilerInitialize("config", "output", 0), "cuProfilerInitialize");
+        int flagged_grid = 0;
+        int flagged_block = 0;
+        check(cudaOccupancyMaxPotentialBlockSizeWithFlags(&flagged_grid, &flagged_block, &attr_host, 0, 0, 0),
+              "cudaOccupancyMaxPotentialBlockSizeWithFlags");
+        if (flagged_block <= 0) {
+            std::cerr << "occupancy flags mismatch\n";
+            return 1;
+        }
         CUdeviceptr alias_word = 0;
         check(cuMemAlloc(&alias_word, 4), "cuMemAlloc");
         std::uint32_t alias_value = 31;

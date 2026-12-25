@@ -176,6 +176,7 @@ cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attributes, const void* fu
 cudaError_t cudaFuncSetAttribute(const void* function, int attribute, int value);
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, const void* function, int block_size, std::size_t dynamic_smem);
 cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit);
+cudaError_t cudaOccupancyMaxPotentialBlockSizeWithFlags(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit, unsigned flags);
 cudaError_t cudaGetDeviceCount(int* count);
 cudaError_t cudaSetDevice(int device);
 cudaError_t cudaGetDevice(int* device);
@@ -647,6 +648,9 @@ CUresult cuTexObjectGetResourceViewDesc(CUDA_RESOURCE_VIEW_DESC* view, CUtexObje
 CUresult cuFuncSetSharedMemConfig(CUfunction function, int config);
 CUresult cuProfilerStart();
 CUresult cuProfilerStop();
+CUresult cuProfilerInitialize(const char* config, const char* output, int mode);
+CUresult cuOccupancyMaxPotentialBlockSizeWithFlags(int* min_grid, int* block_size, CUfunction function,
+                                                   std::size_t dynamic_smem, int block_limit, unsigned flags);
 using CUgraphicsResource = void*;
 CUresult cuGraphicsGLRegisterBuffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags);
 CUresult cuGraphicsUnregisterResource(CUgraphicsResource resource);

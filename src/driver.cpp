@@ -2125,6 +2125,12 @@ cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_si
     return cudaSuccess;
 }
 
+cudaError_t cudaOccupancyMaxPotentialBlockSizeWithFlags(int* min_grid_size, int* block_size, const void* function,
+                                                       std::size_t dynamic_smem, int block_size_limit, unsigned flags) {
+    if (flags != 0) return remember(cudaErrorInvalidValue);
+    return cudaOccupancyMaxPotentialBlockSize(min_grid_size, block_size, function, dynamic_smem, block_size_limit);
+}
+
 cudaError_t cudaDeviceReset() {
     std::vector<CUmodule> loaded;
     for (const auto& item : modules) loaded.push_back(item.first);
@@ -3696,6 +3702,17 @@ CUresult cuProfilerStart() {
 
 CUresult cuProfilerStop() {
     return cuProfilerStart();
+}
+
+CUresult cuProfilerInitialize(const char* config, const char* output, int mode) {
+    if (!config || !output || mode < 0) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuOccupancyMaxPotentialBlockSizeWithFlags(int* min_grid, int* block_size, CUfunction function,
+                                                   std::size_t dynamic_smem, int block_limit, unsigned flags) {
+    if (flags != 0) return CUDA_ERROR_INVALID_VALUE;
+    return cuOccupancyMaxPotentialBlockSize(min_grid, block_size, function, dynamic_smem, block_limit);
 }
 
 CUresult register_gl_buffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags) {

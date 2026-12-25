@@ -345,6 +345,51 @@ float fp8_to_float(std::uint8_t bits, bool e5m2) {
     return sign ? -value : value;
 }
 
+std::uint8_t float_to_fp8(float value, bool e5m2, bool satfinite) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const std::uint32_t sign = (bits >> 31) & 1u;
+    const int exp = static_cast<int>((bits >> 23) & 0xffu);
+    std::uint32_t mant = bits & 0x7fffffu;
+    const unsigned exp_bits = e5m2 ? 5u : 4u;
+    const unsigned mant_bits = e5m2 ? 2u : 3u;
+    const int bias = e5m2 ? 15 : 7;
+    const unsigned max_exp = e5m2 ? 30u : 15u;
+    const unsigned max_mant = e5m2 ? 3u : 6u;
+    if (exp == 255) {
+        if (mant) return static_cast<std::uint8_t>((sign << 7) | ((1u << mant_bits) - 1u) | (((1u << exp_bits) - 1u) << mant_bits));
+        if (satfinite || !e5m2) return static_cast<std::uint8_t>((sign << 7) | (max_exp << mant_bits) | max_mant);
+        return static_cast<std::uint8_t>((sign << 7) | (0x1fu << 2));
+    }
+    if (exp == 0 && mant == 0) return static_cast<std::uint8_t>(sign << 7);
+    int unbiased = exp - 127;
+    int target_exp = unbiased + bias;
+    const unsigned shift = 23u - mant_bits;
+    if (target_exp <= 0) {
+        mant |= 0x800000u;
+        int sub_shift = static_cast<int>(shift) + 1 - target_exp;
+        if (sub_shift >= 32) return static_cast<std::uint8_t>(sign << 7);
+        std::uint32_t half = 1u << (sub_shift - 1);
+        std::uint32_t rounded = mant >> sub_shift;
+        std::uint32_t rest = mant & ((1u << sub_shift) - 1u);
+        if (rest > half || (rest == half && (rounded & 1u))) ++rounded;
+        return static_cast<std::uint8_t>((sign << 7) | rounded);
+    }
+    std::uint32_t half = 1u << (shift - 1);
+    std::uint32_t rounded = mant >> shift;
+    std::uint32_t rest = mant & ((1u << shift) - 1u);
+    if (rest > half || (rest == half && (rounded & 1u))) ++rounded;
+    if (rounded == (1u << mant_bits)) {
+        rounded = 0;
+        ++target_exp;
+    }
+    if (target_exp > static_cast<int>(max_exp) || (!e5m2 && target_exp == 15 && rounded > max_mant)) {
+        if (satfinite || !e5m2) return static_cast<std::uint8_t>((sign << 7) | (max_exp << mant_bits) | max_mant);
+        return static_cast<std::uint8_t>((sign << 7) | (0x1fu << 2));
+    }
+    return static_cast<std::uint8_t>((sign << 7) | (static_cast<unsigned>(target_exp) << mant_bits) | rounded);
+}
+
 float narrow_float(std::uint8_t container, const std::string& type) {
     if (type == "e4m3" || type == "e5m2") return fp8_to_float(container, type == "e5m2");
     unsigned bits = container;
@@ -1424,6 +1469,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         std::int32_t tx = 0;
     };
     std::unordered_map<std::uint64_t, Mbarrier> barriers;
+    std::unordered_map<std::uint64_t, std::uint32_t> tmem;
+    unsigned tmem_next = 0;
+    std::unordered_map<unsigned, unsigned> tmem_alloc;
     std::vector<Thread> state(threads);
     for (auto& thread : state) {
         thread.cta_x = cta_x;
@@ -9318,6 +9366,148 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 std::string extra;
                 while (in >> extra) {}
                 inst.kind = 'A';
+            } else if (opcode.rfind("tcgen05.", 0) == 0) {
+                if (opcode.rfind("tcgen05.alloc.", 0) == 0) {
+                    std::string destination, cols_text;
+                    next(destination);
+                    next(cols_text);
+                    auto cols = static_cast<unsigned>(number(cols_text));
+                    if (cols < 32 || cols > 512 || (cols & (cols - 1)) || tmem_next + cols > 512)
+                        throw std::runtime_error("invalid tcgen05 allocation");
+                    unsigned base = tmem_next;
+                    tmem_alloc[base] = cols;
+                    tmem_next += cols;
+                    inst.kind = 'S';
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        store_bytes(shared, address_value(tid, destination), base, 4);
+                    }
+                } else if (opcode.rfind("tcgen05.dealloc.", 0) == 0) {
+                    std::string address_text, cols_text;
+                    next(address_text);
+                    next(cols_text);
+                    if (!address_text.empty() && address_text.front() == '[' && address_text.back() == ']')
+                        address_text = address_text.substr(1, address_text.size() - 2);
+                    auto address = static_cast<unsigned>(operand(state[active.front()], address_text, active.front(), threads));
+                    auto cols = static_cast<unsigned>(number(cols_text));
+                    auto found = tmem_alloc.find(address);
+                    if (found == tmem_alloc.end() || found->second != cols)
+                        throw std::runtime_error("invalid tcgen05 deallocation");
+                    tmem_alloc.erase(found);
+                    inst.kind = 'A';
+                } else if (opcode.rfind("tcgen05.relinquish_alloc_permit", 0) == 0 ||
+                           opcode.rfind("tcgen05.wait::", 0) == 0 ||
+                           opcode.rfind("tcgen05.fence::", 0) == 0) {
+                    inst.kind = 'A';
+                } else if (opcode.rfind("tcgen05.commit.", 0) == 0) {
+                    std::string barrier_text;
+                    next(barrier_text);
+                    inst.kind = 'S';
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        auto address = address_value(tid, barrier_text);
+                        auto found = barriers.find(address);
+                        if (found == barriers.end() || !found->second.valid)
+                            throw std::runtime_error("mbarrier is not initialized");
+                        auto& barrier = found->second;
+                        if (barrier.pending == 0) throw std::runtime_error("invalid mbarrier arrive count");
+                        barrier.pending -= 1;
+                        if (barrier.pending == 0 && barrier.tx == 0) {
+                            barrier.phase += 1;
+                            barrier.pending = barrier.expected;
+                        }
+                    }
+                } else if (opcode.rfind("tcgen05.ld.", 0) == 0 || opcode.rfind("tcgen05.st.", 0) == 0) {
+                    if (active.size() != 32) throw std::runtime_error("tcgen05 requires a full warp");
+                    if (opcode.find(".32x32b") == std::string::npos)
+                        throw std::runtime_error("unsupported PTX instruction " + opcode);
+                    unsigned count = 1;
+                    auto xat = opcode.find(".x");
+                    if (xat != std::string::npos) {
+                        std::string digits = opcode.substr(xat + 2);
+                        auto dot = digits.find('.');
+                        if (dot != std::string::npos) digits.resize(dot);
+                        count = static_cast<unsigned>(number(digits));
+                    }
+                    if (!count || count > 128) throw std::runtime_error("invalid tcgen05 shape");
+                    const bool load = opcode.rfind("tcgen05.ld.", 0) == 0;
+                    std::vector<std::string> regs;
+                    std::string address_text;
+                    if (load) {
+                        parse_list(regs);
+                        next(address_text);
+                    } else {
+                        next(address_text);
+                        parse_list(regs);
+                    }
+                    if (regs.size() != count) throw std::runtime_error("invalid tcgen05 fragment");
+                    inst.kind = 'A';
+                    unsigned base = active.front() - (active.front() % 32);
+                    if (!address_text.empty() && address_text.front() == '[' && address_text.back() == ']')
+                        address_text = address_text.substr(1, address_text.size() - 2);
+                    auto taddr = static_cast<std::uint32_t>(operand(state[base], address_text, base, threads));
+                    unsigned lane0 = taddr >> 16;
+                    unsigned col0 = taddr & 0xffffu;
+                    for (unsigned lane = 0; lane < 32; ++lane) {
+                        unsigned tid = base + lane;
+                        for (unsigned i = 0; i < count; ++i) {
+                            std::uint64_t key = (static_cast<std::uint64_t>(lane0 + lane) << 16) | (col0 + i);
+                            if (load) {
+                                auto found = tmem.find(key);
+                                state[tid].reg[regs[i]] = found == tmem.end() ? 0u : found->second;
+                                inst.dest.push_back(reg_id(regs[i]));
+                            } else {
+                                tmem[key] = static_cast<std::uint32_t>(state[tid].reg[regs[i]]);
+                            }
+                        }
+                    }
+                } else {
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                }
+            } else if ((opcode.find(".e4m3") != std::string::npos || opcode.find(".e5m2") != std::string::npos) &&
+                       opcode.rfind("cvt.", 0) == 0) {
+                next(a); next(b);
+                const bool e5m2 = opcode.find("e5m2") != std::string::npos;
+                auto fp8_at = opcode.find(e5m2 ? ".e5m2" : ".e4m3");
+                auto float_at = opcode.find(".f16");
+                if (float_at == std::string::npos) float_at = opcode.find(".bf16");
+                if (float_at == std::string::npos) float_at = opcode.find(".f32");
+                const bool to_fp8 = fp8_at != std::string::npos && float_at != std::string::npos && fp8_at < float_at;
+                const bool packed = opcode.find("x2") != std::string::npos;
+                const bool satfinite = opcode.find(".satfinite") != std::string::npos;
+                const bool from_f16 = opcode.find(".f16") != std::string::npos;
+                const bool from_bf16 = opcode.find(".bf16") != std::string::npos;
+                inst.kind = 'A';
+                inst.dest = {reg_id(a)};
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto source = operand(state[tid], b, tid, threads);
+                    if (!to_fp8) {
+                        if (packed) {
+                            float low = fp8_to_float(static_cast<std::uint8_t>(source), e5m2);
+                            float high = fp8_to_float(static_cast<std::uint8_t>(source >> 8), e5m2);
+                            if (from_bf16)
+                                state[tid].reg[a] = float_to_bf16(low) | (static_cast<std::uint32_t>(float_to_bf16(high)) << 16);
+                            else
+                                state[tid].reg[a] = float_to_half(low) | (static_cast<std::uint32_t>(float_to_half(high)) << 16);
+                        } else {
+                            float value = fp8_to_float(static_cast<std::uint8_t>(source), e5m2);
+                            state[tid].reg[a] = from_bf16 ? float_to_bf16(value) : float_to_half(value);
+                        }
+                    } else if (packed) {
+                        float low = from_bf16 ? bf16_to_float(static_cast<std::uint16_t>(source)) :
+                                    from_f16 ? half_to_float(static_cast<std::uint16_t>(source)) : bits_float(static_cast<std::uint32_t>(source));
+                        float high = from_bf16 ? bf16_to_float(static_cast<std::uint16_t>(source >> 16)) :
+                                     from_f16 ? half_to_float(static_cast<std::uint16_t>(source >> 16)) : bits_float(static_cast<std::uint32_t>(source >> 32));
+                        state[tid].reg[a] = float_to_fp8(low, e5m2, satfinite) |
+                                            (static_cast<std::uint32_t>(float_to_fp8(high, e5m2, satfinite)) << 8);
+                    } else {
+                        float value = from_bf16 ? bf16_to_float(static_cast<std::uint16_t>(source)) :
+                                      from_f16 ? half_to_float(static_cast<std::uint16_t>(source)) :
+                                      bits_float(static_cast<std::uint32_t>(source));
+                        state[tid].reg[a] = float_to_fp8(value, e5m2, satfinite);
+                    }
+                }
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
