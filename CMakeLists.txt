@@ -40,7 +40,7 @@ FetchContent_Declare(zlib
 FetchContent_MakeAvailable(zlib)
 set(BUILD_TESTING ON CACHE BOOL "" FORCE)
 
-set(GPUSIM_SOURCES src/config.cpp src/runtime.cpp src/graph.cpp src/model.cpp src/trace.cpp src/traceg.cpp src/tracez.cpp src/tracexz.cpp src/command.cpp src/cache.cpp src/constant.cpp src/texture.cpp src/l2.cpp src/dram.cpp src/ptx.cpp src/shared.cpp src/icache.cpp src/xbar.cpp)
+set(GPUSIM_SOURCES src/config.cpp src/runtime.cpp src/graph.cpp src/model.cpp src/trace.cpp src/traceg.cpp src/tracez.cpp src/tracexz.cpp src/command.cpp src/cache.cpp src/constant.cpp src/texture.cpp src/l2.cpp src/dram.cpp src/ptx.cpp src/ptx_support.cpp src/shared.cpp src/icache.cpp src/xbar.cpp)
 add_executable(gpusim src/main.cpp ${GPUSIM_SOURCES})
 add_executable(cuda_host examples/host_add.cpp src/driver.cpp src/main.cpp ${GPUSIM_SOURCES})
 target_compile_features(gpusim PRIVATE cxx_std_17)
