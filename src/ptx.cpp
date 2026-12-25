@@ -509,6 +509,67 @@ std::uint16_t float_to_bf16(float value) {
     return static_cast<std::uint16_t>((bits + 0x7fffu + lsb) >> 16);
 }
 
+std::uint16_t float_to_bf16_away(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0x7f800000u) {
+        std::uint16_t narrowed = static_cast<std::uint16_t>(bits >> 16);
+        if (bits & 0x007fffffu) narrowed |= 0x0040u;
+        return narrowed;
+    }
+    std::uint32_t kept = bits >> 16;
+    std::uint32_t rest = bits & 0xffffu;
+    if (rest > 0x8000u || rest == 0x8000u) ++kept;
+    return static_cast<std::uint16_t>(kept);
+}
+
+std::uint16_t float_to_half_directed(float value, char mode) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    std::uint32_t sign = (bits >> 16) & 0x8000u;
+    std::uint32_t raw_exp = (bits >> 23) & 0xffu;
+    std::uint32_t mant = bits & 0x7fffffu;
+    const bool negative = sign != 0;
+    if (raw_exp == 0xff) return static_cast<std::uint16_t>(sign | 0x7c00u | (mant ? 0x200u : 0u));
+    int exp = static_cast<int>(raw_exp) - 127 + 15;
+    auto round_up = [&](std::uint32_t remainder, std::uint32_t halfway) {
+        if (!remainder) return false;
+        if (mode == 'z') return false;
+        if (mode == 'p') return !negative;
+        if (mode == 'm') return negative;
+        return remainder > halfway;
+    };
+    if (exp >= 31) {
+        if (mode == 'z') return static_cast<std::uint16_t>(sign | 0x7bffu);
+        if (mode == 'p') return negative ? static_cast<std::uint16_t>(0xfbffu) : static_cast<std::uint16_t>(0x7c00u);
+        if (mode == 'm') return negative ? static_cast<std::uint16_t>(0xfc00u) : static_cast<std::uint16_t>(0x7bffu);
+        return static_cast<std::uint16_t>(sign | 0x7c00u);
+    }
+    if (exp <= 0) {
+        if (exp < -10) {
+            if ((mode == 'p' && !negative) || (mode == 'm' && negative)) return static_cast<std::uint16_t>(sign | 1u);
+            return static_cast<std::uint16_t>(sign);
+        }
+        mant |= 0x800000u;
+        int shift = 14 - exp;
+        std::uint32_t half_mant = mant >> shift;
+        std::uint32_t remainder = mant & ((1u << shift) - 1u);
+        if (round_up(remainder, 1u << (shift - 1))) ++half_mant;
+        return static_cast<std::uint16_t>(sign | half_mant);
+    }
+    std::uint32_t half_mant = mant >> 13;
+    std::uint32_t remainder = mant & 0x1fffu;
+    if (round_up(remainder, 0x1000u)) {
+        ++half_mant;
+        if (half_mant == 0x400u) {
+            half_mant = 0;
+            ++exp;
+            if (exp >= 31) return static_cast<std::uint16_t>(sign | 0x7c00u);
+        }
+    }
+    return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10) | half_mant);
+}
+
 std::uint32_t float_to_tf32(float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -1829,6 +1890,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "mad.hi.cc.u32") opcode = "mad.cc.hi.u32";
             else if (opcode == "mad.lo.cc.s32") opcode = "mad.cc.lo.s32";
             else if (opcode == "mad.hi.cc.s32") opcode = "mad.cc.hi.s32";
+            if (opcode == "add.bf16") opcode = "add.rn.bf16";
+            else if (opcode == "sub.bf16") opcode = "sub.rn.bf16";
+            else if (opcode == "mul.bf16") opcode = "mul.rn.bf16";
+            if (opcode == "add.cc.s32") opcode = "add.cc.u32";
+            else if (opcode == "sub.cc.s32") opcode = "sub.cc.u32";
+            else if (opcode == "addc.s32") opcode = "addc.u32";
+            else if (opcode == "subc.s32") opcode = "subc.u32";
+            else if (opcode == "addc.cc.s32") opcode = "addc.cc.u32";
+            else if (opcode == "subc.cc.s32") opcode = "subc.cc.u32";
             Instruction inst;
             inst.grouped = true;
             inst.pc = pc;
@@ -2774,6 +2844,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "setp.le.f64" || opcode == "setp.eq.f64" || opcode == "setp.ne.f64" ||
                        opcode == "setp.ge.f16" || opcode == "setp.gt.f16" || opcode == "setp.lt.f16" ||
                        opcode == "setp.le.f16" || opcode == "setp.eq.f16" || opcode == "setp.ne.f16" ||
+                       opcode == "setp.ge.bf16" || opcode == "setp.gt.bf16" || opcode == "setp.lt.bf16" ||
+                       opcode == "setp.le.bf16" || opcode == "setp.eq.bf16" || opcode == "setp.ne.bf16" ||
                        opcode == "setp.equ.f32" || opcode == "setp.neu.f32" || opcode == "setp.ltu.f32" ||
                        opcode == "setp.leu.f32" || opcode == "setp.gtu.f32" || opcode == "setp.geu.f32" ||
                        opcode == "setp.equ.f64" || opcode == "setp.neu.f64" || opcode == "setp.ltu.f64" ||
@@ -2791,7 +2863,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!bool_op.empty()) next(bool_src);
                 const bool fp = opcode.find(".f32") != std::string::npos;
                 const bool fp64 = opcode.find(".f64") != std::string::npos;
-                const bool fp16 = opcode.find(".f16") != std::string::npos;
+                const bool fp16 = opcode.find(".f16") != std::string::npos || opcode.find(".bf16") != std::string::npos;
                 const bool unordered = opcode.find(".equ.") != std::string::npos || opcode.find(".neu.") != std::string::npos ||
                                        opcode.find(".ltu.") != std::string::npos || opcode.find(".leu.") != std::string::npos ||
                                        opcode.find(".gtu.") != std::string::npos || opcode.find(".geu.") != std::string::npos;
@@ -2817,8 +2889,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 opcode.find(".le.") != std::string::npos ? lhs <= rhs :
                                 opcode.find(".ne.") != std::string::npos ? lhs != rhs : lhs == rhs;
                     } else if (fp16) {
-                        auto lhs = half_operand(state[tid], b, tid, threads);
-                        auto rhs = half_operand(state[tid], c, tid, threads);
+                        const bool bf16 = opcode.find(".bf16") != std::string::npos;
+                        auto lhs = bf16 ? bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)))
+                                        : half_operand(state[tid], b, tid, threads);
+                        auto rhs = bf16 ? bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], c, tid, threads)))
+                                        : half_operand(state[tid], c, tid, threads);
                         value = opcode.find(".ge.") != std::string::npos ? lhs >= rhs :
                                 opcode.find(".gt.") != std::string::npos ? lhs > rhs :
                                 opcode.find(".lt.") != std::string::npos ? lhs < rhs :
@@ -4248,6 +4323,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "cvt.f32.f16" || opcode == "cvt.rn.f32.f16" || opcode == "cvt.f16.f32" || opcode == "cvt.rn.f16.f32" ||
                        opcode == "cvt.rna.f16.f32" || opcode == "cvt.rn.relu.f16.f32" ||
+                       opcode == "cvt.rz.f16.f32" || opcode == "cvt.rp.f16.f32" || opcode == "cvt.rm.f16.f32" ||
                        opcode == "cvt.rn.f16.s32" || opcode == "cvt.rn.f16.u32" ||
                        opcode == "cvt.rzi.s32.f16" || opcode == "cvt.rzi.u32.f16" ||
                        opcode == "cvt.s32.f16" || opcode == "cvt.u32.f16") {
@@ -4272,25 +4348,51 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         float value = float_operand(state[tid], b, tid, threads);
                         if (value < 0) value = 0;
                         state[tid].reg[a] = float_to_half(value);
+                    } else if (opcode == "cvt.rz.f16.f32" || opcode == "cvt.rp.f16.f32" || opcode == "cvt.rm.f16.f32") {
+                        char mode = opcode == "cvt.rz.f16.f32" ? 'z' : opcode == "cvt.rp.f16.f32" ? 'p' : 'm';
+                        state[tid].reg[a] = float_to_half_directed(float_operand(state[tid], b, tid, threads), mode);
                     } else
                         state[tid].reg[a] = float_to_half(float_operand(state[tid], b, tid, threads));
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "cvt.rn.f16x2.f32" || opcode == "cvt.rn.bf16x2.f32") {
+            } else if (opcode == "cvt.rn.f16x2.f32" || opcode == "cvt.rn.bf16x2.f32" ||
+                       opcode == "cvt.rn.relu.f16x2.f32") {
                 next(a); next(b); next(c);
                 const bool bf16 = opcode.find(".bf16x2.") != std::string::npos;
+                const bool relu = opcode.find(".relu.") != std::string::npos;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    auto high = bf16 ? float_to_bf16(float_operand(state[tid], b, tid, threads))
-                                     : float_to_half(float_operand(state[tid], b, tid, threads));
-                    auto low = bf16 ? float_to_bf16(float_operand(state[tid], c, tid, threads))
-                                    : float_to_half(float_operand(state[tid], c, tid, threads));
+                    float hi = float_operand(state[tid], b, tid, threads);
+                    float lo = float_operand(state[tid], c, tid, threads);
+                    if (relu && hi < 0) hi = 0;
+                    if (relu && lo < 0) lo = 0;
+                    auto high = bf16 ? float_to_bf16(hi) : float_to_half(hi);
+                    auto low = bf16 ? float_to_bf16(lo) : float_to_half(lo);
                     state[tid].reg[a] = (static_cast<std::uint32_t>(high) << 16) | low;
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "cvt.rn.bf16.f16" || opcode == "cvt.rn.f16.bf16" ||
+                       opcode == "cvt.rna.bf16.f32" || opcode == "cvt.rn.relu.bf16.f32") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode == "cvt.rn.bf16.f16")
+                        state[tid].reg[a] = float_to_bf16(half_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rn.f16.bf16")
+                        state[tid].reg[a] = float_to_half(bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode == "cvt.rna.bf16.f32")
+                        state[tid].reg[a] = float_to_bf16_away(float_operand(state[tid], b, tid, threads));
+                    else {
+                        float value = float_operand(state[tid], b, tid, threads);
+                        if (value < 0) value = 0;
+                        state[tid].reg[a] = float_to_bf16(value);
+                    }
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "neg.f16" || opcode == "abs.f16") {
                 next(a); next(b);
                 for (unsigned tid : active) {
@@ -4340,10 +4442,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "add.rn.bf16" || opcode == "sub.rn.bf16" || opcode == "mul.rn.bf16" ||
+                       opcode == "fma.rn.bf16" ||
                        opcode == "min.bf16" || opcode == "max.bf16" || opcode == "neg.bf16" || opcode == "abs.bf16") {
                 next(a); next(b);
                 const bool unary = opcode == "neg.bf16" || opcode == "abs.bf16";
+                std::string addend;
                 if (!unary) next(c);
+                if (opcode == "fma.rn.bf16") next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     float lhs = bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)));
@@ -4351,6 +4456,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     float value = opcode == "add.rn.bf16" ? lhs + rhs :
                                   opcode == "sub.rn.bf16" ? lhs - rhs :
                                   opcode == "mul.rn.bf16" ? lhs * rhs :
+                                  opcode == "fma.rn.bf16" ? lhs * rhs + bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], addend, tid, threads))) :
                                   opcode == "min.bf16" ? std::min(lhs, rhs) :
                                   opcode == "max.bf16" ? std::max(lhs, rhs) :
                                   opcode == "neg.bf16" ? -lhs : std::fabs(lhs);
@@ -4359,18 +4465,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "add.rn.bf16x2" || opcode == "sub.rn.bf16x2" || opcode == "mul.rn.bf16x2") {
-                next(a); next(b); next(c);
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
+            } else if (opcode == "add.rn.bf16x2" || opcode == "sub.rn.bf16x2" || opcode == "mul.rn.bf16x2" ||
+                       opcode == "fma.rn.bf16x2" || opcode == "min.bf16x2" || opcode == "max.bf16x2" ||
+                       opcode == "neg.bf16x2" || opcode == "abs.bf16x2") {
+                next(a); next(b);
+                const bool unary = opcode == "neg.bf16x2" || opcode == "abs.bf16x2";
+                std::string addend;
+                if (!unary) next(c);
+                if (opcode == "fma.rn.bf16x2") next(addend);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
-                    auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto rhs = unary ? 0u : static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
+                    auto third = addend.empty() ? 0u : static_cast<std::uint32_t>(operand(state[tid], addend, tid, threads));
                     std::uint32_t packed = 0;
                     for (unsigned half = 0; half < 2; ++half) {
                         float x = bf16_to_float(static_cast<std::uint16_t>(lhs >> (16 * half)));
                         float y = bf16_to_float(static_cast<std::uint16_t>(rhs >> (16 * half)));
+                        float z = bf16_to_float(static_cast<std::uint16_t>(third >> (16 * half)));
                         float value = opcode == "add.rn.bf16x2" ? x + y :
-                                      opcode == "sub.rn.bf16x2" ? x - y : x * y;
+                                      opcode == "sub.rn.bf16x2" ? x - y :
+                                      opcode == "mul.rn.bf16x2" ? x * y :
+                                      opcode == "fma.rn.bf16x2" ? x * y + z :
+                                      opcode == "min.bf16x2" ? std::min(x, y) :
+                                      opcode == "max.bf16x2" ? std::max(x, y) :
+                                      opcode == "neg.bf16x2" ? -x : std::fabs(x);
                         packed |= static_cast<std::uint32_t>(float_to_bf16(value)) << (16 * half);
                     }
                     state[tid].reg[a] = packed;
@@ -4378,6 +4498,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+                if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "add.f16" || opcode == "add.rn.f16" || opcode == "sub.f16" || opcode == "sub.rn.f16" ||
                        opcode == "mul.f16" || opcode == "mul.rn.f16" || opcode == "min.f16" || opcode == "max.f16") {
                 next(a); next(b); next(c);
@@ -5395,7 +5516,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
             } else if (opcode == "mad.cc.lo.u32" || opcode == "madc.lo.u32" || opcode == "madc.lo.cc.u32" ||
                        opcode == "mad.cc.hi.u32" || opcode == "madc.hi.u32" || opcode == "madc.hi.cc.u32" ||
-                       opcode == "mad.cc.lo.s32" || opcode == "mad.cc.hi.s32") {
+                       opcode == "mad.cc.lo.s32" || opcode == "mad.cc.hi.s32" ||
+                       opcode == "madc.lo.s32" || opcode == "madc.hi.s32" ||
+                       opcode == "madc.lo.cc.s32" || opcode == "madc.hi.cc.s32") {
                 next(a); next(b); next(c);
                 std::string addend;
                 next(addend);

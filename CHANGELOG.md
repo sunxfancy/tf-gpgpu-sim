@@ -204,6 +204,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Sample 1D and 2D texture arrays and cube maps, query a texture or surface without brackets, and apply `min.xorsign.abs` and `max.xorsign.abs`.
 - Read mipmap texture forms, cubemap arrays, multisample textures, array and cube `tld4`, 16-byte parameters, and absolute min and max.
 - Execute f16 special functions, bf16 arithmetic, packed f16 and bf16 conversions, carry multiply-add aliases, and `testp.nan`.
+- Execute bf16 multiply-add, packed bf16 arithmetic, bf16 compares, directed f16 conversion, and signed carry arithmetic.
 
 ### Added
 
