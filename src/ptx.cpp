@@ -1332,6 +1332,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         tex_width = launch->memory->tex_width;
         tex_height = launch->memory->tex_height;
     }
+    if (launch && launch->memory && launch->memory->surface_bound) {
+        surface = launch->memory->surface;
+        surf_width = launch->memory->surf_width;
+        surf_height = launch->memory->surf_height;
+    }
     if (launch && launch->set_threads) {
         ntid_x = launch->threads[0];
         ntid_y = launch->threads[1];
@@ -8874,7 +8879,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
             throw std::runtime_error("PTX result mismatch");
     }
-    if (launch && launch->memory) launch->memory->global = std::move(memory);
+    if (launch && launch->memory) {
+        launch->memory->global = std::move(memory);
+        if (launch->memory->surface_bound) launch->memory->surface = surface;
+    }
     return launched;
 }
 

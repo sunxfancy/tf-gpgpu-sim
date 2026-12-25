@@ -758,6 +758,52 @@ int main(int argc, char** argv) {
         check(cudaFree(tex_src), "cudaFree");
         check(cudaFree(tex_out), "cudaFree");
         check(cuModuleUnload(tex_module), "cuModuleUnload");
+        CUDA_ARRAY_DESCRIPTOR array_desc{};
+        array_desc.Width = 2;
+        array_desc.Height = 1;
+        array_desc.Format = 3;
+        array_desc.NumChannels = 1;
+        CUarray driver_array = nullptr;
+        check(cuArrayCreate(&driver_array, &array_desc), "cuArrayCreate");
+        check(cuMemcpyHtoA(driver_array, 0, tex_words, sizeof(tex_words)), "cuMemcpyHtoA");
+        CUtexref driver_tex = nullptr;
+        check(cuTexRefCreate(&driver_tex), "cuTexRefCreate");
+        check(cuTexRefSetArray(driver_tex, driver_array, 0), "cuTexRefSetArray");
+        CUmodule tex_module_again = nullptr;
+        CUfunction tex_function_again = nullptr;
+        check(cuModuleLoad(&tex_module_again, tex_path.c_str()), "cuModuleLoad");
+        check(cuModuleGetFunction(&tex_function_again, tex_module_again, "texbind"), "cuModuleGetFunction");
+        void* driver_out = nullptr;
+        check(cudaMalloc(&driver_out, 4), "cudaMalloc");
+        auto driver_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(driver_out));
+        void* driver_params[1] = {&driver_address};
+        check(cuLaunchKernel(tex_function_again, 1, 1, 1, 1, 1, 1, 0, nullptr, driver_params, nullptr), "cuLaunchKernel");
+        check(cudaMemcpy(&tex_value, driver_out, sizeof(tex_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (tex_value != 13) {
+            std::cerr << "driver texture mismatch\n";
+            return 1;
+        }
+        std::string surf_path = std::filesystem::path(argv[1]).parent_path().string() + "/surfbind.ptx";
+        CUmodule surf_module = nullptr;
+        CUfunction surf_function = nullptr;
+        CUsurfref surf_ref = nullptr;
+        check(cuModuleLoad(&surf_module, surf_path.c_str()), "cuModuleLoad");
+        check(cuModuleGetFunction(&surf_function, surf_module, "surfbind"), "cuModuleGetFunction");
+        check(cuModuleGetSurfRef(&surf_ref, surf_module, "surf"), "cuModuleGetSurfRef");
+        check(cuSurfRefSetArray(surf_ref, driver_array, 0), "cuSurfRefSetArray");
+        check(cuLaunchKernel(surf_function, 1, 1, 1, 1, 1, 1, 0, nullptr, driver_params, nullptr), "cuLaunchKernel");
+        check(cudaMemcpy(&tex_value, driver_out, sizeof(tex_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        std::uint32_t surf_back[2] = {};
+        check(cuMemcpyAtoH(surf_back, driver_array, 0, sizeof(surf_back)), "cuMemcpyAtoH");
+        if (tex_value != 14 || surf_back[1] != 14) {
+            std::cerr << "surface bind mismatch\n";
+            return 1;
+        }
+        check(cudaFree(driver_out), "cudaFree");
+        check(cuModuleUnload(tex_module_again), "cuModuleUnload");
+        check(cuModuleUnload(surf_module), "cuModuleUnload");
+        check(cuTexRefDestroy(driver_tex), "cuTexRefDestroy");
+        check(cuArrayDestroy(driver_array), "cuArrayDestroy");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

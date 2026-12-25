@@ -63,6 +63,9 @@ struct TextureBind {
 };
 TextureBind texture_bind;
 bool texture_bound = false;
+void* surface_array = nullptr;
+bool surface_bound = false;
+std::unordered_map<void*, TextureBind> texrefs;
 
 unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
     if (!desc) return 4;
@@ -103,6 +106,35 @@ void refresh_texture() {
         for (unsigned byte = 0; byte < texture_bind.elem && byte < 8; ++byte)
             value |= static_cast<std::uint64_t>(source[i * texture_bind.elem + byte]) << (8 * byte);
         memory.texture[i] = value;
+    }
+}
+
+void refresh_surface() {
+    memory.surface.clear();
+    memory.surface_bound = surface_bound;
+    memory.surf_width = 0;
+    memory.surf_height = 0;
+    if (!surface_bound || !surface_array || !arrays.count(surface_array)) return;
+    auto* stored = static_cast<CudaArray*>(surface_array);
+    memory.surf_width = static_cast<unsigned>(stored->width);
+    memory.surf_height = static_cast<unsigned>(stored->height);
+    std::size_t count = stored->elem ? stored->bytes.size() / stored->elem : 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint64_t value = 0;
+        for (unsigned byte = 0; byte < stored->elem && byte < 8; ++byte)
+            value |= static_cast<std::uint64_t>(stored->bytes[i * stored->elem + byte]) << (8 * byte);
+        memory.surface[i] = value;
+    }
+}
+
+void store_surface() {
+    if (!surface_bound || !surface_array || !arrays.count(surface_array)) return;
+    auto* stored = static_cast<CudaArray*>(surface_array);
+    for (const auto& item : memory.surface) {
+        std::size_t offset = static_cast<std::size_t>(item.first) * stored->elem;
+        if (offset + stored->elem > stored->bytes.size()) continue;
+        for (unsigned byte = 0; byte < stored->elem && byte < 8; ++byte)
+            stored->bytes[offset + byte] = static_cast<std::uint8_t>(item.second >> (8 * byte));
     }
 }
 std::unordered_set<void*> host_allocations;
@@ -1157,10 +1189,13 @@ CUresult cuLaunchKernel(CUfunction function,
                 memory.global[item.second.device + i] = source[i];
         }
         refresh_texture();
+        refresh_surface();
         auto launch_config = device_config();
         auto warps = run_ptx(found->second.module->path, &launch, &launch_config);
         simulated_cycles += simulate_warps(warps, true, false, device_config());
         memory.global = std::move(launch.memory->global);
+        memory.surface = std::move(launch.memory->surface);
+        store_surface();
         for (const auto& item : managed_by_host) {
             auto* dest = static_cast<std::uint8_t*>(item.second.host);
             for (std::size_t i = 0; i < item.second.bytes; ++i) {
@@ -1969,8 +2004,13 @@ cudaError_t cudaDeviceReset() {
     device_flags = 0;
     for (auto& item : arrays) delete static_cast<CudaArray*>(item.first);
     arrays.clear();
+    texrefs.clear();
     texture_bound = false;
     texture_bind = TextureBind{};
+    surface_bound = false;
+    surface_array = nullptr;
+    memory.surface.clear();
+    memory.surface_bound = false;
     last_error = cudaSuccess;
     return cudaSuccess;
 }
@@ -2000,6 +2040,10 @@ cudaError_t cudaFreeArray(cudaArray_t array) {
     auto found = arrays.find(array);
     if (found == arrays.end()) return remember(cudaErrorInvalidValue);
     if (texture_bound && texture_bind.from_array && texture_bind.array == array) texture_bound = false;
+    if (surface_bound && surface_array == array) {
+        surface_bound = false;
+        surface_array = nullptr;
+    }
     arrays.erase(found);
     delete static_cast<CudaArray*>(array);
     return cudaSuccess;
@@ -2060,4 +2104,128 @@ cudaError_t cudaUnbindTexture(const void* texref) {
     if (!texref) return remember(cudaErrorInvalidValue);
     texture_bound = false;
     return cudaSuccess;
+}
+
+unsigned array_elem_bytes(unsigned format, unsigned channels) {
+    unsigned width = 4;
+    if (format == 1 || format == 8) width = 1;
+    else if (format == 2 || format == 9 || format == 0x10) width = 2;
+    if (!channels) channels = 1;
+    return width * channels;
+}
+
+CUresult cuArrayCreate(CUarray* array, const CUDA_ARRAY_DESCRIPTOR* desc) {
+    if (!array || !desc || !desc->Width) return CUDA_ERROR_INVALID_VALUE;
+    if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
+    unsigned elem = array_elem_bytes(desc->Format, desc->NumChannels);
+    std::size_t height = desc->Height ? desc->Height : 1;
+    if (desc->Width > (~std::size_t(0)) / height || desc->Width * height > (~std::size_t(0)) / elem)
+        return CUDA_ERROR_INVALID_VALUE;
+    auto* handle = new CudaArray;
+    handle->width = desc->Width;
+    handle->height = height;
+    handle->elem = elem;
+    handle->bytes.assign(desc->Width * height * elem, 0);
+    arrays[handle] = CudaArray{};
+    *array = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuArrayDestroy(CUarray array) {
+    return cudaFreeArray(array) == cudaSuccess ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult cuArrayGetDescriptor(CUDA_ARRAY_DESCRIPTOR* desc, CUarray array) {
+    if (!desc || !arrays.count(array)) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    desc->Width = stored->width;
+    desc->Height = stored->height;
+    desc->Format = stored->elem == 1 ? 1u : stored->elem == 2 ? 2u : 3u;
+    desc->NumChannels = 1;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyHtoA(CUarray array, std::size_t offset, const void* host, std::size_t bytes) {
+    if (!arrays.count(array) || !host) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return CUDA_ERROR_INVALID_VALUE;
+    auto* in = static_cast<const std::uint8_t*>(host);
+    for (std::size_t i = 0; i < bytes; ++i) stored->bytes[offset + i] = in[i];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyAtoH(void* host, CUarray array, std::size_t offset, std::size_t bytes) {
+    if (!arrays.count(array) || !host) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return CUDA_ERROR_INVALID_VALUE;
+    auto* out = static_cast<std::uint8_t*>(host);
+    for (std::size_t i = 0; i < bytes; ++i) out[i] = stored->bytes[offset + i];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefCreate(CUtexref* texref) {
+    if (!texref || !context_created) return CUDA_ERROR_INVALID_VALUE;
+    auto handle = reinterpret_cast<CUtexref>(next_handle++);
+    texrefs[handle] = TextureBind{};
+    *texref = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefDestroy(CUtexref texref) {
+    if (!texrefs.erase(texref)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetAddress(std::size_t* offset, CUtexref texref, CUdeviceptr address, std::size_t bytes) {
+    if (!texrefs.count(texref) || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(address, bytes);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    texture_bind = TextureBind{false, nullptr, address, bytes, 4, bytes / 4, 1};
+    texture_bound = true;
+    texrefs[texref] = texture_bind;
+    if (offset) *offset = 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetArray(CUtexref texref, CUarray array, unsigned) {
+    if (!texrefs.count(texref) || !arrays.count(array)) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    texture_bind = TextureBind{true, array, 0, stored->bytes.size(), stored->elem, stored->width, stored->height};
+    texture_bound = true;
+    texrefs[texref] = texture_bind;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetAddress(CUdeviceptr* address, CUtexref texref) {
+    auto found = texrefs.find(texref);
+    if (!address || found == texrefs.end()) return CUDA_ERROR_INVALID_VALUE;
+    *address = found->second.address;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuModuleGetTexRef(CUtexref* texref, CUmodule module, const char* name) {
+    if (!texref || !module || !name || !modules.count(module)) return CUDA_ERROR_INVALID_VALUE;
+    if (texrefs.empty()) {
+        CUtexref created = nullptr;
+        if (cuTexRefCreate(&created) != CUDA_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+    }
+    *texref = texrefs.begin()->first;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuSurfRefSetArray(CUsurfref, CUarray array, unsigned) {
+    if (!arrays.count(array)) return CUDA_ERROR_INVALID_VALUE;
+    surface_array = array;
+    surface_bound = true;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuModuleGetSurfRef(CUsurfref* surfref, CUmodule module, const char* name) {
+    if (!surfref || !module || !name || !modules.count(module)) return CUDA_ERROR_INVALID_VALUE;
+    static char surf_token;
+    *surfref = &surf_token;
+    return CUDA_SUCCESS;
 }

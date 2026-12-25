@@ -27,6 +27,10 @@ struct PtxMemory {
     unsigned tex_width = 0;
     unsigned tex_height = 0;
     bool texture_bound = false;
+    std::unordered_map<std::uint64_t, std::uint64_t> surface;
+    unsigned surf_width = 0;
+    unsigned surf_height = 0;
+    bool surface_bound = false;
 };
 
 // Optional launch overrides. A missing field keeps the value from the PTX file.

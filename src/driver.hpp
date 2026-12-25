@@ -13,6 +13,9 @@ using CUmodule = void*;
 using CUfunction = void*;
 using CUstream = void*;
 using CUevent = void*;
+using CUarray = void*;
+using CUtexref = void*;
+using CUsurfref = void*;
 
 constexpr CUresult CUDA_SUCCESS = 0;
 constexpr CUresult CUDA_ERROR_INVALID_VALUE = 1;
@@ -258,6 +261,25 @@ cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void*
                             const cudaChannelFormatDesc* desc, std::size_t bytes);
 cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const cudaChannelFormatDesc* desc);
 cudaError_t cudaUnbindTexture(const void* texref);
+struct CUDA_ARRAY_DESCRIPTOR {
+    std::size_t Width;
+    std::size_t Height;
+    unsigned Format;
+    unsigned NumChannels;
+};
+CUresult cuArrayCreate(CUarray* array, const CUDA_ARRAY_DESCRIPTOR* desc);
+CUresult cuArrayDestroy(CUarray array);
+CUresult cuArrayGetDescriptor(CUDA_ARRAY_DESCRIPTOR* desc, CUarray array);
+CUresult cuMemcpyHtoA(CUarray array, std::size_t offset, const void* host, std::size_t bytes);
+CUresult cuMemcpyAtoH(void* host, CUarray array, std::size_t offset, std::size_t bytes);
+CUresult cuTexRefCreate(CUtexref* texref);
+CUresult cuTexRefDestroy(CUtexref texref);
+CUresult cuTexRefSetAddress(std::size_t* offset, CUtexref texref, CUdeviceptr address, std::size_t bytes);
+CUresult cuTexRefSetArray(CUtexref texref, CUarray array, unsigned flags);
+CUresult cuTexRefGetAddress(CUdeviceptr* address, CUtexref texref);
+CUresult cuModuleGetTexRef(CUtexref* texref, CUmodule module, const char* name);
+CUresult cuSurfRefSetArray(CUsurfref surfref, CUarray array, unsigned flags);
+CUresult cuModuleGetSurfRef(CUsurfref* surfref, CUmodule module, const char* name);
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
