@@ -1,0 +1,31 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x200 7
+// gpusim.expect 0x204 5
+// gpusim.expect 0x208 9
+// gpusim.expect.smem 0x0 5
+
+.const .u32 cval = 7;
+.shared .align 4 .u32 slot;
+.local .u32 spill;
+
+.visible .entry scalar_decl()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<2>;
+    ld.const.u32 %r1, [cval];
+    st.global.u32 [0x200], %r1;
+    mov.u32 %r2, 5;
+    st.shared.u32 [slot], %r2;
+    ld.shared.u32 %r2, [slot];
+    st.global.u32 [0x204], %r2;
+    mov.u32 %r3, 9;
+    mov.u64 %rd1, spill;
+    st.local.u32 [%rd1], %r3;
+    ld.local.u32 %r3, [%rd1];
+    st.global.u32 [0x208], %r3;
+    exit;
+}
