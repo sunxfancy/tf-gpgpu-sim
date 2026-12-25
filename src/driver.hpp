@@ -599,3 +599,41 @@ cudaError_t cudaMemcpyArrayToArray(cudaArray_t dst, std::size_t dst_width, std::
 cudaError_t cudaIpcGetMemHandle(CUipcMemHandle* handle, void* pointer);
 cudaError_t cudaIpcOpenMemHandle(void** pointer, CUipcMemHandle handle, unsigned flags);
 cudaError_t cudaIpcCloseMemHandle(void* pointer);
+struct CUdevprop {
+    int maxThreadsPerBlock;
+    int maxThreadsDim[3];
+    int maxGridSize[3];
+    int sharedMemPerBlock;
+    int totalConstantMemory;
+    int SIMDWidth;
+    int memPitch;
+    int regsPerBlock;
+    int clockRate;
+    int textureAlign;
+};
+CUresult cuDeviceGetProperties(CUdevprop* properties, CUdevice device);
+CUresult cuTexObjectGetResourceViewDesc(CUDA_RESOURCE_VIEW_DESC* view, CUtexObject object);
+CUresult cuFuncSetSharedMemConfig(CUfunction function, int config);
+CUresult cuProfilerStart();
+CUresult cuProfilerStop();
+using CUgraphicsResource = void*;
+CUresult cuGraphicsGLRegisterBuffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags);
+CUresult cuGraphicsUnregisterResource(CUgraphicsResource resource);
+CUresult cuGraphicsResourceSetMapFlags(CUgraphicsResource resource, unsigned flags);
+CUresult cuGraphicsMapResources(unsigned count, CUgraphicsResource* resources, CUstream stream);
+CUresult cuGraphicsUnmapResources(unsigned count, CUgraphicsResource* resources, CUstream stream);
+CUresult cuGraphicsResourceGetMappedPointer(CUdeviceptr* pointer, std::size_t* bytes, CUgraphicsResource resource);
+cudaError_t cudaGetChannelDesc(cudaChannelFormatDesc* desc, cudaArray_t array);
+cudaError_t cudaGetTextureReference(const void** texref, const void* symbol);
+cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, std::size_t dst_width, std::size_t dst_height,
+                                     cudaArray_t src, std::size_t src_width, std::size_t src_height,
+                                     std::size_t width, std::size_t height, cudaMemcpyKind kind);
+cudaError_t cudaGLRegisterBufferObject(unsigned buffer);
+cudaError_t cudaGLMapBufferObject(void** pointer, unsigned buffer);
+cudaError_t cudaGLUnmapBufferObject(unsigned buffer);
+cudaError_t cudaGLUnregisterBufferObject(unsigned buffer);
+cudaError_t cudaGraphicsGLRegisterBuffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags);
+cudaError_t cudaGraphicsMapResources(int count, CUgraphicsResource* resources, cudaStream_t stream);
+cudaError_t cudaGraphicsUnmapResources(int count, CUgraphicsResource* resources, cudaStream_t stream);
+cudaError_t cudaGraphicsResourceGetMappedPointer(void** pointer, std::size_t* bytes, CUgraphicsResource resource);
+cudaError_t cudaGraphicsUnregisterResource(CUgraphicsResource resource);

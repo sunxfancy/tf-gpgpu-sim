@@ -1238,6 +1238,37 @@ int main(int argc, char** argv) {
             return 1;
         }
         check(cuMemFree(batch_word), "cuMemFree");
+        CUdevprop legacy_props{};
+        check(cuDeviceGetProperties(&legacy_props, 0), "cuDeviceGetProperties");
+        if (legacy_props.maxThreadsPerBlock != 1024 || legacy_props.SIMDWidth != 32 ||
+            legacy_props.sharedMemPerBlock != 48 * 1024) {
+            std::cerr << "device properties mismatch\n";
+            return 1;
+        }
+        CUgraphicsResource graphics_resource = nullptr;
+        check(cuGraphicsGLRegisterBuffer(&graphics_resource, 7, 0), "cuGraphicsGLRegisterBuffer");
+        check(cuGraphicsMapResources(1, &graphics_resource, nullptr), "cuGraphicsMapResources");
+        CUdeviceptr graphics_pointer = 0;
+        std::size_t graphics_bytes = 0;
+        check(cuGraphicsResourceGetMappedPointer(&graphics_pointer, &graphics_bytes, graphics_resource),
+              "cuGraphicsResourceGetMappedPointer");
+        std::uint32_t graphics_word = 29;
+        check(cuMemcpyHtoD(graphics_pointer, &graphics_word, 4), "cuMemcpyHtoD");
+        std::uint32_t graphics_back = 0;
+        check(cuMemcpyDtoH(&graphics_back, graphics_pointer, 4), "cuMemcpyDtoH");
+        if (graphics_bytes != 4096 || graphics_back != 29) {
+            std::cerr << "graphics mapping mismatch\n";
+            return 1;
+        }
+        check(cuGraphicsUnmapResources(1, &graphics_resource, nullptr), "cuGraphicsUnmapResources");
+        check(cuGraphicsUnregisterResource(graphics_resource), "cuGraphicsUnregisterResource");
+        check(cudaGLRegisterBufferObject(3), "cudaGLRegisterBufferObject");
+        void* gl_pointer = nullptr;
+        check(cudaGLMapBufferObject(&gl_pointer, 3), "cudaGLMapBufferObject");
+        check(cudaGLUnmapBufferObject(3), "cudaGLUnmapBufferObject");
+        check(cudaGLUnregisterBufferObject(3), "cudaGLUnregisterBufferObject");
+        check(cuProfilerStart(), "cuProfilerStart");
+        check(cuProfilerStop(), "cuProfilerStop");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

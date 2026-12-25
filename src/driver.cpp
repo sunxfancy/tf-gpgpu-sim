@@ -96,7 +96,19 @@ std::unordered_set<void*> mip_levels;
 struct TexObject {
     CUDA_RESOURCE_DESC resource{};
     CUDA_TEXTURE_DESC texture{};
+    CUDA_RESOURCE_VIEW_DESC view{};
+    bool has_view = false;
 };
+struct GraphicsResource {
+    CUdeviceptr pointer = 0;
+    std::size_t bytes = 0;
+    unsigned flags = 0;
+    bool mapped = false;
+    unsigned buffer = 0;
+};
+std::unordered_map<void*, GraphicsResource> graphics;
+std::unordered_map<unsigned, void*> gl_buffers;
+int shared_mem_config = 0;
 std::unordered_map<unsigned long long, TexObject> texobjects;
 
 unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
@@ -2163,6 +2175,10 @@ cudaError_t cudaDeviceReset() {
     mipmaps.clear();
     mip_levels.clear();
     texobjects.clear();
+    for (auto& item : graphics) delete static_cast<GraphicsResource*>(item.first);
+    graphics.clear();
+    gl_buffers.clear();
+    shared_mem_config = 0;
     texture_bound = false;
     texture_bind = TextureBind{};
     surface_bound = false;
@@ -2816,11 +2832,16 @@ bool bind_texture_resource(const CUDA_RESOURCE_DESC& resource) {
 }
 
 CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC* resource,
-                           const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC*) {
+                           const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC* view) {
     if (!object || !resource || !texture || resource->flags || !context_created) return CUDA_ERROR_INVALID_VALUE;
     if (!bind_texture_resource(*resource)) return CUDA_ERROR_INVALID_VALUE;
     CUtexObject handle = next_handle++;
-    texobjects[handle] = TexObject{*resource, *texture};
+    TexObject stored{*resource, *texture, {}, false};
+    if (view) {
+        stored.view = *view;
+        stored.has_view = true;
+    }
+    texobjects[handle] = stored;
     *object = handle;
     return CUDA_SUCCESS;
 }
@@ -3581,4 +3602,204 @@ cudaError_t cudaIpcOpenMemHandle(void** pointer, CUipcMemHandle handle, unsigned
 cudaError_t cudaIpcCloseMemHandle(void* pointer) {
     if (!pointer) return remember(cudaErrorInvalidValue);
     return remember(cuIpcCloseMemHandle(device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+CUresult cuDeviceGetProperties(CUdevprop* properties, CUdevice device) {
+    if (!properties || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    properties->maxThreadsPerBlock = 1024;
+    properties->maxThreadsDim[0] = 1024;
+    properties->maxThreadsDim[1] = 1024;
+    properties->maxThreadsDim[2] = 64;
+    properties->maxGridSize[0] = 2147483647;
+    properties->maxGridSize[1] = 65535;
+    properties->maxGridSize[2] = 65535;
+    properties->sharedMemPerBlock = 48 * 1024;
+    properties->totalConstantMemory = 64 * 1024;
+    properties->SIMDWidth = 32;
+    properties->memPitch = 2147483647;
+    properties->regsPerBlock = 65536;
+    properties->clockRate = 1000000;
+    properties->textureAlign = 256;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexObjectGetResourceViewDesc(CUDA_RESOURCE_VIEW_DESC* view, CUtexObject object) {
+    auto found = texobjects.find(object);
+    if (!view || found == texobjects.end() || !found->second.has_view) return CUDA_ERROR_INVALID_VALUE;
+    *view = found->second.view;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuFuncSetSharedMemConfig(CUfunction function, int config) {
+    if (!functions.count(function) || config < 0 || config > 2) return CUDA_ERROR_INVALID_VALUE;
+    shared_mem_config = config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuProfilerStart() {
+    return context_created ? CUDA_SUCCESS : CUDA_ERROR_NOT_INITIALIZED;
+}
+
+CUresult cuProfilerStop() {
+    return cuProfilerStart();
+}
+
+CUresult register_gl_buffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags) {
+    if (!resource || !context_created || flags > 4) return CUDA_ERROR_INVALID_VALUE;
+    if (gl_buffers.count(buffer)) return CUDA_ERROR_INVALID_VALUE;
+    CUdeviceptr pointer = 0;
+    if (cuMemAlloc(&pointer, 4096) != CUDA_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+    auto* created = new GraphicsResource;
+    created->pointer = pointer;
+    created->bytes = 4096;
+    created->flags = flags;
+    created->buffer = buffer;
+    graphics[created] = *created;
+    gl_buffers[buffer] = created;
+    *resource = created;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphicsGLRegisterBuffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags) {
+    return register_gl_buffer(resource, buffer, flags);
+}
+
+CUresult cuGraphicsUnregisterResource(CUgraphicsResource resource) {
+    auto found = graphics.find(resource);
+    if (found == graphics.end()) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<GraphicsResource*>(resource);
+    if (stored->mapped) return CUDA_ERROR_INVALID_VALUE;
+    gl_buffers.erase(stored->buffer);
+    if (stored->pointer) cuMemFree(stored->pointer);
+    graphics.erase(found);
+    delete stored;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphicsResourceSetMapFlags(CUgraphicsResource resource, unsigned flags) {
+    auto found = graphics.find(resource);
+    if (found == graphics.end() || flags > 2) return CUDA_ERROR_INVALID_VALUE;
+    static_cast<GraphicsResource*>(resource)->flags = flags;
+    found->second.flags = flags;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphicsMapResources(unsigned count, CUgraphicsResource* resources, CUstream stream) {
+    if (!known_stream(stream) || (count && !resources)) return CUDA_ERROR_INVALID_VALUE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!graphics.count(resources[i])) return CUDA_ERROR_INVALID_VALUE;
+        static_cast<GraphicsResource*>(resources[i])->mapped = true;
+        graphics[resources[i]].mapped = true;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphicsUnmapResources(unsigned count, CUgraphicsResource* resources, CUstream stream) {
+    if (!known_stream(stream) || (count && !resources)) return CUDA_ERROR_INVALID_VALUE;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!graphics.count(resources[i]) || !static_cast<GraphicsResource*>(resources[i])->mapped)
+            return CUDA_ERROR_INVALID_VALUE;
+        static_cast<GraphicsResource*>(resources[i])->mapped = false;
+        graphics[resources[i]].mapped = false;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuGraphicsResourceGetMappedPointer(CUdeviceptr* pointer, std::size_t* bytes, CUgraphicsResource resource) {
+    auto found = graphics.find(resource);
+    if (!pointer || found == graphics.end() || !static_cast<GraphicsResource*>(resource)->mapped)
+        return CUDA_ERROR_INVALID_VALUE;
+    *pointer = static_cast<GraphicsResource*>(resource)->pointer;
+    if (bytes) *bytes = static_cast<GraphicsResource*>(resource)->bytes;
+    return CUDA_SUCCESS;
+}
+
+cudaError_t cudaGetChannelDesc(cudaChannelFormatDesc* desc, cudaArray_t array) {
+    if (!desc || !arrays.count(array)) return remember(cudaErrorInvalidValue);
+    auto* stored = static_cast<CudaArray*>(array);
+    *desc = cudaCreateChannelDesc(static_cast<int>(stored->elem * 8), 0, 0, 0, 0);
+    return cudaSuccess;
+}
+
+cudaError_t cudaGetTextureReference(const void** texref, const void* symbol) {
+    if (!texref || !symbol || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    *texref = symbol;
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpy2DArrayToArray(cudaArray_t dst, std::size_t dst_width, std::size_t dst_height,
+                                     cudaArray_t src, std::size_t src_width, std::size_t src_height,
+                                     std::size_t width, std::size_t height, cudaMemcpyKind kind) {
+    if (kind != cudaMemcpyDeviceToDevice || !width || !height || !arrays.count(dst) || !arrays.count(src))
+        return remember(cudaErrorInvalidValue);
+    auto* out = static_cast<CudaArray*>(dst);
+    auto* in = static_cast<CudaArray*>(src);
+    for (std::size_t row = 0; row < height; ++row) {
+        std::size_t dst_offset = ((dst_height + row) * out->width + dst_width) * out->elem;
+        std::size_t src_offset = ((src_height + row) * in->width + src_width) * in->elem;
+        if (cuMemcpyAtoA(dst, dst_offset, src, src_offset, width) != CUDA_SUCCESS)
+            return remember(cudaErrorInvalidValue);
+    }
+    return cudaSuccess;
+}
+
+cudaError_t cudaGLRegisterBufferObject(unsigned buffer) {
+    CUgraphicsResource resource = nullptr;
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(register_gl_buffer(&resource, buffer, 0) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGLMapBufferObject(void** pointer, unsigned buffer) {
+    auto found = gl_buffers.find(buffer);
+    if (!pointer || found == gl_buffers.end()) return remember(cudaErrorInvalidValue);
+    CUgraphicsResource resource = found->second;
+    if (cuGraphicsMapResources(1, &resource, nullptr) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    if (cuGraphicsResourceGetMappedPointer(&address, nullptr, resource) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    *pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
+    return cudaSuccess;
+}
+
+cudaError_t cudaGLUnmapBufferObject(unsigned buffer) {
+    auto found = gl_buffers.find(buffer);
+    if (found == gl_buffers.end()) return remember(cudaErrorInvalidValue);
+    CUgraphicsResource resource = found->second;
+    return remember(cuGraphicsUnmapResources(1, &resource, nullptr) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGLUnregisterBufferObject(unsigned buffer) {
+    auto found = gl_buffers.find(buffer);
+    if (found == gl_buffers.end()) return remember(cudaErrorInvalidValue);
+    return remember(cuGraphicsUnregisterResource(found->second) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGraphicsGLRegisterBuffer(CUgraphicsResource* resource, unsigned buffer, unsigned flags) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuGraphicsGLRegisterBuffer(resource, buffer, flags) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGraphicsMapResources(int count, CUgraphicsResource* resources, cudaStream_t stream) {
+    if (count < 0) return remember(cudaErrorInvalidValue);
+    return remember(cuGraphicsMapResources(static_cast<unsigned>(count), resources, stream) == CUDA_SUCCESS
+                    ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGraphicsUnmapResources(int count, CUgraphicsResource* resources, cudaStream_t stream) {
+    if (count < 0) return remember(cudaErrorInvalidValue);
+    return remember(cuGraphicsUnmapResources(static_cast<unsigned>(count), resources, stream) == CUDA_SUCCESS
+                    ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaGraphicsResourceGetMappedPointer(void** pointer, std::size_t* bytes, CUgraphicsResource resource) {
+    if (!pointer) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    if (cuGraphicsResourceGetMappedPointer(&address, bytes, resource) != CUDA_SUCCESS)
+        return remember(cudaErrorInvalidValue);
+    *pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
+    return cudaSuccess;
+}
+
+cudaError_t cudaGraphicsUnregisterResource(CUgraphicsResource resource) {
+    return remember(cuGraphicsUnregisterResource(resource) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }

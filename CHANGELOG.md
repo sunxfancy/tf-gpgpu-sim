@@ -218,6 +218,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Map host allocations into device memory, launch kernels through the classic parameter API, create surface objects, and write or wait on stream memory values.
 - Link PTX modules, launch registered kernels through the runtime argument setup path, and copy array data between device memory and arrays.
 - Export IPC memory handles, report managed-memory range attributes, and run batched stream memory operations.
+- Register graphics buffer objects, map them to device pointers, and report legacy device properties.
 
 ### Added
 
