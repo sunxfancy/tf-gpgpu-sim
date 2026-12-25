@@ -66,6 +66,16 @@ bool texture_bound = false;
 void* surface_array = nullptr;
 bool surface_bound = false;
 std::unordered_map<void*, TextureBind> texrefs;
+struct TexAttr {
+    unsigned flags = 0;
+    unsigned filter = 0;
+    unsigned address_mode = 0;
+    unsigned format = 3;
+    int channels = 1;
+    unsigned anisotropy = 1;
+};
+std::unordered_map<void*, TexAttr> texattrs;
+std::unordered_set<void*> registered_host;
 
 unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
     if (!desc) return 4;
@@ -2005,6 +2015,8 @@ cudaError_t cudaDeviceReset() {
     for (auto& item : arrays) delete static_cast<CudaArray*>(item.first);
     arrays.clear();
     texrefs.clear();
+    texattrs.clear();
+    registered_host.clear();
     texture_bound = false;
     texture_bind = TextureBind{};
     surface_bound = false;
@@ -2167,11 +2179,13 @@ CUresult cuTexRefCreate(CUtexref* texref) {
     if (!texref || !context_created) return CUDA_ERROR_INVALID_VALUE;
     auto handle = reinterpret_cast<CUtexref>(next_handle++);
     texrefs[handle] = TextureBind{};
+    texattrs[handle] = TexAttr{};
     *texref = handle;
     return CUDA_SUCCESS;
 }
 
 CUresult cuTexRefDestroy(CUtexref texref) {
+    texattrs.erase(texref);
     if (!texrefs.erase(texref)) return CUDA_ERROR_INVALID_HANDLE;
     return CUDA_SUCCESS;
 }
@@ -2228,4 +2242,186 @@ CUresult cuModuleGetSurfRef(CUsurfref* surfref, CUmodule module, const char* nam
     static char surf_token;
     *surfref = &surf_token;
     return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetFlags(CUtexref texref, unsigned flags) {
+    if (!texrefs.count(texref)) return CUDA_ERROR_INVALID_HANDLE;
+    texattrs[texref].flags = flags;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetFlags(unsigned* flags, CUtexref texref) {
+    if (!flags || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *flags = texattrs[texref].flags;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetFilterMode(CUtexref texref, unsigned mode) {
+    if (!texrefs.count(texref) || mode > 1) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].filter = mode;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetFilterMode(unsigned* mode, CUtexref texref) {
+    if (!mode || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *mode = texattrs[texref].filter;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetAddressMode(CUtexref texref, int dim, unsigned mode) {
+    if (!texrefs.count(texref) || dim < 0 || dim > 2 || mode > 3) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].address_mode = mode;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetAddressMode(unsigned* mode, CUtexref texref, int dim) {
+    if (!mode || !texrefs.count(texref) || dim < 0 || dim > 2) return CUDA_ERROR_INVALID_VALUE;
+    *mode = texattrs[texref].address_mode;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetFormat(CUtexref texref, unsigned format, int channels) {
+    if (!texrefs.count(texref) || channels < 1 || channels > 4) return CUDA_ERROR_INVALID_VALUE;
+    texattrs[texref].format = format;
+    texattrs[texref].channels = channels;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetFormat(unsigned* format, int* channels, CUtexref texref) {
+    if (!format || !channels || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
+    *format = texattrs[texref].format;
+    *channels = texattrs[texref].channels;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefGetArray(CUarray* array, CUtexref texref) {
+    auto found = texrefs.find(texref);
+    if (!array || found == texrefs.end() || !found->second.from_array) return CUDA_ERROR_INVALID_VALUE;
+    *array = found->second.array;
+    return CUDA_SUCCESS;
+}
+
+bool copy_region(CUmemorytype type, const void* host, CUdeviceptr device, CUarray array,
+                 std::size_t x, std::size_t y, std::size_t pitch, std::uint8_t* row, std::size_t width, bool write) {
+    if (type == CU_MEMORYTYPE_HOST) {
+        if (!host) return false;
+        auto* base = static_cast<std::uint8_t*>(const_cast<void*>(host)) + y * pitch + x;
+        if (write) {
+            for (std::size_t i = 0; i < width; ++i) base[i] = row[i];
+        } else {
+            for (std::size_t i = 0; i < width; ++i) row[i] = base[i];
+        }
+        return true;
+    }
+    if (type == CU_MEMORYTYPE_DEVICE) {
+        try {
+            require_range(device + y * pitch + x, width);
+        } catch (const std::exception&) {
+            return false;
+        }
+        CUdeviceptr at = device + y * pitch + x;
+        if (write) {
+            for (std::size_t i = 0; i < width; ++i) memory.global[at + i] = row[i];
+        } else {
+            for (std::size_t i = 0; i < width; ++i) {
+                auto found = memory.global.find(at + i);
+                if (found == memory.global.end()) return false;
+                row[i] = found->second;
+            }
+        }
+        return true;
+    }
+    if (type == CU_MEMORYTYPE_ARRAY) {
+        if (!arrays.count(array)) return false;
+        auto* stored = static_cast<CudaArray*>(array);
+        std::size_t at = y * stored->width * stored->elem + x;
+        if (at + width > stored->bytes.size()) return false;
+        if (write) {
+            for (std::size_t i = 0; i < width; ++i) stored->bytes[at + i] = row[i];
+        } else {
+            for (std::size_t i = 0; i < width; ++i) row[i] = stored->bytes[at + i];
+        }
+        return true;
+    }
+    return false;
+}
+
+CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy) {
+    if (!copy || !copy->WidthInBytes || !copy->Height) return CUDA_ERROR_INVALID_VALUE;
+    std::size_t src_pitch = copy->srcPitch ? copy->srcPitch : copy->WidthInBytes;
+    std::size_t dst_pitch = copy->dstPitch ? copy->dstPitch : copy->WidthInBytes;
+    if (src_pitch < copy->WidthInBytes || dst_pitch < copy->WidthInBytes) return CUDA_ERROR_INVALID_VALUE;
+    std::vector<std::uint8_t> row(copy->WidthInBytes);
+    for (std::size_t y = 0; y < copy->Height; ++y) {
+        if (!copy_region(copy->srcMemoryType, copy->srcHost, copy->srcDevice, copy->srcArray,
+                         copy->srcXInBytes, copy->srcY + y, src_pitch, row.data(), copy->WidthInBytes, false))
+            return CUDA_ERROR_INVALID_VALUE;
+        if (!copy_region(copy->dstMemoryType, copy->dstHost, copy->dstDevice, copy->dstArray,
+                         copy->dstXInBytes, copy->dstY + y, dst_pitch, row.data(), copy->WidthInBytes, true))
+            return CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D* copy, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpy2D(copy);
+}
+
+CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpy(dst, src, bytes);
+}
+
+CUresult cuMemHostRegister(void* host, std::size_t bytes, unsigned flags) {
+    if (!host || !bytes || (flags != 0 && flags != 1 && flags != 2 && flags != 4)) return CUDA_ERROR_INVALID_VALUE;
+    registered_host.insert(host);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemHostUnregister(void* host) {
+    if (!registered_host.erase(host)) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemAdvise(CUdeviceptr device, std::size_t bytes, int, CUdevice destination) {
+    if (destination != 0) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(device, bytes);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* num_blocks, CUfunction function, int block_size, std::size_t dynamic_smem, unsigned) {
+    return cuOccupancyMaxActiveBlocksPerMultiprocessor(num_blocks, function, block_size, dynamic_smem);
+}
+
+CUresult cuFuncSetCacheConfig(CUfunction function, int config) {
+    if (!functions.count(function) || config < 0 || config > 3) return CUDA_ERROR_INVALID_VALUE;
+    cache_config = config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamAddCallback(CUstream stream, CUstreamCallback callback, void* user, unsigned flags) {
+    if (!callback || flags != 0 || !known_stream(stream)) return CUDA_ERROR_INVALID_VALUE;
+    callback(stream, CUDA_SUCCESS, user);
+    return CUDA_SUCCESS;
+}
+
+cudaError_t cudaHostRegister(void* host, std::size_t bytes, unsigned flags) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemHostRegister(host, bytes, flags) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaHostUnregister(void* host) {
+    return remember(cuMemHostUnregister(host) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaFuncSetCacheConfig(const void* function, int config) {
+    if (!function || kernels.find(function) == kernels.end() || config < 0 || config > 3)
+        return remember(cudaErrorInvalidValue);
+    cache_config = config;
+    return cudaSuccess;
 }

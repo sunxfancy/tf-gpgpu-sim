@@ -280,6 +280,51 @@ CUresult cuTexRefGetAddress(CUdeviceptr* address, CUtexref texref);
 CUresult cuModuleGetTexRef(CUtexref* texref, CUmodule module, const char* name);
 CUresult cuSurfRefSetArray(CUsurfref surfref, CUarray array, unsigned flags);
 CUresult cuModuleGetSurfRef(CUsurfref* surfref, CUmodule module, const char* name);
+CUresult cuTexRefSetFlags(CUtexref texref, unsigned flags);
+CUresult cuTexRefGetFlags(unsigned* flags, CUtexref texref);
+CUresult cuTexRefSetFilterMode(CUtexref texref, unsigned mode);
+CUresult cuTexRefGetFilterMode(unsigned* mode, CUtexref texref);
+CUresult cuTexRefSetAddressMode(CUtexref texref, int dim, unsigned mode);
+CUresult cuTexRefGetAddressMode(unsigned* mode, CUtexref texref, int dim);
+CUresult cuTexRefSetFormat(CUtexref texref, unsigned format, int channels);
+CUresult cuTexRefGetFormat(unsigned* format, int* channels, CUtexref texref);
+CUresult cuTexRefGetArray(CUarray* array, CUtexref texref);
+enum CUmemorytype {
+    CU_MEMORYTYPE_HOST = 1,
+    CU_MEMORYTYPE_DEVICE = 2,
+    CU_MEMORYTYPE_ARRAY = 3
+};
+struct CUDA_MEMCPY2D {
+    std::size_t srcXInBytes;
+    std::size_t srcY;
+    CUmemorytype srcMemoryType;
+    const void* srcHost;
+    CUdeviceptr srcDevice;
+    CUarray srcArray;
+    std::size_t srcPitch;
+    std::size_t dstXInBytes;
+    std::size_t dstY;
+    CUmemorytype dstMemoryType;
+    void* dstHost;
+    CUdeviceptr dstDevice;
+    CUarray dstArray;
+    std::size_t dstPitch;
+    std::size_t WidthInBytes;
+    std::size_t Height;
+};
+CUresult cuMemcpy2D(const CUDA_MEMCPY2D* copy);
+CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D* copy, CUstream stream);
+CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream);
+CUresult cuMemHostRegister(void* host, std::size_t bytes, unsigned flags);
+CUresult cuMemHostUnregister(void* host);
+CUresult cuMemAdvise(CUdeviceptr device, std::size_t bytes, int advice, CUdevice destination);
+CUresult cuOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* num_blocks, CUfunction function, int block_size, std::size_t dynamic_smem, unsigned flags);
+CUresult cuFuncSetCacheConfig(CUfunction function, int config);
+using CUstreamCallback = void (*)(CUstream stream, CUresult status, void* user);
+CUresult cuStreamAddCallback(CUstream stream, CUstreamCallback callback, void* user, unsigned flags);
+cudaError_t cudaHostRegister(void* host, std::size_t bytes, unsigned flags);
+cudaError_t cudaHostUnregister(void* host);
+cudaError_t cudaFuncSetCacheConfig(const void* function, int config);
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,

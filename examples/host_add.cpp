@@ -804,6 +804,60 @@ int main(int argc, char** argv) {
         check(cuModuleUnload(surf_module), "cuModuleUnload");
         check(cuTexRefDestroy(driver_tex), "cuTexRefDestroy");
         check(cuArrayDestroy(driver_array), "cuArrayDestroy");
+        unsigned char host_tile[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        check(cudaHostRegister(host_tile, sizeof(host_tile), 0), "cudaHostRegister");
+        void* copy_dst = nullptr;
+        check(cudaMalloc(&copy_dst, 8), "cudaMalloc");
+        CUDA_MEMCPY2D copy{};
+        copy.srcMemoryType = CU_MEMORYTYPE_HOST;
+        copy.srcHost = host_tile;
+        copy.srcPitch = 4;
+        copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy.dstDevice = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(copy_dst));
+        copy.dstPitch = 4;
+        copy.WidthInBytes = 4;
+        copy.Height = 2;
+        check(cuMemcpy2D(&copy), "cuMemcpy2D");
+        unsigned char host_back[8] = {};
+        CUDA_MEMCPY2D copy_back{};
+        copy_back.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+        copy_back.srcDevice = copy.dstDevice;
+        copy_back.srcPitch = 4;
+        copy_back.dstMemoryType = CU_MEMORYTYPE_HOST;
+        copy_back.dstHost = host_back;
+        copy_back.dstPitch = 4;
+        copy_back.WidthInBytes = 4;
+        copy_back.Height = 2;
+        check(cuMemcpy2D(&copy_back), "cuMemcpy2D");
+        for (int i = 0; i < 8; ++i) {
+            if (host_back[i] != host_tile[i]) {
+                std::cerr << "memcpy2d mismatch\n";
+                return 1;
+            }
+        }
+        check(cudaFree(copy_dst), "cudaFree");
+        check(cudaHostUnregister(host_tile), "cudaHostUnregister");
+        CUtexref attr_tex = nullptr;
+        check(cuTexRefCreate(&attr_tex), "cuTexRefCreate");
+        check(cuTexRefSetFilterMode(attr_tex, 1), "cuTexRefSetFilterMode");
+        unsigned filter = 0;
+        check(cuTexRefGetFilterMode(&filter, attr_tex), "cuTexRefGetFilterMode");
+        if (filter != 1) {
+            std::cerr << "texture filter mismatch\n";
+            return 1;
+        }
+        check(cuTexRefDestroy(attr_tex), "cuTexRefDestroy");
+        cudaStream_t callback_stream = nullptr;
+        check(cudaStreamCreate(&callback_stream), "cudaStreamCreate");
+        int callback_seen = 0;
+        check(cuStreamAddCallback(callback_stream, [](CUstream, CUresult, void* user) {
+            *static_cast<int*>(user) = 1;
+        }, &callback_seen, 0), "cuStreamAddCallback");
+        if (callback_seen != 1) {
+            std::cerr << "stream callback mismatch\n";
+            return 1;
+        }
+        check(cudaStreamDestroy(callback_stream), "cudaStreamDestroy");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
