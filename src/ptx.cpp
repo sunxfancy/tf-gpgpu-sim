@@ -2322,10 +2322,38 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode.rfind("st.param.", 0) == 0) {
-                next(a); next(b);
+                const unsigned lanes_in_param = vector_lanes(opcode);
+                const unsigned param_width = opcode.find(".u64") != std::string::npos || opcode.find(".s64") != std::string::npos ||
+                                             opcode.find(".b64") != std::string::npos || opcode.find(".f64") != std::string::npos ? 8u : 4u;
+                std::vector<std::string> sources;
+                if (lanes_in_param > 1) {
+                    next(a);
+                    parse_list(sources);
+                } else {
+                    next(a); next(b);
+                    sources.push_back(b);
+                }
+                if (sources.size() != lanes_in_param) throw std::runtime_error("invalid PTX vector operand");
+                std::string pname = param_name(a);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    frames[tid].back()[param_name(a)] = operand(state[tid], b, tid, threads);
+                    auto plus = pname.find('+');
+                    std::string base = plus == std::string::npos ? pname : pname.substr(0, plus);
+                    unsigned base_off = plus == std::string::npos ? 0u : static_cast<unsigned>(number(pname.substr(plus + 1)));
+                    std::uint64_t packed = 0;
+                    for (unsigned lane = 0; lane < lanes_in_param; ++lane) {
+                        auto value = operand(state[tid], sources[lane], tid, threads);
+                        if (param_width < 8) value = static_cast<std::uint32_t>(value);
+                        unsigned lane_off = base_off + lane * param_width;
+                        std::string key = lane_off ? base + "+" + std::to_string(lane_off) : base;
+                        frames[tid].back()[key] = value;
+                        if (param_width == 4 && lane < 2) packed |= value << (32u * lane);
+                        else if (param_width == 8 && lane == 0) packed = value;
+                    }
+                    if (lanes_in_param > 1 && base_off == 0 && param_width == 4 && lanes_in_param == 2)
+                        frames[tid].back()[base] = packed;
+                    else if (lanes_in_param == 1)
+                        frames[tid].back()[pname] = operand(state[tid], sources[0], tid, threads);
                 }
             } else if (opcode.rfind("ld.param.", 0) == 0) {
                 const unsigned lanes_in_param = vector_lanes(opcode);
