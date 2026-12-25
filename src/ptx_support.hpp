@@ -24,6 +24,7 @@ struct Thread {
     std::uint64_t timer = 0;
     std::uint64_t gridid = 1;
     unsigned shared_size = 0;
+    unsigned dynamic_size = 0;
 };
 
 using ByteSpace = std::unordered_map<std::uint64_t, std::uint8_t>;

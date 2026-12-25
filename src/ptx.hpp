@@ -62,6 +62,8 @@ struct PtxLaunch {
     std::string entry;
     std::unordered_map<std::string, std::uint64_t> globals;
     std::unordered_map<std::string, std::vector<std::uint8_t>> constants;
+    bool set_dynamic_shared = false;
+    std::size_t dynamic_shared = 0;
 };
 
 // Execute the documented PTX subset and return the dynamic warp trace.
