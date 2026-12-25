@@ -1,0 +1,67 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x600 0x00000201
+// gpusim.expect 0x604 1
+// gpusim.expect 0x608 2
+// gpusim.expect 0x60c 0x04030201
+// gpusim.expect 0x610 1
+// gpusim.expect 0x614 2
+// gpusim.expect 0x618 3
+// gpusim.expect 0x61c 4
+// gpusim.expect 0x620 0x0004000300020001
+// gpusim.expect 0x628 1
+// gpusim.expect 0x62c 2
+// gpusim.expect 0x630 3
+// gpusim.expect 0x634 4
+
+.visible .entry mov_wide()
+{
+    .reg .b8 %rc<5>;
+    .reg .b16 %rh<6>;
+    .reg .b32 %r1;
+    .reg .b64 %rd1;
+    .reg .u32 %r<10>;
+    mov.u32 %rc1, 1;
+    mov.u32 %rc2, 2;
+    mov.b16 %rh1, {%rc1, %rc2};
+    mov.b16 {%rc3, %rc4}, %rh1;
+    st.global.u32 [0x600], %rh1;
+    mov.u32 %r2, %rc3;
+    mov.u32 %r3, %rc4;
+    st.global.u32 [0x604], %r2;
+    st.global.u32 [0x608], %r3;
+    mov.u32 %rc1, 1;
+    mov.u32 %rc2, 2;
+    mov.u32 %rc3, 3;
+    mov.u32 %rc4, 4;
+    mov.b32 %r1, {%rc1, %rc2, %rc3, %rc4};
+    mov.b32 {%rc1, %rc2, %rc3, %rc4}, %r1;
+    st.global.u32 [0x60c], %r1;
+    mov.u32 %r2, %rc1;
+    mov.u32 %r3, %rc2;
+    mov.u32 %r4, %rc3;
+    mov.u32 %r5, %rc4;
+    st.global.u32 [0x610], %r2;
+    st.global.u32 [0x614], %r3;
+    st.global.u32 [0x618], %r4;
+    st.global.u32 [0x61c], %r5;
+    mov.u32 %rh1, 1;
+    mov.u32 %rh2, 2;
+    mov.u32 %rh3, 3;
+    mov.u32 %rh4, 4;
+    mov.b64 %rd1, {%rh1, %rh2, %rh3, %rh4};
+    mov.b64 {%rh1, %rh2, %rh3, %rh4}, %rd1;
+    st.global.u64 [0x620], %rd1;
+    mov.u32 %r2, %rh1;
+    mov.u32 %r3, %rh2;
+    mov.u32 %r4, %rh3;
+    mov.u32 %r5, %rh4;
+    st.global.u32 [0x628], %r2;
+    st.global.u32 [0x62c], %r3;
+    st.global.u32 [0x630], %r4;
+    st.global.u32 [0x634], %r5;
+    exit;
+}
