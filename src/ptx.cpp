@@ -684,6 +684,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::vector<std::vector<std::unordered_map<std::string, std::uint64_t>>> frames(threads);
     std::vector<std::vector<std::string>> ret_dest(threads);
     std::vector<std::vector<std::string>> ret_reg(threads);
+    std::vector<std::vector<std::unordered_map<std::string, std::uint64_t>>> saved_regs(threads);
     for (unsigned tid = 0; tid < threads; ++tid) frames[tid].push_back({});
     std::vector<std::vector<std::size_t>> breaks(threads);
     std::vector<char> warp_done(warps.size(), 0);
@@ -1542,12 +1543,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                         }
                                     }
                                 }
+                                if (!saved_regs[tid].empty()) {
+                                    state[tid].reg = std::move(saved_regs[tid].back());
+                                    saved_regs[tid].pop_back();
+                                }
                                 if (have && !dest.empty()) {
                                     if (dest[0] == '%') state[tid].reg[dest] = value;
                                     else frames[tid].back()[dest] = value;
                                 }
                             } else if (!ret_reg[tid].empty()) {
                                 ret_reg[tid].pop_back();
+                                if (!saved_regs[tid].empty()) {
+                                    state[tid].reg = std::move(saved_regs[tid].back());
+                                    saved_regs[tid].pop_back();
+                                }
                             }
                         }
                         tpc[tid] = returns[tid].back();
@@ -1588,6 +1597,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         continue;
                     }
                     std::unordered_map<std::string, std::uint64_t> frame;
+                    std::vector<std::pair<std::string, std::uint64_t>> passed;
                     if (sig != funcs.end()) {
                         if (!actuals.empty() && actuals.size() != sig->second.args.size())
                             throw std::runtime_error("PTX call argument count mismatch");
@@ -1596,10 +1606,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             std::uint64_t value = 0;
                             if (frames[tid].back().count(actual)) value = frames[tid].back()[actual];
                             else value = operand(state[tid], actual, tid, threads);
-                            const std::string& formal = sig->second.args[i];
-                            if (!formal.empty() && formal[0] == '%') state[tid].reg[formal] = value;
-                            else frame[formal] = value;
+                            passed.push_back({sig->second.args[i], value});
                         }
+                    }
+                    saved_regs[tid].push_back(state[tid].reg);
+                    state[tid].reg.clear();
+                    for (const auto& item : passed) {
+                        if (!item.first.empty() && item.first[0] == '%') state[tid].reg[item.first] = item.second;
+                        else frame[item.first] = item.second;
                     }
                     frames[tid].push_back(std::move(frame));
                     ret_dest[tid].push_back(ret_name);

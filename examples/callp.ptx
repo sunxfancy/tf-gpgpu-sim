@@ -7,16 +7,17 @@
 // gpusim.expect 0x2604 1
 // gpusim.expect 0x2608 11
 
-.func bump()
+.func (.reg .u32 %out) bump(.reg .u32 %in)
 {
-    add.u32 %r2, %r2, 5;
+    add.u32 %out, %in, 5;
     retp;
 }
 
-.func twice()
+.func (.reg .u32 %out) twice(.reg .u32 %in)
 {
-    callp.uni bump;
-    add.u32 %r2, %r2, 5;
+    .reg .u32 %tmp;
+    callp.uni (%tmp), bump, (%in);
+    add.u32 %out, %tmp, 5;
     retp;
 }
 
@@ -28,7 +29,7 @@
     mov.u32 %tid, %tid.x;
     mov.u32 %r2, 1;
     setp.lt.u32 %p1, %tid, 16;
-    @%p1 callp bump;
+    @%p1 callp (%r2), bump, (%r2);
     setp.ne.u32 %p1, %tid, 0;
     @%p1 bra KEEP;
     mov.u64 %rdst, 0x2600;
@@ -41,7 +42,7 @@ KEEP:
 NEST:
     mov.u32 %r2, 1;
     setp.eq.u32 %p1, %tid, 0;
-    @%p1 callp twice;
+    @%p1 callp (%r2), twice, (%r2);
     setp.ne.u32 %p1, %tid, 0;
     @%p1 bra DONE;
     mov.u64 %rdst, 0x2608;

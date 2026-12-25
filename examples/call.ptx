@@ -5,9 +5,9 @@
 // gpusim.threads 1
 // gpusim.expect 0xa00 6
 
-.func bump()
+.func (.reg .u32 %out) bump(.reg .u32 %in)
 {
-    add.u32 %r2, %r2, 1;
+    add.u32 %out, %in, 1;
     ret;
 }
 
@@ -16,7 +16,7 @@
     .reg .u32 %r<3>;
     .reg .u64 %rd<2>;
     mov.u32 %r2, 5;
-    call bump;
+    call (%r2), bump, (%r2);
     mov.u64 %rd1, 0xa00;
     st.global.u32 [%rd1], %r2;
     exit;
