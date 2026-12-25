@@ -757,6 +757,19 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     if (launch) {
         for (const auto& param : launch->params) params[param.first] = param.second;
     }
+    std::uint64_t param_base = 0x02000000;
+    std::uint64_t param_next = param_base;
+    if (!kernel_name.empty()) {
+        auto recorded = kernel_params.find(kernel_name);
+        if (recorded != kernel_params.end()) {
+            for (const auto& item : recorded->second) {
+                unsigned align = item.align ? item.align : 1u;
+                param_next = (param_next + align - 1) / align * align;
+                if (!symbols.count(item.name)) symbols[item.name] = param_next;
+                param_next += item.bytes ? item.bytes : 4u;
+            }
+        }
+    }
     unsigned threads = ntid_x * ntid_y * ntid_z;
     unsigned grid = grid_x * grid_y * grid_z;
     unsigned sms = 2;
@@ -1169,6 +1182,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (shared_next && address < shared_next) return 's';
                 if (local_next > local_base && address >= local_base && address < local_next) return 'l';
                 if (const_next && address < const_next) return 'c';
+                if (param_next > param_base && address >= param_base && address < param_next) return 'p';
                 return 'g';
             };
             auto spaced_memory = [](const std::string& opcode) {
@@ -2631,15 +2645,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "isspacep.global" || opcode == "isspacep.shared" ||
-                       opcode == "isspacep.local" || opcode == "isspacep.const") {
+                       opcode == "isspacep.local" || opcode == "isspacep.const" || opcode == "isspacep.param") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = operand(state[tid], b, tid, threads);
+                    bool param_address = param_next > param_base && address >= param_base && address < param_next;
                     bool inside = opcode == "isspacep.shared" ? address < shared_next :
                                   opcode == "isspacep.const" ? address < const_next :
                                   opcode == "isspacep.local" ? local_next > local_base && address >= local_base && address < local_next :
-                                  address >= shared_next && address >= const_next && address >= local_next;
+                                  opcode == "isspacep.param" ? param_address :
+                                  !param_address && address >= shared_next && address >= const_next && address >= local_next;
                     state[tid].reg[a] = inside ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};
@@ -6600,6 +6616,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     bool thread_const = const_space;
                     if (generic) {
                         char kind_space = generic_space(address);
+                        if (kind_space == 'p') throw std::runtime_error("PTX generic access to parameter memory");
                         if (!load && kind_space == 'c') throw std::runtime_error("PTX generic store to constant memory");
                         thread_local_space = kind_space == 'l';
                         thread_shared = kind_space == 's';

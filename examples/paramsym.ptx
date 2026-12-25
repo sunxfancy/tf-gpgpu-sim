@@ -1,0 +1,33 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.param value 7
+// gpusim.expect 0x200 7
+// gpusim.expect 0x204 1
+// gpusim.expect 0x208 1
+// gpusim.expect 0x20c 0
+
+.visible .entry param_sym(
+    .param .u32 value
+)
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<3>;
+    .reg .pred %p<3>;
+    ld.param.u32 %r1, [value];
+    mov.u64 %rd1, value;
+    cvta.param.u64 %rd2, value;
+    setp.eq.u64 %p1, %rd1, %rd2;
+    isspacep.param %p2, %rd2;
+    isspacep.global %p3, %rd2;
+    selp.u32 %r2, 1, 0, %p1;
+    st.global.u32 [0x200], %r1;
+    st.global.u32 [0x204], %r2;
+    selp.u32 %r2, 1, 0, %p2;
+    st.global.u32 [0x208], %r2;
+    selp.u32 %r2, 1, 0, %p3;
+    st.global.u32 [0x20c], %r2;
+    exit;
+}
