@@ -58,6 +58,7 @@ struct PtxMemory {
     std::unordered_map<std::uint64_t, unsigned> device_block_x, device_block_y, device_block_z;
     std::unordered_map<std::uint64_t, std::size_t> device_shared;
     std::unordered_map<std::uint64_t, std::size_t> device_bytes;
+    std::uint64_t device_stream_next = 0;
 };
 
 // Optional launch overrides. A missing field keeps the value from the PTX file.

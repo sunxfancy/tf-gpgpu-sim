@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Create a device stream with `cudaStreamCreateWithFlags`. The call accepts `cudaStreamNonBlocking`, writes the stream handle to local memory, and returns success. `examples/devstream.ptx` launches a child kernel on that stream.
 - Launch a child kernel from the device with `cudaGetParameterBufferV2` and `cudaLaunchDeviceV2`. The child grid runs before the launching thread continues, and its stores are visible to the parent. `examples/cdp.ptx` checks that the child writes the parameter it was given.
 - Execute the `vprintf` device call. The format string and each argument occupy 8-byte slots, and the formatted text is written to standard output. `examples/vprintf.ptx` prints `n=7`.
 - Parse several PTX statements on one line, including brace scopes written on that line. A `.reg` declaration inside a scope is a different register from the same name outside it. `examples/ptxsplit.ptx` reports `cycles=52 issued=8 warps=1`.
