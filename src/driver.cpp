@@ -62,7 +62,19 @@ int primary_refs = 0;
 std::unordered_map<CUmodule, Module> modules;
 std::unordered_map<CUfunction, Function> functions;
 std::uintptr_t next_handle = 1;
-std::unordered_set<CUstream> streams;
+struct StreamInfo {
+    unsigned flags = 0;
+    int priority = 0;
+};
+std::unordered_map<CUstream, StreamInfo> streams;
+unsigned context_flags = 0;
+int cache_config = 0;
+int shared_config = 0;
+std::size_t limit_stack = 1024;
+std::size_t limit_printf = 1024 * 1024;
+std::size_t limit_heap = 8 * 1024 * 1024;
+unsigned primary_flags = 0;
+unsigned device_flags = 0;
 struct Event {
     bool recorded = false;
     long long cycle = 0;
@@ -296,11 +308,12 @@ CUresult cuDeviceGetAttribute(int* value, int attribute, CUdevice device) {
     return CUDA_SUCCESS;
 }
 
-CUresult cuCtxCreate(CUcontext* context, unsigned, CUdevice device) {
+CUresult cuCtxCreate(CUcontext* context, unsigned flags, CUdevice device) {
     if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
     if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
     context_created = true;
     current_context = reinterpret_cast<CUcontext>(1);
+    context_flags = flags;
     *context = current_context;
     return CUDA_SUCCESS;
 }
@@ -337,6 +350,103 @@ CUresult cuCtxPopCurrent(CUcontext* context) {
     CUcontext previous = context_stack.back();
     context_stack.pop_back();
     return cuCtxSetCurrent(previous);
+}
+
+CUresult cuCtxGetFlags(unsigned* flags) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!flags) return CUDA_ERROR_INVALID_VALUE;
+    *flags = context_flags;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetApiVersion(CUcontext context, unsigned* version) {
+    if (!context || context != reinterpret_cast<CUcontext>(1) || !version) return CUDA_ERROR_INVALID_VALUE;
+    *version = static_cast<unsigned>(kCudaVersion);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetCacheConfig(int config) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (config < 0 || config > 3) return CUDA_ERROR_INVALID_VALUE;
+    cache_config = config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetCacheConfig(int* config) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!config) return CUDA_ERROR_INVALID_VALUE;
+    *config = cache_config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetSharedMemConfig(int config) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (config < 0 || config > 2) return CUDA_ERROR_INVALID_VALUE;
+    shared_config = config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetSharedMemConfig(int* config) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!config) return CUDA_ERROR_INVALID_VALUE;
+    *config = shared_config;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetLimit(int limit, std::size_t value) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (limit == 0) limit_stack = value;
+    else if (limit == 1) limit_printf = value;
+    else if (limit == 2) limit_heap = value;
+    else return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetLimit(std::size_t* value, int limit) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!value) return CUDA_ERROR_INVALID_VALUE;
+    if (limit == 0) *value = limit_stack;
+    else if (limit == 1) *value = limit_printf;
+    else if (limit == 2) *value = limit_heap;
+    else return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetStreamPriorityRange(int* least, int* greatest) {
+    if (!current_context) return CUDA_ERROR_NOT_INITIALIZED;
+    if (least) *least = 0;
+    if (greatest) *greatest = 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDevicePrimaryCtxSetFlags(CUdevice device, unsigned flags) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (device != 0) return CUDA_ERROR_INVALID_VALUE;
+    primary_flags = flags;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDevicePrimaryCtxGetState(CUdevice device, unsigned* flags, int* active) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (device != 0 || !flags || !active) return CUDA_ERROR_INVALID_VALUE;
+    *flags = primary_flags;
+    *active = primary_refs > 0 ? 1 : 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDeviceGetByPCIBusId(CUdevice* device, const char* pci_bus_id) {
+    if (!initialized) return CUDA_ERROR_NOT_INITIALIZED;
+    if (!device || !pci_bus_id) return CUDA_ERROR_INVALID_VALUE;
+    if (std::string(pci_bus_id) != "0000:00:00.0" && std::string(pci_bus_id) != "0000:00:00")
+        return CUDA_ERROR_INVALID_VALUE;
+    *device = 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemHostGetFlags(unsigned* flags, void* host) {
+    if (!flags || !host || !host_allocations.count(host)) return CUDA_ERROR_INVALID_VALUE;
+    *flags = 0;
+    return CUDA_SUCCESS;
 }
 
 CUresult cuDevicePrimaryCtxRetain(CUcontext* context, CUdevice device) {
@@ -646,6 +756,11 @@ CUresult cuMemsetD16(CUdeviceptr device, unsigned short value, std::size_t count
     }
 }
 
+CUresult cuMemsetD16Async(CUdeviceptr device, unsigned short value, std::size_t count, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemsetD16(device, value, count);
+}
+
 CUresult cuMemsetD8Async(CUdeviceptr device, unsigned char value, std::size_t bytes, CUstream stream) {
     if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
     return cuMemsetD8(device, value, bytes);
@@ -679,6 +794,20 @@ CUresult cuMemsetD32(CUdeviceptr device, unsigned value, std::size_t count) {
     } catch (const std::exception& error) {
         return fail(error);
     }
+}
+
+CUresult cuMemsetD2D32(CUdeviceptr device, std::size_t pitch, unsigned value, std::size_t width, std::size_t height) {
+    if (!width || !height || pitch < width * 4 || pitch % 4) return CUDA_ERROR_INVALID_VALUE;
+    for (std::size_t row = 0; row < height; ++row) {
+        CUresult filled = cuMemsetD32(device + row * pitch, value, width);
+        if (filled != CUDA_SUCCESS) return filled;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuDevicePrimaryCtxReset(CUdevice device) {
+    if (device != 0) return CUDA_ERROR_INVALID_VALUE;
+    return cudaDeviceReset() == cudaSuccess ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 
 CUresult cuModuleLoad(CUmodule* module, const char* path) {
@@ -1001,12 +1130,43 @@ CUresult cuModuleUnload(CUmodule module) {
     return CUDA_SUCCESS;
 }
 
-CUresult cuStreamCreate(CUstream* stream, unsigned) {
+CUresult cuStreamCreate(CUstream* stream, unsigned flags) {
     if (!context_created) return CUDA_ERROR_NOT_INITIALIZED;
     if (!stream) return CUDA_ERROR_INVALID_VALUE;
     auto handle = reinterpret_cast<CUstream>(next_handle++);
-    streams.insert(handle);
+    streams[handle] = StreamInfo{flags, 0};
     *stream = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamCreateWithPriority(CUstream* stream, unsigned flags, int priority) {
+    CUresult created = cuStreamCreate(stream, flags);
+    if (created != CUDA_SUCCESS) return created;
+    streams[*stream].priority = priority;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamGetPriority(CUstream stream, int* priority) {
+    if (!priority) return CUDA_ERROR_INVALID_VALUE;
+    if (!stream) {
+        *priority = 0;
+        return CUDA_SUCCESS;
+    }
+    auto found = streams.find(stream);
+    if (found == streams.end()) return CUDA_ERROR_INVALID_HANDLE;
+    *priority = found->second.priority;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamGetFlags(CUstream stream, unsigned* flags) {
+    if (!flags) return CUDA_ERROR_INVALID_VALUE;
+    if (!stream) {
+        *flags = 0;
+        return CUDA_SUCCESS;
+    }
+    auto found = streams.find(stream);
+    if (found == streams.end()) return CUDA_ERROR_INVALID_HANDLE;
+    *flags = found->second.flags;
     return CUDA_SUCCESS;
 }
 
@@ -1339,6 +1499,67 @@ cudaError_t cudaRuntimeGetVersion(int* version) {
     return cudaSuccess;
 }
 
+cudaError_t cudaDeviceGetPCIBusId(char* pci_bus_id, int length, int device) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuDeviceGetPCIBusId(pci_bus_id, length, device) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaChooseDevice(int* device, const cudaDeviceProp*) {
+    if (!device || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    *device = 0;
+    return cudaSuccess;
+}
+
+cudaError_t cudaThreadSynchronize() {
+    return cudaDeviceSynchronize();
+}
+
+cudaError_t cudaThreadExit() {
+    return cudaDeviceReset();
+}
+
+cudaError_t cudaSetDeviceFlags(unsigned flags) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    device_flags = flags;
+    return cudaSuccess;
+}
+
+cudaError_t cudaDeviceGetLimit(std::size_t* value, int limit) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuCtxGetLimit(value, limit) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaDeviceSetLimit(int limit, std::size_t value) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuCtxSetLimit(limit, value) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaStreamQuery(cudaStream_t stream) {
+    if (!stream) return remember(cudaErrorInvalidValue);
+    return remember(cuStreamQuery(stream) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaStreamCreateWithPriority(cudaStream_t* stream, unsigned flags, int priority) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuStreamCreateWithPriority(stream, flags, priority) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaStreamGetPriority(cudaStream_t stream, int* priority) {
+    return remember(cuStreamGetPriority(stream, priority) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaMemcpy2DAsync(void* dst, std::size_t dst_pitch, const void* src, std::size_t src_pitch,
+                              std::size_t width, std::size_t height, cudaMemcpyKind kind, cudaStream_t stream) {
+    if (!known_stream(stream)) return remember(cudaErrorInvalidValue);
+    return cudaMemcpy2D(dst, dst_pitch, src, src_pitch, width, height, kind);
+}
+
+cudaError_t cudaMemset2D(void* pointer, std::size_t pitch, int value, std::size_t width, std::size_t height) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemsetD2D8(device_address(pointer), pitch, static_cast<unsigned char>(value), width, height) == CUDA_SUCCESS
+                    ? cudaSuccess : cudaErrorInvalidValue);
+}
+
 cudaError_t cudaDeviceGetAttribute(int* value, cudaDeviceAttr attribute, int device) {
     if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
     return remember(cuDeviceGetAttribute(value, static_cast<int>(attribute), device) == CUDA_SUCCESS
@@ -1558,6 +1779,14 @@ cudaError_t cudaGetSymbolAddress(void** device, const void* symbol) {
     return cudaSuccess;
 }
 
+cudaError_t cudaGetSymbolSize(std::size_t* size, const void* symbol) {
+    if (!size) return remember(cudaErrorInvalidValue);
+    auto found = variables.find(symbol);
+    if (found == variables.end()) return remember(cudaErrorInvalidValue);
+    *size = found->second.bytes;
+    return cudaSuccess;
+}
+
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset, cudaMemcpyKind kind) {
     if (!src || kind != cudaMemcpyHostToDevice) return remember(cudaErrorInvalidValue);
@@ -1665,6 +1894,14 @@ cudaError_t cudaDeviceReset() {
     primary_refs = 0;
     current_context = nullptr;
     context_created = false;
+    context_flags = 0;
+    cache_config = 0;
+    shared_config = 0;
+    limit_stack = 1024;
+    limit_printf = 1024 * 1024;
+    limit_heap = 8 * 1024 * 1024;
+    primary_flags = 0;
+    device_flags = 0;
     last_error = cudaSuccess;
     return cudaSuccess;
 }

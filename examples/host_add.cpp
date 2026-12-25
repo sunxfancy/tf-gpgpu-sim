@@ -650,6 +650,64 @@ int main(int argc, char** argv) {
             std::cerr << "last error mismatch\n";
             return 1;
         }
+        unsigned flags = 99;
+        check(cuCtxGetFlags(&flags), "cuCtxGetFlags");
+        int cache = -1;
+        check(cuCtxSetCacheConfig(1), "cuCtxSetCacheConfig");
+        check(cuCtxGetCacheConfig(&cache), "cuCtxGetCacheConfig");
+        if (cache != 1) {
+            std::cerr << "cache config mismatch\n";
+            return 1;
+        }
+        std::size_t stack = 0;
+        check(cudaDeviceSetLimit(0, 2048), "cudaDeviceSetLimit");
+        check(cudaDeviceGetLimit(&stack, 0), "cudaDeviceGetLimit");
+        if (stack != 2048) {
+            std::cerr << "stack limit mismatch\n";
+            return 1;
+        }
+        char bus[32] = {};
+        check(cudaDeviceGetPCIBusId(bus, sizeof(bus), 0), "cudaDeviceGetPCIBusId");
+        if (std::string(bus) != "0000:00:00.0") {
+            std::cerr << "pci bus mismatch\n";
+            return 1;
+        }
+        int chosen = -1;
+        cudaDeviceProp wanted{};
+        check(cudaChooseDevice(&chosen, &wanted), "cudaChooseDevice");
+        if (chosen != 0) {
+            std::cerr << "choose device mismatch\n";
+            return 1;
+        }
+        std::size_t symbol_bytes = 0;
+        check(cudaGetSymbolSize(&symbol_bytes, &counter_host), "cudaGetSymbolSize");
+        if (symbol_bytes != sizeof(std::uint32_t)) {
+            std::cerr << "symbol size mismatch\n";
+            return 1;
+        }
+        void* filled_rows = nullptr;
+        check(cudaMalloc(&filled_rows, 8), "cudaMalloc");
+        check(cudaMemset2D(filled_rows, 4, 0x5a, 4, 2), "cudaMemset2D");
+        unsigned char filled_back[8] = {};
+        check(cudaMemcpy(filled_back, filled_rows, sizeof(filled_back), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        for (unsigned char byte : filled_back) {
+            if (byte != 0x5a) {
+                std::cerr << "memset2d mismatch\n";
+                return 1;
+            }
+        }
+        check(cudaFree(filled_rows), "cudaFree");
+        cudaStream_t queried = nullptr;
+        check(cudaStreamCreateWithPriority(&queried, 0, 0), "cudaStreamCreateWithPriority");
+        check(cudaStreamQuery(queried), "cudaStreamQuery");
+        int priority = 7;
+        check(cudaStreamGetPriority(queried, &priority), "cudaStreamGetPriority");
+        if (priority != 0) {
+            std::cerr << "stream priority mismatch\n";
+            return 1;
+        }
+        check(cudaStreamDestroy(queried), "cudaStreamDestroy");
+        check(cudaThreadSynchronize(), "cudaThreadSynchronize");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
