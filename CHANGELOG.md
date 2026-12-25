@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Execute `selp.pred`, and accept the bracket texture operand used by compiler PTX, including `[coord]` and `[tex, {coord}]`. `examples/texselp.ptx` samples coordinate 1 and selects predicate results.
 - Accept `.shared`, `.local`, and `.const` declarations that name one element and omit the array brackets. A `.const` scalar may carry an initializer. `examples/scalardecl.ptx` reads a constant scalar and writes through shared and local scalars.
 - Provide the `_v2`, `_ptds`, and `_ptsz` CUDA driver entry points. Each one performs the same copy, fill, launch, or stream operation as the matching base entry. `__cudaSynchronizeThreads` returns success.
 - Create a device stream with `cudaStreamCreateWithFlags`. The call accepts `cudaStreamNonBlocking`, writes the stream handle to local memory, and returns success. `examples/devstream.ptx` launches a child kernel on that stream.

@@ -2836,7 +2836,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "selp.u16" || opcode == "selp.s16" || opcode == "selp.b16" ||
                        opcode == "selp.u8" || opcode == "selp.s8" || opcode == "selp.b8" ||
                        opcode == "selp.f32" || opcode == "selp.f64" ||
-                       opcode == "selp.f16" || opcode == "selp.bf16") {
+                       opcode == "selp.f16" || opcode == "selp.bf16" ||
+                       opcode == "selp.pred") {
                 next(a); next(b); next(c);
                 std::string pred_text;
                 next(pred_text);
@@ -2846,13 +2847,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     bool take = read_reg(state[tid], pred_text) != 0;
                     if (negate) take = !take;
-                    const std::string& chosen = take ? b : c;
+                    std::string chosen = take ? b : c;
+                    const bool chosen_neg = !chosen.empty() && chosen[0] == '!';
+                    if (chosen_neg) chosen.erase(chosen.begin());
                     if (opcode == "selp.f32")
                         state[tid].reg[a] = float_bits(float_operand(state[tid], chosen, tid, threads));
                     else if (opcode == "selp.f64")
                         state[tid].reg[a] = double_bits(double_operand(state[tid], chosen, tid, threads));
-                    else
-                        state[tid].reg[a] = operand(state[tid], chosen, tid, threads);
+                    else {
+                        auto value = operand(state[tid], chosen, tid, threads);
+                        state[tid].reg[a] = chosen_neg ? (value == 0 ? 1 : 0) : value;
+                    }
                 }
                 inst.dest = {reg_id(a)};
                 inst.src.push_back(reg_id(pred_text));
@@ -3935,7 +3940,47 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (mip_level || mip_grad) throw std::runtime_error("invalid PTX texture operand");
                     std::string first;
                     next(first);
-                    if (texture_identifier(first)) {
+                    if (!first.empty() && first.front() == '[') {
+                        std::string joined = first;
+                        while (joined.find(']') == std::string::npos) {
+                            std::string more;
+                            next(more);
+                            joined += "," + more;
+                        }
+                        if (joined.front() == '[') joined.erase(joined.begin());
+                        if (!joined.empty() && joined.back() == ']') joined.pop_back();
+                        auto comma = joined.find(',');
+                        std::string inside = joined;
+                        if (comma != std::string::npos) {
+                            std::string lead = joined.substr(0, comma);
+                            while (!lead.empty() && lead.front() == ' ') lead.erase(lead.begin());
+                            if (texture_identifier(lead)) {
+                                tex_ref = lead;
+                                inside = joined.substr(comma + 1);
+                            }
+                        }
+                        std::vector<std::string> coords;
+                        for (char& ch : inside) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
+                        std::istringstream parts(inside);
+                        std::string item;
+                        while (parts >> item) coords.push_back(item);
+                        if (coords.empty()) throw std::runtime_error("invalid PTX texture operand");
+                        if (array_1d || array_2d) {
+                            layer_text = coords.front();
+                            if (coords.size() < (array_2d ? 3u : 2u)) throw std::runtime_error("invalid PTX texture operand");
+                            b = coords[1];
+                            if (array_2d) y_text = coords[2];
+                        } else if (cube) {
+                            if (coords.size() < 3) throw std::runtime_error("invalid PTX texture operand");
+                            b = coords[0];
+                            y_text = coords[1];
+                            z_text = coords[2];
+                        } else {
+                            b = coords.front();
+                            if ((two_d || three_d) && coords.size() > 1) y_text = coords[1];
+                            if (three_d && coords.size() > 2) z_text = coords[2];
+                        }
+                    } else if (texture_identifier(first)) {
                         tex_ref = first;
                         if (array_1d || array_2d) {
                             next(layer_text);
