@@ -1,0 +1,103 @@
+.version 6.3
+.target sm_75
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.texwidth 2
+// gpusim.texheight 1
+// gpusim.tex 0 13
+// gpusim.tex 1 17
+// gpusim.tex 2 29
+// gpusim.tex 3 31
+// gpusim.mem 0x400 11
+// gpusim.mem 0x800 0x400
+// gpusim.mem 0x804 0
+// gpusim.mem 0x808 1
+// gpusim.mem 0x80c 1
+// gpusim.mem 0x810 4
+// gpusim.mem 0x814 4
+// gpusim.mem 0x818 1
+// gpusim.mem 0x81c 1
+// gpusim.mem 0x820 1
+// gpusim.mem 0x824 1
+// gpusim.mem 0x828 1
+// gpusim.mem 0x82c 1
+// gpusim.expect 0x1600 32
+// gpusim.expect 0x1604 32
+// gpusim.expect 0x1608 13
+// gpusim.expect 0x160c 0x40000000
+// gpusim.expect 0x1610 11
+// gpusim.expect 0x1614 4
+// gpusim.expect 0x1618 7
+
+.shared .align 16 .b8 tile[1024];
+.shared .align 16 .b8 bulk[4];
+
+.visible .entry subbyte_ops()
+{
+    .reg .b32 %r<16>;
+    .reg .f32 %f1;
+    .reg .u32 %tid;
+    .reg .u64 %rd<8>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r12, 0;
+FILL:
+    add.u32 %r13, %r12, 0;
+    // eight packed s4 values of 1: 0x11 repeated
+    mov.u32 %r14, 0x11111111;
+    mul.wide.u32 %rd1, %r13, 4;
+    st.shared.u32 [%rd1], %r14;
+    add.u32 %r15, %r13, 32;
+    mul.wide.u32 %rd2, %r15, 4;
+    st.shared.u32 [%rd2], %r14;
+    add.u32 %r12, %r12, 1;
+    setp.lt.u32 %p1, %r12, 32;
+    @%p1 bra FILL;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m8n8k32.shared.s4 {%r0}, [0];
+    wmma.load.b.sync.aligned.row.m8n8k32.shared.s4 {%r1}, [128];
+    mov.u32 %r2, 0;
+    mov.u32 %r3, 0;
+    wmma.mma.sync.aligned.row.col.m8n8k32.s32.s4.s4.s32 {%r2, %r3}, {%r0}, {%r1}, {%r2, %r3};
+    wmma.store.d.sync.aligned.row.m8n8k32.shared.s32 [256], {%r2, %r3};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    ld.shared.u32 %r4, [256];
+    ld.shared.u32 %r5, [260];
+    mov.u64 %rd3, 0x1600;
+    st.global.u32 [%rd3], %r4;
+    mov.u64 %rd3, 0x1604;
+    st.global.u32 [%rd3], %r5;
+    mov.u32 %r6, 0;
+    mov.u32 %r7, 0;
+    mov.u32 %r8, 1;
+    mov.u32 %r8, 0;
+    tex.a.2d.v4.u32.u32 {%r9, %r10, %r11, %r12}, [tex, {%r6, %r7, %r8}];
+    mov.u64 %rd3, 0x1608;
+    st.global.u32 [%rd3], %r9;
+    txq.level.width.f32 %f1, [tex], 0;
+    mov.u64 %rd3, 0x160c;
+    st.global.f32 [%rd3], %f1;
+    mov.u64 %rd4, bulk;
+    mov.u64 %rd5, 0x800;
+    mov.u32 %r6, 0;
+    cp.async.bulk.tensor.4d.shared::cta.global.tile.bulk_group [%rd4], [%rd5, {%r6, %r6, %r6, %r6}];
+    ld.shared.u32 %r4, [%rd4];
+    mov.u64 %rd3, 0x1610;
+    st.global.u32 [%rd3], %r4;
+    mov.u32 %r6, 0x01010101;
+    mov.u32 %r7, 0x01010101;
+    mov.u32 %r8, 0;
+    dp4a.sat.s32.s32 %r9, %r6, %r7, %r8;
+    mov.u64 %rd3, 0x1614;
+    st.global.u32 [%rd3], %r9;
+    lop3.or.b32 %r10, %r6, %r7, %r8, 0xfe;
+    mov.u32 %r11, 7;
+    lop3.or.b32 %r11, %r11, %r8, %r8, 0xfe;
+    mov.u64 %rd3, 0x1618;
+    st.global.u32 [%rd3], %r11;
+DONE:
+    exit;
+}

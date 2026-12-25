@@ -1872,6 +1872,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             abs_minmax = false;
             mip_level = false;
             mip_grad = false;
+            if (opcode.rfind("tex.a.1d.", 0) == 0) opcode.replace(3, 5, ".a1d");
+            else if (opcode.rfind("tex.a.2d.", 0) == 0) opcode.replace(3, 5, ".a2d");
+            else if (opcode.rfind("tex.a.cube.", 0) == 0) opcode.replace(3, 7, ".acube");
+            if (opcode.rfind("tld4.a.2d.", 0) == 0) opcode.replace(4, 5, ".a2d");
+            if (opcode.rfind("lop3.and.", 0) == 0 || opcode.rfind("lop3.or.", 0) == 0 || opcode.rfind("lop3.xor.", 0) == 0) {
+                auto cut = opcode.find('.', 5);
+                if (cut != std::string::npos) opcode.erase(4, cut - 4);
+            }
             if (opcode.rfind("tex.base.", 0) == 0) opcode.erase(3, 5);
             else if (opcode.rfind("tex.level.", 0) == 0) {
                 opcode.erase(3, 6);
@@ -2865,7 +2873,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!third.empty() && third[0] == '%') inst.src.push_back(reg_id(third));
             } else if (opcode == "dp4a.u32.u32" || opcode == "dp4a.s32.s32" ||
-                       opcode == "dp4a.u32.s32" || opcode == "dp4a.s32.u32") {
+                       opcode == "dp4a.u32.s32" || opcode == "dp4a.s32.u32" ||
+                       opcode == "dp4a.sat.u32.u32" || opcode == "dp4a.sat.s32.s32" ||
+                       opcode == "dp4a.sat.u32.s32" || opcode == "dp4a.sat.s32.u32") {
+                const bool sat = opcode.find(".sat.") != std::string::npos;
                 next(a); next(b); next(c);
                 std::string addend;
                 next(addend);
@@ -2875,13 +2886,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     auto lhs = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
                     auto rhs = static_cast<std::uint32_t>(operand(state[tid], c, tid, threads));
-                    std::int32_t sum = static_cast<std::int32_t>(operand(state[tid], addend, tid, threads));
+                    std::int64_t sum = static_cast<std::int32_t>(operand(state[tid], addend, tid, threads));
                     for (int byte = 0; byte < 4; ++byte) {
                         int left = static_cast<int>((lhs >> (8 * byte)) & 0xffu);
                         int right = static_cast<int>((rhs >> (8 * byte)) & 0xffu);
                         if (signed_a && left >= 128) left -= 256;
                         if (signed_b && right >= 128) right -= 256;
                         sum += left * right;
+                    }
+                    const bool signed_result = opcode.rfind(".s32") == opcode.size() - 4;
+                    if (sat) {
+                        if (signed_result) {
+                            if (sum > std::numeric_limits<std::int32_t>::max()) sum = std::numeric_limits<std::int32_t>::max();
+                            if (sum < std::numeric_limits<std::int32_t>::min()) sum = std::numeric_limits<std::int32_t>::min();
+                        } else {
+                            if (sum < 0) sum = 0;
+                            if (sum > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max()))
+                                sum = std::numeric_limits<std::uint32_t>::max();
+                        }
                     }
                     state[tid].reg[a] = static_cast<std::uint32_t>(sum);
                 }
@@ -4176,10 +4198,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
             } else if (opcode.rfind("suq.", 0) == 0 || opcode.rfind("txq.", 0) == 0) {
                 const bool surface_query = opcode.rfind("suq.", 0) == 0;
-                if (opcode.size() < 8 || opcode.compare(opcode.size() - 4, 4, ".b32") != 0)
+                const bool query_f32 = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0;
+                if (opcode.size() < 8 || (opcode.compare(opcode.size() - 4, 4, ".b32") != 0 && !query_f32))
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
                 std::string query = opcode.substr(4, opcode.size() - 8);
                 const bool level = query.rfind("level.", 0) == 0;
+                if (query_f32 && !level) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 if (level) query = query.substr(6);
                 if (surface_query && level) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 next(a);
@@ -4236,7 +4260,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else {
                         throw std::runtime_error("unsupported PTX instruction " + opcode);
                     }
-                    state[tid].reg[a] = value;
+                    if (query_f32) state[tid].reg[a] = float_bits(static_cast<float>(value));
+                    else state[tid].reg[a] = value;
                 }
             } else if (opcode == "tex.1d.u32" || opcode == "tex.2d.u32" ||
                        opcode.rfind("tex.1d.v4.", 0) == 0 || opcode.rfind("tex.2d.v4.", 0) == 0 ||
@@ -6190,6 +6215,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     shape_m = 8;
                     shape_n = 8;
                     shape_k = 4;
+                } else if (opcode.find(".m8n8k32") != std::string::npos) {
+                    shape_m = 8;
+                    shape_n = 8;
+                    shape_k = 32;
                 } else {
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
                 }
@@ -6209,7 +6238,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!stride_text.empty() && stride_text.back() == ',') stride_text.pop_back();
                     }
                     const bool f32 = opcode.find(".f32") != std::string::npos;
-                    const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos ||
+                    const bool bits4 = opcode.find(".s4") != std::string::npos || opcode.find(".u4") != std::string::npos;
+                    const bool integer = bits4 || opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos ||
                                          opcode.find(".s32") != std::string::npos;
                     const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool tf32 = opcode.find(".tf32") != std::string::npos;
@@ -6230,6 +6260,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         else if (shape_m == 32) expect_regs = matrix_a_regs ? 4u : 1u;
                         else expect_regs = 2u;
                     }
+                    if (shape_k == 32 && shape_m == 8) expect_regs = matrix_c ? 2u : 1u;
                     if (regs.size() != expect_regs) throw std::runtime_error("invalid wmma fragment");
                     const bool row = opcode.find(".row") != std::string::npos;
                     const bool matrix_a = opcode.find(".a.") != std::string::npos;
@@ -6251,6 +6282,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         unsigned tid = base + lane;
                         unsigned count = matrix_c ? 8u : 16u;
                         if (integer) count = matrix_c ? 8u : static_cast<unsigned>(regs.size()) * 4u;
+                        if (shape_k == 32 && shape_m == 8) count = matrix_c ? 2u : 8u;
                         else if (bf16 && !matrix_c) count = static_cast<unsigned>(regs.size()) * 2u;
                         else if (tf32 && !matrix_c) count = static_cast<unsigned>(regs.size());
                         else if (f64) count = static_cast<unsigned>(regs.size());
@@ -6258,20 +6290,28 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         const unsigned cols = matrix_a ? shape_k : shape_n;
                         const unsigned elements = rows * cols;
                         const unsigned elem_bytes = f64 ? 8u : (f32 || tf32 || (integer && matrix_c)) ? 4u : integer ? 1u : 2u;
-                        const unsigned pack = integer && !matrix_c ? 4u : 2u;
+                        const unsigned pack = bits4 && !matrix_c ? 8u : integer && !matrix_c ? 4u : 2u;
                         for (unsigned i = 0; i < count; ++i) {
                             unsigned linear = (lane * count + i) % elements;
                             unsigned row_index = linear / cols;
                             unsigned col_index = linear % cols;
                             unsigned lead = row ? row_index : col_index;
                             unsigned follow = row ? col_index : row_index;
-                            auto at = address + (static_cast<std::uint64_t>(lead) * stride + follow) * elem_bytes;
+                            auto element_index = static_cast<std::uint64_t>(lead) * stride + follow;
+                            auto at = address + element_index * elem_bytes;
+                            if (bits4 && !matrix_c) at = address + element_index / 2;
                             if (load) {
                                 if (f64) {
                                     state[tid].reg[regs[i]] = load_bytes(space, at, 8, false, "PTX load from uninitialized address");
                                 } else if (f32 || tf32 || (integer && matrix_c)) {
                                     auto bits = load_bytes(space, at, 4, false, "PTX load from uninitialized address");
                                     state[tid].reg[regs[i]] = bits;
+                                } else if (bits4 && !matrix_c) {
+                                    auto bits = load_bytes(space, at, 1, false, "PTX load from uninitialized address");
+                                    auto nibble = (element_index & 1u) ? (bits >> 4) : (bits & 0xfu);
+                                    auto& slot = state[tid].reg[regs[0]];
+                                    if (i == 0) slot = 0;
+                                    slot |= (nibble & 0xfu) << (4u * i);
                                 } else if (integer) {
                                     auto bits = load_bytes(space, at, 1, false, "PTX load from uninitialized address");
                                     auto& slot = state[tid].reg[regs[i / pack]];
@@ -6288,6 +6328,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                     store_bytes(space, at, state[tid].reg[regs[i]], 8);
                                 } else if (f32 || tf32 || (integer && matrix_c)) {
                                     store_bytes(space, at, state[tid].reg[regs[i]], 4);
+                                } else if (bits4 && !matrix_c) {
+                                    auto nibble = (state[tid].reg[regs[0]] >> (4u * i)) & 0xfu;
+                                    auto old = load_bytes(space, at, 1, true, "");
+                                    auto packed = (element_index & 1u) ? ((old & 0x0fu) | (nibble << 4)) : ((old & 0xf0u) | nibble);
+                                    store_bytes(space, at, packed, 1);
                                 } else if (integer) {
                                     auto bits = state[tid].reg[regs[i / pack]];
                                     store_bytes(space, at, (bits >> (8u * (i % pack))) & 0xffu, 1);
@@ -6301,7 +6346,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 } else {
                     std::vector<std::string> dest, af, bf, cf;
                     parse_list(dest); parse_list(af); parse_list(bf); parse_list(cf);
-                    const bool integer = opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos;
+                    const bool bits4 = opcode.find(".s4") != std::string::npos || opcode.find(".u4") != std::string::npos;
+                    const bool integer = bits4 || opcode.find(".s8") != std::string::npos || opcode.find(".u8") != std::string::npos;
                     const bool bf16 = opcode.find(".bf16") != std::string::npos;
                     const bool tf32 = opcode.find(".tf32") != std::string::npos;
                     const bool f64 = opcode.find(".f64") != std::string::npos;
@@ -6341,7 +6387,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             b_regs = 2;
                         }
                     }
-                    if (dest.size() != (f64 ? 2u : f32 || integer ? 8u : 4u) || cf.size() != dest.size() ||
+                    if (bits4) {
+                        a_regs = 1;
+                        b_regs = 1;
+                    }
+                    if (dest.size() != (bits4 || f64 ? 2u : f32 || integer ? 8u : 4u) || cf.size() != dest.size() ||
                         af.size() != a_regs || bf.size() != b_regs)
                         throw std::runtime_error("invalid wmma fragment");
                     inst.kind = 'A';
@@ -6362,6 +6412,37 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 double sum = bits_double(state[base + lane].reg[cf[i]]);
                                 for (unsigned k = 0; k < shape_k; ++k) sum += a[row][k] * b[k][col];
                                 state[base + lane].reg[dest[i]] = double_bits(sum);
+                            }
+                        }
+                    } else if (bits4) {
+                        int a[8][32] = {};
+                        int b[32][8] = {};
+                        const bool signed_a = opcode.find(".s4.") != std::string::npos;
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            for (unsigned i = 0; i < 8; ++i) {
+                                unsigned linear = lane * 8 + i;
+                                auto abits = static_cast<std::uint32_t>(state[base + lane].reg[af[0]]);
+                                auto bbits = static_cast<std::uint32_t>(state[base + lane].reg[bf[0]]);
+                                int aval = static_cast<int>((abits >> (4u * i)) & 0xfu);
+                                int bval = static_cast<int>((bbits >> (4u * i)) & 0xfu);
+                                if (signed_a && aval >= 8) aval -= 16;
+                                if (opcode.find(".s4.s32") != std::string::npos && bval >= 8) bval -= 16;
+                                a[linear / shape_k][linear % shape_k] = aval;
+                                b[linear / shape_n][linear % shape_n] = bval;
+                            }
+                        }
+                        for (unsigned lane = 0; lane < 32; ++lane) {
+                            for (unsigned i = 0; i < 2; ++i) {
+                                unsigned linear = lane * 2 + i;
+                                unsigned row = linear / shape_n;
+                                unsigned col = linear % shape_n;
+                                std::int64_t sum = static_cast<std::int32_t>(state[base + lane].reg[cf[i]]);
+                                for (unsigned k = 0; k < shape_k; ++k) sum += static_cast<std::int64_t>(a[row][k]) * b[k][col];
+                                if (satfinite) {
+                                    if (sum > std::numeric_limits<std::int32_t>::max()) sum = std::numeric_limits<std::int32_t>::max();
+                                    if (sum < std::numeric_limits<std::int32_t>::min()) sum = std::numeric_limits<std::int32_t>::min();
+                                }
+                                state[base + lane].reg[dest[i]] = static_cast<std::uint32_t>(static_cast<std::int32_t>(sum));
                             }
                         }
                     } else if (integer) {
@@ -6492,11 +6573,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                 }
             } else if (opcode.rfind("cp.async.bulk.tensor.", 0) == 0) {
+                const bool dims5 = opcode.find(".5d.") != std::string::npos;
+                const bool dims4 = opcode.find(".4d.") != std::string::npos;
                 const bool dims3 = opcode.find(".3d.") != std::string::npos;
                 const bool dims2 = opcode.find(".2d.") != std::string::npos;
                 const bool dims1 = opcode.find(".1d.") != std::string::npos;
                 const bool bulk_group = opcode.find(".bulk_group") != std::string::npos;
-                if ((!dims1 && !dims2 && !dims3) ||
+                if ((!dims1 && !dims2 && !dims3 && !dims4 && !dims5) ||
                     (opcode.find(".mbarrier::complete_tx::bytes") == std::string::npos && !bulk_group))
                     throw std::runtime_error("unsupported PTX instruction " + opcode);
                 std::string destination, tensor_text, barrier_text;
@@ -6526,7 +6609,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     } else if (ch != ' ') item.push_back(ch);
                 }
                 if (!item.empty()) coords.push_back(item);
-                if ((dims1 && coords.size() < 1) || (dims2 && coords.size() < 2) || (dims3 && coords.size() < 3))
+                if ((dims1 && coords.size() < 1) || (dims2 && coords.size() < 2) || (dims3 && coords.size() < 3) ||
+                    (dims4 && coords.size() < 4) || (dims5 && coords.size() < 5))
                     throw std::runtime_error("invalid tensor coordinates");
                 inst.kind = 'M';
                 for (unsigned tid : active) {
@@ -6538,28 +6622,44 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     auto elem = static_cast<std::uint32_t>(load_bytes(memory, map + 16, 4, false, "PTX load from uninitialized address"));
                     auto pitch = static_cast<std::uint32_t>(load_bytes(memory, map + 20, 4, false, "PTX load from uninitialized address"));
                     auto box0 = static_cast<std::uint32_t>(load_bytes(memory, map + 24, 4, false, "PTX load from uninitialized address"));
-                    auto box1 = (dims2 || dims3) ? static_cast<std::uint32_t>(load_bytes(memory, map + 28, 4, false, "PTX load from uninitialized address")) : 1u;
-                    auto dim2 = dims3 ? static_cast<std::uint32_t>(load_bytes(memory, map + 32, 4, false, "PTX load from uninitialized address")) : 1u;
-                    auto box2 = dims3 ? static_cast<std::uint32_t>(load_bytes(memory, map + 36, 4, false, "PTX load from uninitialized address")) : 1u;
-                    if (!elem || !box0 || !box1 || !box2 || !dim0) throw std::runtime_error("invalid tensor map");
+                    auto box1 = (dims2 || dims3 || dims4 || dims5) ? static_cast<std::uint32_t>(load_bytes(memory, map + 28, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto dim2 = (dims3 || dims4 || dims5) ? static_cast<std::uint32_t>(load_bytes(memory, map + 32, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto box2 = (dims3 || dims4 || dims5) ? static_cast<std::uint32_t>(load_bytes(memory, map + 36, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto dim3 = (dims4 || dims5) ? static_cast<std::uint32_t>(load_bytes(memory, map + 40, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto box3 = (dims4 || dims5) ? static_cast<std::uint32_t>(load_bytes(memory, map + 44, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto dim4 = dims5 ? static_cast<std::uint32_t>(load_bytes(memory, map + 48, 4, false, "PTX load from uninitialized address")) : 1u;
+                    auto box4 = dims5 ? static_cast<std::uint32_t>(load_bytes(memory, map + 52, 4, false, "PTX load from uninitialized address")) : 1u;
+                    if (!elem || !box0 || !box1 || !box2 || !box3 || !box4 || !dim0) throw std::runtime_error("invalid tensor map");
                     if (!pitch) pitch = dim0 * elem;
                     auto coord0 = static_cast<std::int32_t>(operand(state[tid], coords[0], tid, threads));
-                    auto coord1 = (dims2 || dims3) ? static_cast<std::int32_t>(operand(state[tid], coords[1], tid, threads)) : 0;
-                    auto coord2 = dims3 ? static_cast<std::int32_t>(operand(state[tid], coords[2], tid, threads)) : 0;
+                    auto coord1 = (dims2 || dims3 || dims4 || dims5) ? static_cast<std::int32_t>(operand(state[tid], coords[1], tid, threads)) : 0;
+                    auto coord2 = (dims3 || dims4 || dims5) ? static_cast<std::int32_t>(operand(state[tid], coords[2], tid, threads)) : 0;
+                    auto coord3 = (dims4 || dims5) ? static_cast<std::int32_t>(operand(state[tid], coords[3], tid, threads)) : 0;
+                    auto coord4 = dims5 ? static_cast<std::int32_t>(operand(state[tid], coords[4], tid, threads)) : 0;
                     auto shared_address = address_value(tid, destination);
                     std::uint32_t copied = 0;
                     auto plane = static_cast<std::uint64_t>(pitch) * (dim1 ? dim1 : 1u);
+                    auto volume = plane * (dim2 ? dim2 : 1u);
+                    auto hyper = volume * (dim3 ? dim3 : 1u);
+                    for (std::uint32_t outer = 0; outer < box4; ++outer) {
+                    for (std::uint32_t block = 0; block < box3; ++block) {
                     for (std::uint32_t slice = 0; slice < box2; ++slice) {
                         for (std::uint32_t row = 0; row < box1; ++row) {
                             for (std::uint32_t col = 0; col < box0; ++col) {
                                 std::int32_t x = coord0 + static_cast<std::int32_t>(col);
                                 std::int32_t y = coord1 + static_cast<std::int32_t>(row);
                                 std::int32_t z = coord2 + static_cast<std::int32_t>(slice);
+                                std::int32_t w = coord3 + static_cast<std::int32_t>(block);
+                                std::int32_t v = coord4 + static_cast<std::int32_t>(outer);
                                 std::uint64_t value = 0;
-                                if (x >= 0 && y >= 0 && z >= 0 && static_cast<std::uint32_t>(x) < dim0 &&
-                                    (!(dims2 || dims3) || static_cast<std::uint32_t>(y) < dim1) &&
-                                    (!dims3 || static_cast<std::uint32_t>(z) < dim2)) {
-                                    auto source = global + static_cast<std::uint64_t>(z) * plane +
+                                if (x >= 0 && y >= 0 && z >= 0 && w >= 0 && v >= 0 && static_cast<std::uint32_t>(x) < dim0 &&
+                                    (!(dims2 || dims3 || dims4 || dims5) || static_cast<std::uint32_t>(y) < dim1) &&
+                                    (!(dims3 || dims4 || dims5) || static_cast<std::uint32_t>(z) < dim2) &&
+                                    (!(dims4 || dims5) || static_cast<std::uint32_t>(w) < dim3) &&
+                                    (!dims5 || static_cast<std::uint32_t>(v) < dim4)) {
+                                    auto source = global + static_cast<std::uint64_t>(v) * hyper +
+                                                  static_cast<std::uint64_t>(w) * volume +
+                                                  static_cast<std::uint64_t>(z) * plane +
                                                   static_cast<std::uint64_t>(y) * pitch + static_cast<std::uint64_t>(x) * elem;
                                     value = load_bytes(memory, source, elem, false, "PTX load from uninitialized address");
                                 }
@@ -6567,6 +6667,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                 copied += elem;
                             }
                         }
+                    }
+                    }
                     }
                     if (!bulk_group) {
                         auto barrier_address = address_value(tid, barrier_text);
