@@ -1,0 +1,146 @@
+.version 8.0
+.target sm_90
+.address_size 64
+
+// gpusim.threads 128
+// gpusim.expect 0x5800 0x41000000
+// gpusim.expect 0x5804 0x42000000
+// gpusim.expect 0x5808 128
+// gpusim.expect 0x580c 8
+// gpusim.expect 0x5810 5
+// gpusim.expect 0x5814 9
+// gpusim.expect 0x5818 11
+
+.shared .align 16 .b8 amem[2048];
+.shared .align 16 .b8 bmem[256];
+.shared .align 16 .b8 bits[256];
+.shared .align 4 .b8 tslot[4];
+
+.visible .entry wider_mma()
+{
+    .reg .b32 %r<20>;
+    .reg .b32 %d<8>;
+    .reg .u32 %tid;
+    .reg .u64 %rd<10>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r7, 0;
+FILLA:
+    mad.lo.u32 %r8, %tid, 4, %r7;
+    mul.wide.u32 %rd1, %r8, 4;
+    mov.u64 %rd2, amem;
+    add.u64 %rd1, %rd1, %rd2;
+    mov.u32 %r9, 0x3f800000;
+    st.shared.u32 [%rd1], %r9;
+    add.u32 %r7, %r7, 1;
+    setp.lt.u32 %p1, %r7, 4;
+    @%p1 bra FILLA;
+    setp.ge.u32 %p1, %tid, 64;
+    @%p1 bra FILLB_DONE;
+    mov.u32 %r7, 0;
+FILLB:
+    mov.u32 %r8, %tid;
+    mul.wide.u32 %rd1, %r8, 4;
+    mov.u64 %rd2, bmem;
+    add.u64 %rd1, %rd1, %rd2;
+    st.shared.u32 [%rd1], %r9;
+    add.u32 %r7, %r7, 1;
+    setp.lt.u32 %p1, %r7, 1;
+    @%p1 bra FILLB;
+FILLB_DONE:
+    bar.sync 0;
+    mov.u64 %rd3, 0x20000;
+    mov.u64 %rd4, 0x20080;
+    mov.u32 %d0, 0;
+    mov.u32 %d1, 0;
+    mov.u32 %d2, 0;
+    mov.u32 %d3, 0;
+    wgmma.mma_async.sync.aligned.m64n8k8.f32.tf32.tf32 {%d0, %d1, %d2, %d3}, %rd3, %rd4, 0, 1, 1, 0, 0;
+    wgmma.commit_group.sync.aligned;
+    wgmma.wait_group.sync.aligned 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra REST;
+    mov.u64 %rd6, 0x5800;
+    st.global.u32 [%rd6], %d0;
+REST:
+    bar.sync 0;
+    mov.u32 %r1, 0x3f803f80;
+    mov.u32 %r2, 0x3f803f80;
+    mov.u32 %r3, 0x3f803f80;
+    mov.u32 %r4, 0x3f803f80;
+    mov.u32 %r5, 0x3f803f80;
+    mov.u32 %r6, 0x3f803f80;
+    mov.u32 %r10, 0x3f803f80;
+    mov.u32 %r11, 0x3f803f80;
+    mov.u32 %d4, 0;
+    mov.u32 %d5, 0;
+    mov.u32 %d6, 0;
+    mov.u32 %d7, 0;
+    setp.ge.u32 %p1, %tid, 32;
+    @%p1 bra BIT;
+    mma.sync.aligned.m16n8k32.row.col.f32.bf16.bf16.f32 {%d4, %d5, %d6, %d7}, {%r1, %r2, %r3, %r4, %r5, %r6, %r10, %r11}, {%r1, %r2, %r3, %r4}, {%d4, %d5, %d6, %d7};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra BIT;
+    mov.u64 %rd6, 0x5804;
+    st.global.u32 [%rd6], %d4;
+BIT:
+    bar.sync 0;
+    mov.u32 %r7, 0;
+FILLBIT:
+    mad.lo.u32 %r8, %tid, 2, %r7;
+    setp.ge.u32 %p1, %r8, 256;
+    @%p1 bra BITDONE;
+    mov.u64 %rd2, bits;
+    mul.wide.u32 %rd1, %r8, 1;
+    add.u64 %rd1, %rd1, %rd2;
+    mov.u32 %r9, 0xff;
+    st.shared.u8 [%rd1], %r9;
+    add.u32 %r7, %r7, 1;
+    setp.lt.u32 %p1, %r7, 2;
+    @%p1 bra FILLBIT;
+BITDONE:
+    bar.sync 0;
+    setp.ge.u32 %p1, %tid, 32;
+    @%p1 bra VIDEO;
+    mov.u64 %rd2, bits;
+    wmma.load.a.sync.aligned.row.m8n8k128.shared.b1 {%r12}, [%rd2];
+    add.u64 %rd7, %rd2, 128;
+    wmma.load.b.sync.aligned.row.m8n8k128.shared.b1 {%r13}, [%rd7];
+    mov.u32 %r14, 0;
+    mov.u32 %r15, 0;
+    wmma.mma.sync.aligned.row.col.m8n8k128.s32.b1.b1.s32.and.popc {%r14, %r15}, {%r12}, {%r13}, {%r14, %r15};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra VIDEO;
+    mov.u64 %rd6, 0x5808;
+    st.global.u32 [%rd6], %r14;
+VIDEO:
+    bar.sync 0;
+    setp.ge.u32 %p1, %tid, 32;
+    @%p1 bra DONE;
+    mov.u64 %rd1, tslot;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%rd1], 32;
+    ld.shared.b32 %r4, [%rd1];
+    mov.u32 %r5, 9;
+    mov.u32 %r6, 11;
+    tcgen05.st.sync.aligned.16x128b.x1.b32 [%r4], {%r5, %r6};
+    tcgen05.ld.sync.aligned.16x128b.x1.b32 {%r7, %r8}, [%r4];
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %r4, 32;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u32 %r1, 1;
+    mov.u32 %r2, 3;
+    vshl.u32.u32.u32 %r3, %r1, %r2;
+    mov.u64 %rd6, 0x580c;
+    st.global.u32 [%rd6], %r3;
+    mov.u32 %r1, 4;
+    mov.u32 %r2, 6;
+    vavrg.u32.u32.u32 %r3, %r1, %r2;
+    mov.u64 %rd6, 0x5810;
+    st.global.u32 [%rd6], %r3;
+    mov.u64 %rd6, 0x5814;
+    st.global.u32 [%rd6], %r7;
+    mov.u64 %rd6, 0x5818;
+    st.global.u32 [%rd6], %r8;
+DONE:
+    exit;
+}
