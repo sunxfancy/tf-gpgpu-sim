@@ -226,6 +226,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `wgmma.mma_async` for f16 and bf16 warpgroup tiles, reduce a shared tile into global memory, and add peer 3D copies plus texture-reference binding.
 - Allocate tensor memory, load and store 32-bit tensor-memory lanes, convert between fp8 and f16, and report occupancy with flags.
 - Execute WMMA `m8n8k32` sub-byte tiles, 4D and 5D tensor copies, array texture fetches written as `tex.a.2d`, floating-point texture queries, saturating `dp4a`, and `lop3` with a boolean operator.
+- Execute tf32 warpgroup MMA, bf16 `m16n8k32` MMA, binary WMMA, 16-lane tensor-memory loads and stores, `vshl`, and `vavrg`.
 
 ### Added
 
