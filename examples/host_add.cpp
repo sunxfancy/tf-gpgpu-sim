@@ -1327,6 +1327,68 @@ int main(int argc, char** argv) {
             return 1;
         }
         check(cuMemFree(alias_word), "cuMemFree");
+        {
+        const char* regtex_ptx =
+            ".version 6.4\n.target sm_50\n.address_size 64\n"
+            ".visible .entry regtex(.param .u64 out)\n{\n"
+            ".reg .f32 %f<3>;\n.reg .u64 %rd<2>;\n"
+            "ld.param.u64 %rd1, [out];\n"
+            "mov.f32 %f1, 0f3F000000;\n"
+            "tex.1d.v4.f32.f32 {%f2, _, _, _}, regtex, {%f1};\n"
+            "st.global.f32 [%rd1], %f2;\n"
+            "exit;\n}\n";
+        void** reg_fatbin = __cudaRegisterFatBinary(const_cast<char*>(regtex_ptx));
+        __cudaRegisterFatBinaryEnd(reg_fatbin);
+        static char regtex_host;
+        static char regtex_ref;
+        __cudaRegisterFunction(reg_fatbin, &regtex_host, const_cast<char*>("regtex"), "regtex",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        __cudaRegisterTexture(reg_fatbin, &regtex_ref, nullptr, "regtex", 1, 1, 0);
+        __cudaRegisterShared(reg_fatbin, nullptr);
+        __cudaRegisterSharedVar(reg_fatbin, nullptr, 0, 0, 0);
+        void* tex_words = nullptr;
+        void* tex_out = nullptr;
+        check(cudaMalloc(&tex_words, 8), "cudaMalloc");
+        check(cudaMalloc(&tex_out, 4), "cudaMalloc");
+        std::uint32_t tex_input[2] = {11, 13};
+        check(cudaMemcpy(tex_words, tex_input, sizeof(tex_input), cudaMemcpyHostToDevice), "cudaMemcpy");
+        cudaChannelFormatDesc tex_channel = cudaCreateChannelDesc(32, 0, 0, 0, 0);
+        std::size_t tex_offset = 1;
+        check(cudaBindTexture(&tex_offset, &regtex_ref, tex_words, &tex_channel, 8), "cudaBindTexture");
+        auto tex_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(tex_out));
+        void* tex_params[1] = {&tex_address};
+        dim3 pushed_grid;
+        dim3 pushed_block;
+        std::size_t pushed_shared = 99;
+        cudaStream_t pushed_stream = reinterpret_cast<cudaStream_t>(1);
+        if (__cudaPushCallConfiguration(dim3(1), dim3(1), 0, nullptr) != 0) {
+            std::cerr << "push configuration failed\n";
+            return 1;
+        }
+        check(__cudaPopCallConfiguration(&pushed_grid, &pushed_block, &pushed_shared, &pushed_stream),
+              "__cudaPopCallConfiguration");
+        if (pushed_grid.x != 1 || pushed_block.x != 1 || pushed_shared != 0 || pushed_stream != nullptr) {
+            std::cerr << "popped configuration mismatch\n";
+            return 1;
+        }
+        check(cudaLaunchKernel(&regtex_host, pushed_grid, pushed_block, tex_params, pushed_shared, pushed_stream),
+              "cudaLaunchKernel");
+        float registered_tex = 0;
+        check(cudaMemcpy(&registered_tex, tex_out, sizeof(registered_tex), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaUnbindTexture(&regtex_ref), "cudaUnbindTexture");
+        int flagged_blocks = 0;
+        check(cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(&flagged_blocks, &regtex_host, 32, 0, 0),
+              "cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags");
+        int peer_access = -1;
+        check(cudaDeviceCanAccessPeer(&peer_access, 0, 0), "cudaDeviceCanAccessPeer");
+        check(cudaFree(tex_words), "cudaFree");
+        check(cudaFree(tex_out), "cudaFree");
+        __cudaUnregisterFatBinary(reg_fatbin);
+        if (tex_offset != 0 || registered_tex != 13.0f || flagged_blocks != 1 || peer_access != 0) {
+            std::cerr << "registered texture mismatch\n";
+            return 1;
+        }
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
