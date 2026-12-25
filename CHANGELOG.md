@@ -203,6 +203,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Gather a 2D texture footprint with `tld4`, access surfaces with `sust.p` and `suld.p`, reduce a surface from a coordinate-only operand, and execute `mad.wide.u16` and `mad.wide.s16`.
 - Sample 1D and 2D texture arrays and cube maps, query a texture or surface without brackets, and apply `min.xorsign.abs` and `max.xorsign.abs`.
 - Read mipmap texture forms, cubemap arrays, multisample textures, array and cube `tld4`, 16-byte parameters, and absolute min and max.
+- Execute f16 special functions, bf16 arithmetic, packed f16 and bf16 conversions, carry multiply-add aliases, and `testp.nan`.
 
 ### Added
 
