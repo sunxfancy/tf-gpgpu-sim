@@ -89,6 +89,12 @@ struct TexAttr {
     float border[4] = {};
 };
 std::unordered_map<void*, TexAttr> texattrs;
+struct RegisteredTexture {
+    std::string name;
+    int dim = 0;
+    int norm = 0;
+};
+std::unordered_map<const void*, RegisteredTexture> registered_textures;
 std::unordered_set<void*> registered_host;
 struct Mipmap {
     std::vector<CUarray> levels;
@@ -2009,6 +2015,41 @@ void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char*, const char* 
     variables[hostVar] = RegisteredVar{found->second, deviceName, size};
 }
 
+void __cudaRegisterFatBinaryEnd(void** fatCubinHandle) {
+    (void)fatCubinHandle;
+}
+
+void __cudaRegisterTexture(void** fatCubinHandle, const void* hostVar, const void**,
+                           const char* deviceName, int dim, int norm, int) {
+    if (!fatCubinHandle || !fatbins.count(fatCubinHandle) || !hostVar || !deviceName || !deviceName[0]) return;
+    registered_textures[hostVar] = RegisteredTexture{deviceName, dim, norm};
+}
+
+void __cudaRegisterShared(void** fatCubinHandle, void** devicePtr) {
+    (void)fatCubinHandle;
+    (void)devicePtr;
+}
+
+void __cudaRegisterSharedVar(void** fatCubinHandle, void** devicePtr, std::size_t, std::size_t, int) {
+    (void)fatCubinHandle;
+    (void)devicePtr;
+}
+
+unsigned __cudaPushCallConfiguration(dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream) {
+    return cudaConfigureCall(grid, block, shared_bytes, stream) == cudaSuccess ? 0u : 1u;
+}
+
+cudaError_t __cudaPopCallConfiguration(dim3* grid, dim3* block, std::size_t* shared_bytes, cudaStream_t* stream) {
+    if (!grid || !block || !shared_bytes || !stream || launch_stack.empty()) return remember(cudaErrorInvalidValue);
+    LaunchConfig config = launch_stack.back();
+    launch_stack.pop_back();
+    *grid = config.grid;
+    *block = config.block;
+    *shared_bytes = config.shared;
+    *stream = config.stream;
+    return cudaSuccess;
+}
+
 void __cudaUnregisterFatBinary(void** fatCubinHandle) {
     auto found = fatbins.find(fatCubinHandle);
     if (found != fatbins.end()) {
@@ -2120,6 +2161,18 @@ cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, const
                         : cudaErrorInvalidValue);
 }
 
+cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* num_blocks, const void* function, int block_size,
+                                                                  std::size_t dynamic_smem, unsigned flags) {
+    if (flags != 0) return remember(cudaErrorInvalidValue);
+    return cudaOccupancyMaxActiveBlocksPerMultiprocessor(num_blocks, function, block_size, dynamic_smem);
+}
+
+cudaError_t cudaDeviceCanAccessPeer(int* can_access, int device, int peer) {
+    if (!can_access || device != 0 || peer != 0) return remember(cudaErrorInvalidValue);
+    *can_access = 0;
+    return cudaSuccess;
+}
+
 cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit) {
     if (!min_grid_size || !block_size) return remember(cudaErrorInvalidValue);
     int limit = block_size_limit > 0 ? block_size_limit : kMaxThreadsPerBlock;
@@ -2168,6 +2221,7 @@ cudaError_t cudaDeviceReset() {
     for (auto& item : links) delete static_cast<LinkState*>(item.first);
     links.clear();
     launch_stack.clear();
+    registered_textures.clear();
     memory.global.clear();
     memory.texture.clear();
     memory.texture_bound = false;
@@ -2290,6 +2344,9 @@ cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void*
     texture_bound = true;
     bound_texref = texref;
     bound_texobject = 0;
+    auto registered = registered_textures.find(texref);
+    if (registered != registered_textures.end() && registered->second.norm)
+        texattrs[const_cast<void*>(texref)].flags |= 2u;
     if (offset) *offset = 0;
     return cudaSuccess;
 }
@@ -2304,6 +2361,9 @@ cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const 
     texture_bound = true;
     bound_texref = texref;
     bound_texobject = 0;
+    auto registered = registered_textures.find(texref);
+    if (registered != registered_textures.end() && registered->second.norm)
+        texattrs[const_cast<void*>(texref)].flags |= 2u;
     return cudaSuccess;
 }
 

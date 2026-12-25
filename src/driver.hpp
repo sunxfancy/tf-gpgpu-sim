@@ -175,6 +175,9 @@ struct cudaFuncAttributes {
 cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attributes, const void* function);
 cudaError_t cudaFuncSetAttribute(const void* function, int attribute, int value);
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, const void* function, int block_size, std::size_t dynamic_smem);
+cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(int* num_blocks, const void* function, int block_size,
+                                                                  std::size_t dynamic_smem, unsigned flags);
+cudaError_t cudaDeviceCanAccessPeer(int* can_access, int device, int peer);
 cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit);
 cudaError_t cudaOccupancyMaxPotentialBlockSizeWithFlags(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit, unsigned flags);
 cudaError_t cudaGetDeviceCount(int* count);
@@ -243,6 +246,13 @@ void __cudaRegisterFunction(void** fatCubinHandle, const char* hostFun, char* de
 void __cudaRegisterVar(void** fatCubinHandle, char* hostVar, char* deviceAddress, const char* deviceName,
                        int ext, std::size_t size, int constant, int global);
 void __cudaUnregisterFatBinary(void** fatCubinHandle);
+void __cudaRegisterFatBinaryEnd(void** fatCubinHandle);
+void __cudaRegisterTexture(void** fatCubinHandle, const void* hostVar, const void** deviceAddress,
+                           const char* deviceName, int dim, int norm, int ext);
+void __cudaRegisterShared(void** fatCubinHandle, void** devicePtr);
+void __cudaRegisterSharedVar(void** fatCubinHandle, void** devicePtr, std::size_t size, std::size_t alignment, int storage);
+unsigned __cudaPushCallConfiguration(dim3 grid, dim3 block, std::size_t shared_bytes = 0, cudaStream_t stream = nullptr);
+cudaError_t __cudaPopCallConfiguration(dim3* grid, dim3* block, std::size_t* shared_bytes, cudaStream_t* stream);
 cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
                              void** args, std::size_t shared_bytes, cudaStream_t stream);
 cudaError_t cudaGetSymbolAddress(void** device, const void* symbol);
