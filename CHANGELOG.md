@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Execute the `vprintf` device call. The format string and each argument occupy 8-byte slots, and the formatted text is written to standard output. `examples/vprintf.ptx` prints `n=7`.
 - Parse several PTX statements on one line, including brace scopes written on that line. A `.reg` declaration inside a scope is a different register from the same name outside it. `examples/ptxsplit.ptx` reports `cycles=52 issued=8 warps=1`.
 - Give each PTX call its own register set, matching GPGPU-Sim. A callee write no longer changes the caller's registers. `examples/callreg.ptx` reports `cycles=51 issued=8 warps=1`.
 - Pass `.reg` parameters and return values on `call`.
