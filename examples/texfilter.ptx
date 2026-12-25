@@ -1,0 +1,41 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.texheight 2
+// gpusim.texfilter 1
+// gpusim.texaddr 1
+// gpusim.tex2 0 0 0
+// gpusim.tex2 1 0 10
+// gpusim.tex2 0 1 20
+// gpusim.tex2 1 1 30
+// gpusim.expect 0x5a00 0x40a00000
+// gpusim.expect 0x5a04 30
+// gpusim.expect 0x5a08 1
+// gpusim.expect 0x5a0c 1
+
+.visible .entry tex_filter()
+{
+    .reg .f32 %f<4>;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<2>;
+    mov.f32 %f1, 0f3f000000;
+    mov.f32 %f2, 0f00000000;
+    tex.2d.v4.f32.f32 {%f3, _, _, _}, tex, {%f1, %f2};
+    mov.u64 %rd1, 0x5a00;
+    st.global.f32 [%rd1], %f3;
+    mov.u32 %r1, 5;
+    mov.u32 %r2, 4;
+    tex.2d.u32 %r3, %r1, %r2;
+    mov.u64 %rd1, 0x5a04;
+    st.global.u32 [%rd1], %r3;
+    txq.filter_mode.b32 %r1, tex;
+    txq.addr_mode_0.b32 %r2, tex;
+    mov.u64 %rd1, 0x5a08;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0x5a0c;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

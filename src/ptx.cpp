@@ -1018,6 +1018,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::uint64_t, std::uint64_t> surface;
     unsigned tex_width = 0;
     unsigned tex_height = 0;
+    bool tex_sampler = false;
+    unsigned tex_filter = 0;
+    unsigned tex_flags = 0;
+    unsigned tex_address[3] = {0, 0, 0};
+    float tex_border[4] = {};
     unsigned surf_width = 0;
     unsigned surf_height = 0;
     unsigned surf_depth = 0;
@@ -1128,6 +1133,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             tex_width = static_cast<unsigned>(number(trim(line.substr(19))));
         } else if (line.rfind("// gpusim.texheight ", 0) == 0) {
             tex_height = static_cast<unsigned>(number(trim(line.substr(20))));
+        } else if (line.rfind("// gpusim.texfilter ", 0) == 0) {
+            tex_filter = static_cast<unsigned>(number(trim(line.substr(20))));
+            tex_sampler = true;
+        } else if (line.rfind("// gpusim.texaddr ", 0) == 0) {
+            auto mode = static_cast<unsigned>(number(trim(line.substr(18))));
+            tex_address[0] = tex_address[1] = tex_address[2] = mode;
+            tex_sampler = true;
+        } else if (line.rfind("// gpusim.texnorm ", 0) == 0) {
+            if (number(trim(line.substr(18)))) tex_flags |= 2u;
+            tex_sampler = true;
         } else if (line.rfind("// gpusim.tex2 ", 0) == 0) {
             std::istringstream in(line.substr(15));
             std::string x, y, value;
@@ -1396,6 +1411,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         texture = launch->memory->texture;
         tex_width = launch->memory->tex_width;
         tex_height = launch->memory->tex_height;
+        tex_sampler = launch->memory->tex_sampler;
+        tex_filter = launch->memory->tex_filter;
+        tex_flags = launch->memory->tex_flags;
+        for (unsigned i = 0; i < 3; ++i) tex_address[i] = launch->memory->tex_address[i];
+        for (unsigned i = 0; i < 4; ++i) tex_border[i] = launch->memory->tex_border[i];
     }
     if (launch && launch->memory && launch->memory->surface_bound) {
         surface = launch->memory->surface;
@@ -4248,16 +4268,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         value = 1;
                     } else if (query == "normalized_coords") {
                         if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
-                        value = 0;
+                        value = (tex_flags & 2u) ? 1u : 0u;
                     } else if (query == "force_unnormalized_coords") {
                         if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
-                        value = 1;
+                        value = (tex_flags & 2u) ? 0u : 1u;
                     } else if (query == "filter_mode") {
                         if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
-                        value = 0;
+                        value = tex_filter;
                     } else if (query == "addr_mode_0" || query == "addr_mode_1" || query == "addr_mode_2") {
                         if (surface_query) throw std::runtime_error("unsupported PTX instruction " + opcode);
-                        value = 3;
+                        value = tex_sampler ? tex_address[query.back() - '0'] : 3u;
                     } else {
                         throw std::runtime_error("unsupported PTX instruction " + opcode);
                     }
@@ -4479,10 +4499,93 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             index = (z * tex_height + y) * tex_width + index;
                         }
                     }
+                    std::uint64_t sampled = 0;
+                    const bool plain = !array_1d && !array_2d && !ms2d && !array_ms && !cube && !acube;
+                    if (tex_sampler && plain) {
+                        auto coord = [&](const std::string& text) {
+                            if (text.empty()) return 0.0f;
+                            if (float_coord) return float_operand(state[tid], text, tid, threads);
+                            return static_cast<float>(static_cast<std::int64_t>(operand(state[tid], text, tid, threads)));
+                        };
+                        auto wrap_index = [](int value, int limit) {
+                            if (limit <= 0) return 0;
+                            int mapped = value % limit;
+                            if (mapped < 0) mapped += limit;
+                            return mapped;
+                        };
+                        auto mirror_index = [&](int value, int limit) {
+                            if (limit <= 0) return 0;
+                            int period = limit * 2;
+                            int mapped = value % period;
+                            if (mapped < 0) mapped += period;
+                            if (mapped >= limit) mapped = period - 1 - mapped;
+                            return mapped;
+                        };
+                        unsigned width = tex_width ? tex_width : 1u;
+                        unsigned height = tex_height ? tex_height : 1u;
+                        unsigned depth = 1;
+                        if (three_d && tex_width && tex_height) {
+                            for (const auto& item : texture)
+                                depth = std::max(depth, static_cast<unsigned>(item.first / (tex_width * tex_height)) + 1u);
+                        }
+                        auto texel = [&](int x, int y, int z) {
+                            auto map_axis = [&](int value, int limit, unsigned mode) {
+                                if (mode == 1) {
+                                    if (value < 0) return 0;
+                                    if (value >= limit) return limit - 1;
+                                    return value;
+                                }
+                                if (mode == 2) return mirror_index(value, limit);
+                                if (mode == 3) return -1;
+                                return wrap_index(value, limit);
+                            };
+                            int mx = map_axis(x, static_cast<int>(width), tex_address[0]);
+                            int my = two_d || three_d ? map_axis(y, static_cast<int>(height), tex_address[1]) : 0;
+                            int mz = three_d ? map_axis(z, static_cast<int>(depth), tex_address[2]) : 0;
+                            if (mx < 0 || my < 0 || mz < 0) return tex_border[0];
+                            std::uint64_t at = static_cast<std::uint64_t>(mx);
+                            if (two_d) at = static_cast<std::uint64_t>(my) * width + static_cast<std::uint64_t>(mx);
+                            if (three_d) at = (static_cast<std::uint64_t>(mz) * height + static_cast<std::uint64_t>(my)) * width +
+                                              static_cast<std::uint64_t>(mx);
+                            auto found_texel = texture.find(at);
+                            if (found_texel == texture.end()) return 0.0f;
+                            return static_cast<float>(found_texel->second);
+                        };
+                        float fx = coord(b);
+                        float fy = (two_d || three_d) ? coord(y_text) : 0.0f;
+                        float fz = three_d ? coord(z_text) : 0.0f;
+                        if (tex_flags & 2u) {
+                            fx *= static_cast<float>(width);
+                            fy *= static_cast<float>(height);
+                        }
+                        int ix = static_cast<int>(std::floor(fx));
+                        int iy = static_cast<int>(std::floor(fy));
+                        int iz = static_cast<int>(std::floor(fz));
+                        float value = 0;
+                        if (tex_filter == 1 && float_tex && (two_d || !three_d)) {
+                            float ax = fx - std::floor(fx);
+                            float ay = two_d ? fy - std::floor(fy) : 0.0f;
+                            if (two_d) {
+                                float t00 = texel(ix, iy, iz);
+                                float t10 = texel(ix + 1, iy, iz);
+                                float t01 = texel(ix, iy + 1, iz);
+                                float t11 = texel(ix + 1, iy + 1, iz);
+                                value = (1.0f - ax) * (1.0f - ay) * t00 + ax * (1.0f - ay) * t10 +
+                                        (1.0f - ax) * ay * t01 + ax * ay * t11;
+                            } else {
+                                value = (1.0f - ax) * texel(ix, 0, 0) + ax * texel(ix + 1, 0, 0);
+                            }
+                        } else {
+                            value = texel(ix, iy, iz);
+                        }
+                        sampled = float_tex ? float_bits(value) : static_cast<std::uint64_t>(value);
+                        index = static_cast<std::uint64_t>(ix < 0 ? 0 : ix);
+                    } else {
+                        auto found = texture.find(index);
+                        if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
+                        sampled = float_tex ? float_bits(static_cast<float>(found->second)) : found->second;
+                    }
                     inst.addresses.push_back(index * 4);
-                    auto found = texture.find(index);
-                    if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
-                    auto sampled = float_tex ? float_bits(static_cast<float>(found->second)) : found->second;
                     if (!a.empty() && a != "_") state[tid].reg[a] = sampled;
                     for (std::size_t i = 1; i < dests.size(); ++i) {
                         if (dests[i] != "_" && !dests[i].empty() && dests[i][0] == '%')

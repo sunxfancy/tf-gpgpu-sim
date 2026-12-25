@@ -70,13 +70,15 @@ struct TextureBind {
 };
 TextureBind texture_bind;
 bool texture_bound = false;
+const void* bound_texref = nullptr;
+unsigned long long bound_texobject = 0;
 void* surface_array = nullptr;
 bool surface_bound = false;
 std::unordered_map<void*, TextureBind> texrefs;
 struct TexAttr {
     unsigned flags = 0;
     unsigned filter = 0;
-    unsigned address_mode = 0;
+    unsigned address_mode[3] = {0, 0, 0};
     unsigned format = 3;
     int channels = 1;
     unsigned anisotropy = 1;
@@ -122,6 +124,24 @@ unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
 void refresh_texture() {
     memory.texture.clear();
     memory.texture_bound = texture_bound;
+    memory.tex_sampler = texture_bound;
+    memory.tex_filter = 0;
+    memory.tex_flags = 0;
+    memory.tex_address[0] = memory.tex_address[1] = memory.tex_address[2] = 0;
+    memory.tex_border[0] = memory.tex_border[1] = memory.tex_border[2] = memory.tex_border[3] = 0;
+    if (bound_texobject && texobjects.count(bound_texobject)) {
+        const auto& desc = texobjects[bound_texobject].texture;
+        memory.tex_filter = desc.filterMode;
+        memory.tex_flags = desc.flags;
+        for (unsigned i = 0; i < 3; ++i) memory.tex_address[i] = desc.addressMode[i];
+        for (unsigned i = 0; i < 4; ++i) memory.tex_border[i] = desc.borderColor[i];
+    } else if (bound_texref && texattrs.count(const_cast<void*>(bound_texref))) {
+        const auto& attr = texattrs[const_cast<void*>(bound_texref)];
+        memory.tex_filter = attr.filter;
+        memory.tex_flags = attr.flags;
+        for (unsigned i = 0; i < 3; ++i) memory.tex_address[i] = attr.address_mode[i];
+        for (unsigned i = 0; i < 4; ++i) memory.tex_border[i] = attr.border[i];
+    }
     memory.tex_width = 0;
     memory.tex_height = 0;
     if (!texture_bound || !texture_bind.elem) return;
@@ -2187,6 +2207,8 @@ cudaError_t cudaDeviceReset() {
     gl_buffers.clear();
     shared_mem_config = 0;
     texture_bound = false;
+    bound_texref = nullptr;
+    bound_texobject = 0;
     texture_bind = TextureBind{};
     surface_bound = false;
     surface_array = nullptr;
@@ -2266,6 +2288,8 @@ cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void*
     }
     texture_bind = TextureBind{false, nullptr, device_address(device), bytes, elem, bytes / elem, 1};
     texture_bound = true;
+    bound_texref = texref;
+    bound_texobject = 0;
     if (offset) *offset = 0;
     return cudaSuccess;
 }
@@ -2278,12 +2302,16 @@ cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const 
     if (!elem) return remember(cudaErrorInvalidValue);
     texture_bind = TextureBind{true, array, 0, stored->bytes.size(), elem, stored->width, stored->height};
     texture_bound = true;
+    bound_texref = texref;
+    bound_texobject = 0;
     return cudaSuccess;
 }
 
 cudaError_t cudaUnbindTexture(const void* texref) {
     if (!texref) return remember(cudaErrorInvalidValue);
     texture_bound = false;
+    bound_texref = nullptr;
+    bound_texobject = 0;
     return cudaSuccess;
 }
 
@@ -2368,6 +2396,8 @@ CUresult cuTexRefSetAddress(std::size_t* offset, CUtexref texref, CUdeviceptr ad
     }
     texture_bind = TextureBind{false, nullptr, address, bytes, 4, bytes / 4, 1};
     texture_bound = true;
+    bound_texref = texref;
+    bound_texobject = 0;
     texrefs[texref] = texture_bind;
     if (offset) *offset = 0;
     return CUDA_SUCCESS;
@@ -2378,6 +2408,8 @@ CUresult cuTexRefSetArray(CUtexref texref, CUarray array, unsigned) {
     auto* stored = static_cast<CudaArray*>(array);
     texture_bind = TextureBind{true, array, 0, stored->bytes.size(), stored->elem, stored->width, stored->height};
     texture_bound = true;
+    bound_texref = texref;
+    bound_texobject = 0;
     texrefs[texref] = texture_bind;
     return CUDA_SUCCESS;
 }
@@ -2439,13 +2471,13 @@ CUresult cuTexRefGetFilterMode(unsigned* mode, CUtexref texref) {
 
 CUresult cuTexRefSetAddressMode(CUtexref texref, int dim, unsigned mode) {
     if (!texrefs.count(texref) || dim < 0 || dim > 2 || mode > 3) return CUDA_ERROR_INVALID_VALUE;
-    texattrs[texref].address_mode = mode;
+    texattrs[texref].address_mode[dim] = mode;
     return CUDA_SUCCESS;
 }
 
 CUresult cuTexRefGetAddressMode(unsigned* mode, CUtexref texref, int dim) {
     if (!mode || !texrefs.count(texref) || dim < 0 || dim > 2) return CUDA_ERROR_INVALID_VALUE;
-    *mode = texattrs[texref].address_mode;
+    *mode = texattrs[texref].address_mode[dim];
     return CUDA_SUCCESS;
 }
 
@@ -2849,6 +2881,8 @@ CUresult cuTexObjectCreate(CUtexObject* object, const CUDA_RESOURCE_DESC* resour
         stored.has_view = true;
     }
     texobjects[handle] = stored;
+    bound_texref = nullptr;
+    bound_texobject = handle;
     *object = handle;
     return CUDA_SUCCESS;
 }
@@ -3227,6 +3261,8 @@ CUresult cuParamSetTexRef(CUfunction function, int texunit, CUtexref texref) {
     if (!functions.count(function) || texunit < 0 || found == texrefs.end()) return CUDA_ERROR_INVALID_VALUE;
     texture_bind = found->second;
     texture_bound = true;
+    bound_texref = texref;
+    bound_texobject = 0;
     return CUDA_SUCCESS;
 }
 
