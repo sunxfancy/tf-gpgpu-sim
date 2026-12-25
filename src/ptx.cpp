@@ -61,6 +61,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::string, std::uint64_t> symbols;
     std::unordered_map<std::uint64_t, std::string> opaque;
     std::uint64_t shared_next = 0;
+    std::uint64_t dynamic_shared = 0;
+    unsigned extern_shared_align = 1;
+    std::vector<std::string> extern_shared;
     bool ptxplus_kernel = false;
     std::vector<std::pair<std::string, unsigned>> param_decls;
     auto note_params = [&](const std::string& text) {
@@ -137,6 +140,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         } else if (line.rfind("// gpusim.grid ", 0) == 0) {
             std::istringstream in(line.substr(15));
             read_dims(in, grid_x, grid_y, grid_z, "gpusim.grid");
+        } else if (line.rfind("// gpusim.dynshared ", 0) == 0) {
+            std::istringstream in(line.substr(20));
+            std::string value;
+            if (!(in >> value)) throw std::runtime_error("invalid gpusim.dynshared line");
+            dynamic_shared = number(value);
         }
         else if (line.rfind("// gpusim.param ", 0) == 0) {
             std::istringstream in(line.substr(16));
@@ -296,6 +304,33 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             opaque[address] = type;
             return true;
         }()) {
+        } else if ([&] {
+            std::string decl = line;
+            if (!decl.empty() && decl.back() == ';') decl.pop_back();
+            decl = trim(decl);
+            while (take_prefix(decl, ".visible") || take_prefix(decl, ".weak")) {
+            }
+            if (!take_prefix(decl, ".extern") || !take_prefix(decl, ".shared")) return false;
+            unsigned align = 1;
+            if (take_prefix(decl, ".align")) {
+                std::istringstream align_in(decl);
+                std::string align_text;
+                if (!(align_in >> align_text)) throw std::runtime_error("invalid PTX shared alignment");
+                align = static_cast<unsigned>(number(align_text));
+                std::getline(align_in, decl);
+                decl = trim(decl);
+            }
+            std::istringstream in(decl);
+            std::string type, name;
+            if (!(in >> type >> name) || name.empty()) throw std::runtime_error("invalid PTX extern shared declaration");
+            auto bracket = name.find('[');
+            if (bracket != std::string::npos) name.resize(bracket);
+            if (!align || name.empty() || symbols.count(name)) throw std::runtime_error("invalid PTX extern shared declaration");
+            if (align > extern_shared_align) extern_shared_align = align;
+            extern_shared.push_back(name);
+            symbols[name] = 0;
+            return true;
+        }()) {
         } else if (line.rfind(".shared", 0) == 0 || line.rfind(".local", 0) == 0 || line.rfind(".const", 0) == 0) {
             const bool shared_decl = line.rfind(".shared", 0) == 0;
             const bool const_decl = line.rfind(".const", 0) == 0;
@@ -437,6 +472,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 program.push_back(line);
             }
         }
+    }
+    if (launch && launch->set_dynamic_shared) dynamic_shared = launch->dynamic_shared;
+    if (!extern_shared.empty()) {
+        shared_next = (shared_next + extern_shared_align - 1) / extern_shared_align * extern_shared_align;
+        for (const auto& name : extern_shared) symbols[name] = shared_next;
+        shared_next += dynamic_shared;
     }
     if (launch && launch->memory && launch->memory->texture_bound) {
         texture = launch->memory->texture;
@@ -589,6 +630,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         thread.ntid_z = ntid_z;
         thread.gridid = gridid;
         thread.shared_size = static_cast<unsigned>(shared_next);
+        thread.dynamic_size = static_cast<unsigned>(dynamic_shared);
     }
     if (ptxplus_kernel) {
         for (unsigned tid = 0; tid < threads; ++tid) {

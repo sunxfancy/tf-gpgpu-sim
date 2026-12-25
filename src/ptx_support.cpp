@@ -745,7 +745,7 @@ std::uint64_t operand(const Thread& thread, std::string text, unsigned tid, unsi
     if (text == "%globaltimer_lo") return thread.timer & 0xffffffffu;
     if (text == "%globaltimer_hi") return thread.timer >> 32;
     if (text == "%total_smem_size" || text == "%aggr_smem_size") return thread.shared_size;
-    if (text == "%dynamic_smem_size") return 0;
+    if (text == "%dynamic_smem_size") return thread.dynamic_size;
     if (text == "WARP_SZ") return 32;
     if (text == "%cluster_ctarank" || text == "%is_explicit_cluster") return 0;
     if (text == "%cluster_nctarank") return 1;

@@ -1,0 +1,37 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+.extern .shared .align 4 .b8 dyn[];
+
+// gpusim.threads 2
+// gpusim.dynshared 8
+// gpusim.expect 0x400 1
+// gpusim.expect 0x404 1
+// gpusim.expect 0x408 8
+// gpusim.expect.smem 0x0 10
+// gpusim.expect.smem 0x4 11
+
+.visible .entry dyn_shared()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<4>;
+    mov.u32 %r1, %tid.x;
+    mov.u64 %rd1, dyn;
+    mul.wide.u32 %rd2, %r1, 4;
+    add.u64 %rd3, %rd1, %rd2;
+    add.u32 %r2, %r1, 10;
+    st.shared.u32 [%rd3], %r2;
+    bar.sync 0;
+    ld.shared.u32 %r3, [%rd3];
+    mov.u32 %r4, %dynamic_smem_size;
+    setp.eq.u32 %p1, %r3, %r2;
+    selp.u32 %r5, 1, 0, %p1;
+    mul.wide.u32 %rd2, %r1, 4;
+    add.u64 %rd3, %rd2, 0x400;
+    st.global.u32 [%rd3], %r5;
+    mov.u32 %r1, %tid.x;
+    setp.eq.u32 %p1, %r1, 0;
+    @%p1 st.global.u32 [0x408], %r4;
+    exit;
+}

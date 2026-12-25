@@ -1478,6 +1478,37 @@ int main(int argc, char** argv) {
             return 1;
         }
         }
+        {
+        const char* dyn_ptx =
+            ".version 6.4\n.target sm_50\n.address_size 64\n"
+            ".extern .shared .align 4 .b8 dyn[];\n"
+            ".visible .entry dynhost(.param .u64 out)\n{\n"
+            ".reg .u32 %r<3>;\n.reg .u64 %rd<3>;\n"
+            "ld.param.u64 %rd1, [out];\n"
+            "mov.u64 %rd2, dyn;\n"
+            "mov.u32 %r1, %dynamic_smem_size;\n"
+            "st.shared.u32 [%rd2], %r1;\n"
+            "ld.shared.u32 %r2, [%rd2];\n"
+            "st.global.u32 [%rd1], %r2;\n"
+            "exit;\n}\n";
+        void** dyn_fatbin = __cudaRegisterFatBinary(const_cast<char*>(dyn_ptx));
+        static char dyn_host;
+        __cudaRegisterFunction(dyn_fatbin, &dyn_host, const_cast<char*>("dynhost"), "dynhost",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* dyn_out = nullptr;
+        check(cudaMalloc(&dyn_out, 4), "cudaMalloc");
+        auto dyn_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(dyn_out));
+        void* dyn_params[1] = {&dyn_address};
+        check(cudaLaunchKernel(&dyn_host, dim3(1), dim3(1), dyn_params, 8, nullptr), "cudaLaunchKernel");
+        std::uint32_t dyn_value = 0;
+        check(cudaMemcpy(&dyn_value, dyn_out, sizeof(dyn_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(dyn_out), "cudaFree");
+        __cudaUnregisterFatBinary(dyn_fatbin);
+        if (dyn_value != 8) {
+            std::cerr << "dynamic shared mismatch\n";
+            return 1;
+        }
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

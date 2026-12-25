@@ -423,8 +423,10 @@ std::size_t declared_space_bytes(const std::string& text, const char* space) {
         auto open = decl.find('[');
         auto close = decl.find(']', open);
         std::size_t count = 1;
-        if (open != std::string::npos && close != std::string::npos)
+        if (open != std::string::npos && close != std::string::npos && close > open + 1)
             count = static_cast<std::size_t>(std::stoull(decl.substr(open + 1, close - open - 1)));
+        else if (open != std::string::npos && close == open + 1)
+            count = 0;
         std::size_t width = 1;
         if (decl.find(".b16") != std::string::npos || decl.find(".u16") != std::string::npos ||
             decl.find(".s16") != std::string::npos || decl.find(".f16") != std::string::npos)
@@ -1385,7 +1387,7 @@ void fill_launch_constants(PtxLaunch& launch, const std::string& path) {
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
                         unsigned block_x, unsigned block_y, unsigned block_z,
-                        unsigned, CUstream stream, void** params, void**) {
+                        unsigned shared_bytes, CUstream stream, void** params, void**) {
     if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
     try {
         auto found = functions.find(function);
@@ -1401,6 +1403,8 @@ CUresult cuLaunchKernel(CUfunction function,
         fill_launch_constants(launch, found->second.module->path);
         launch.set_threads = true;
         launch.set_grid = true;
+        launch.set_dynamic_shared = true;
+        launch.dynamic_shared = shared_bytes;
         launch.grid[0] = grid_x;
         launch.grid[1] = grid_y;
         launch.grid[2] = grid_z;
@@ -2119,7 +2123,7 @@ void __cudaUnregisterFatBinary(void** fatCubinHandle) {
 }
 
 cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
-                             void** args, std::size_t, cudaStream_t stream) {
+                             void** args, std::size_t shared_bytes, cudaStream_t stream) {
     auto found = kernels.find(function);
     if (found == kernels.end() || ensure_runtime() != cudaSuccess) return cudaErrorInvalidValue;
     CUmodule module = cached_module(found->second.path);
@@ -2128,7 +2132,7 @@ cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
     if (cuModuleGetFunction(&entry, module, found->second.entry.c_str()) != CUDA_SUCCESS)
         return cudaErrorInvalidValue;
     CUresult launched = cuLaunchKernel(entry, grid.x, grid.y, grid.z, block.x, block.y, block.z,
-                                       0, stream, args, nullptr);
+                                       static_cast<unsigned>(shared_bytes), stream, args, nullptr);
     return launched == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
 }
 
