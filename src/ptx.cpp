@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -153,7 +154,96 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::string pending_targets;
     std::string kernel_name;
     if (launch && !launch->entry.empty()) kernel_name = launch->entry;
-    for (std::string line; std::getline(file, line);) {
+    std::deque<std::string> queued;
+    std::vector<std::unordered_map<std::string, std::string>> scopes(1);
+    unsigned scope_serial = 0;
+    auto lookup_reg = [&](const std::string& name) {
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
+            auto found = scope->find(name);
+            if (found != scope->end()) return found->second;
+        }
+        return name;
+    };
+    auto rewrite_regs = [&](std::string text) {
+        std::string out;
+        for (std::size_t i = 0; i < text.size();) {
+            if (text[i] != '%') {
+                out.push_back(text[i++]);
+                continue;
+            }
+            std::size_t end = i + 1;
+            while (end < text.size()) {
+                unsigned char ch = static_cast<unsigned char>(text[end]);
+                if (!std::isalnum(ch) && ch != '_' && ch != '.') break;
+                ++end;
+            }
+            std::string token = text.substr(i, end - i);
+            std::string mapped = lookup_reg(token);
+            auto dot = token.find('.');
+            if (mapped == token && dot != std::string::npos && dot > 0 && !special_reg(token)) {
+                std::string base = lookup_reg(token.substr(0, dot));
+                if (base != token.substr(0, dot)) mapped = base + token.substr(dot);
+            }
+            out += mapped;
+            i = end;
+        }
+        return out;
+    };
+    auto declare_regs = [&](std::string decl) {
+        if (!decl.empty() && decl.back() == ';') decl.pop_back();
+        decl = trim(decl);
+        if (decl.rfind(".reg", 0) != 0) return false;
+        std::istringstream in(decl.substr(4));
+        std::string type;
+        if (!(in >> type)) throw std::runtime_error("invalid PTX register declaration");
+        std::string item;
+        while (in >> item) {
+            if (!item.empty() && item.back() == ',') item.pop_back();
+            if (item.empty() || item[0] != '%') continue;
+            auto open = item.find('<');
+            if (open != std::string::npos && item.back() == '>') {
+                std::string prefix = item.substr(0, open);
+                unsigned count = static_cast<unsigned>(number(item.substr(open + 1, item.size() - open - 2)));
+                for (unsigned n = 0; n < count; ++n) {
+                    std::string name = prefix + std::to_string(n);
+                    scopes.back()[name] = "%__s" + std::to_string(scope_serial++) ;
+                }
+            } else {
+                scopes.back()[item] = "%__s" + std::to_string(scope_serial++);
+            }
+        }
+        return true;
+    };
+    for (std::string line; !queued.empty() || std::getline(file, line);) {
+        if (!queued.empty()) {
+            line = queued.front();
+            queued.pop_front();
+        } else {
+            line = trim(line);
+            if (!line.empty() && line[0] != '.' && line.rfind("//", 0) != 0) {
+                auto comment = line.find("//");
+                if (comment != std::string::npos) line = trim(line.substr(0, comment));
+                std::vector<std::string> parts;
+                std::string piece;
+                for (char ch : line) {
+                    if (ch == ';' || ((ch == '{' || ch == '}') && trim(piece).empty())) {
+                        piece = trim(piece);
+                        if (!piece.empty()) parts.push_back(piece + (ch == ';' ? ";" : ""));
+                        if (ch != ';') parts.push_back(std::string(1, ch));
+                        piece.clear();
+                    } else {
+                        piece.push_back(ch);
+                    }
+                }
+                piece = trim(piece);
+                if (!piece.empty()) parts.push_back(piece);
+                if (parts.size() > 1 || (!parts.empty() && (parts[0] == "{" || parts[0] == "}"))) {
+                    for (auto it = parts.rbegin(); it != parts.rend(); ++it) queued.push_front(*it);
+                    continue;
+                }
+                if (parts.size() == 1) line = parts[0];
+            }
+        }
         line = trim(line);
         if (line.find('$') != std::string::npos) ptxplus_kernel = true;
         if (line.rfind(".version", 0) == 0 && line.find('+') != std::string::npos) ptxplus_kernel = true;
@@ -442,6 +532,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             if (depth == 0 && pending_sig.find('(') != std::string::npos) finish_sig();
             if (line.find(".entry") != std::string::npos && (!launch || launch->entry.empty()))
                 kernel_name = name;
+        } else if (line == "{") {
+            scopes.emplace_back();
+        } else if (line == "}") {
+            if (scopes.size() > 1) scopes.pop_back();
+        } else if (declare_regs(line)) {
         } else if (!pending_sig_name.empty()) {
             pending_sig += " " + line;
             int depth = 0;
@@ -495,7 +590,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     entries[pending_entry] = program.size();
                     pending_entry.clear();
                 }
-                program.push_back(line);
+                program.push_back(rewrite_regs(line));
             }
         }
     }
