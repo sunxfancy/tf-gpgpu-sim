@@ -36,6 +36,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     ByteSpace constant;
     ByteSpace local;
     std::unordered_map<std::uint64_t, std::uint64_t> texture;
+    std::unordered_map<std::string, PtxTexture> named_textures;
     std::unordered_map<std::uint64_t, std::uint64_t> surface;
     unsigned tex_width = 0;
     unsigned tex_height = 0;
@@ -437,7 +438,41 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         tex_flags = launch->memory->tex_flags;
         for (unsigned i = 0; i < 3; ++i) tex_address[i] = launch->memory->tex_address[i];
         for (unsigned i = 0; i < 4; ++i) tex_border[i] = launch->memory->tex_border[i];
+        named_textures = launch->memory->textures;
     }
+    const auto default_texture = texture;
+    const unsigned default_tex_width = tex_width;
+    const unsigned default_tex_height = tex_height;
+    const bool default_tex_sampler = tex_sampler;
+    const unsigned default_tex_filter = tex_filter;
+    const unsigned default_tex_flags = tex_flags;
+    unsigned default_tex_address[3] = {tex_address[0], tex_address[1], tex_address[2]};
+    float default_tex_border[4] = {tex_border[0], tex_border[1], tex_border[2], tex_border[3]};
+    auto texture_identifier = [](const std::string& text) {
+        return !text.empty() && (std::isalpha(static_cast<unsigned char>(text[0])) || text[0] == '_' || text[0] == '.');
+    };
+    auto select_texture = [&](const std::string& name) {
+        auto found = named_textures.find(name);
+        if (name.empty() || found == named_textures.end()) {
+            texture = default_texture;
+            tex_width = default_tex_width;
+            tex_height = default_tex_height;
+            tex_sampler = default_tex_sampler;
+            tex_filter = default_tex_filter;
+            tex_flags = default_tex_flags;
+            for (unsigned i = 0; i < 3; ++i) tex_address[i] = default_tex_address[i];
+            for (unsigned i = 0; i < 4; ++i) tex_border[i] = default_tex_border[i];
+            return;
+        }
+        texture = found->second.texels;
+        tex_width = found->second.width;
+        tex_height = found->second.height;
+        tex_sampler = found->second.sampler;
+        tex_filter = found->second.filter;
+        tex_flags = found->second.flags;
+        for (unsigned i = 0; i < 3; ++i) tex_address[i] = found->second.address[i];
+        for (unsigned i = 0; i < 4; ++i) tex_border[i] = found->second.border[i];
+    };
     if (launch && launch->memory && launch->memory->surface_bound) {
         surface = launch->memory->surface;
         surf_width = launch->memory->surf_width;
@@ -3270,6 +3305,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.kind = 'A';
                 inst.dest = {reg_id(a)};
                 auto ref = (b.front() == '[') ? b.substr(1, b.size() - 2) : b;
+                if (!surface_query) select_texture(texture_identifier(ref) ? ref : std::string());
                 if (!ref.empty() && ref[0] == '%') inst.src.push_back(reg_id(ref));
                 if (!lod_text.empty() && lod_text[0] == '%') inst.src.push_back(reg_id(lod_text));
                 const auto& elems = surface_query ? surface : texture;
@@ -3347,9 +3383,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                                         opcode.compare(opcode.size() - 4, 4, ".f32") == 0);
                 std::vector<std::string> dests, coords;
                 std::string y_text, z_text, layer_text, lod_text;
+                std::string tex_ref;
                 if (vector_tex) {
                     parse_list(dests);
                     next(b);
+                    if (texture_identifier(b)) tex_ref = b;
                     if (!b.empty() && b.front() == '[') {
                         std::string joined = b;
                         while (joined.find(']') == std::string::npos) {
@@ -3365,8 +3403,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             std::string first = joined.substr(0, comma);
                             while (!first.empty() && first.front() == ' ') first.erase(first.begin());
                             if (!first.empty() && first.front() != '%' && first.front() != '{' &&
-                                first.front() != '-' && (first.front() < '0' || first.front() > '9'))
+                                first.front() != '-' && (first.front() < '0' || first.front() > '9')) {
+                                tex_ref = first;
                                 inside = joined.substr(comma + 1);
+                            }
                         }
                         for (char& ch : inside) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
                         std::istringstream parts(inside);
@@ -3412,18 +3452,35 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 } else {
                     next(a);
                     if (mip_level || mip_grad) throw std::runtime_error("invalid PTX texture operand");
-                    if (array_1d || array_2d) {
-                        next(layer_text);
+                    std::string first;
+                    next(first);
+                    if (texture_identifier(first)) {
+                        tex_ref = first;
+                        if (array_1d || array_2d) {
+                            next(layer_text);
+                            next(b);
+                            if (array_2d) next(y_text);
+                        } else if (cube) {
+                            next(b); next(y_text); next(z_text);
+                        } else {
+                            next(b);
+                            if (two_d || three_d) next(y_text);
+                            if (three_d) next(z_text);
+                        }
+                    } else if (array_1d || array_2d) {
+                        layer_text = first;
                         next(b);
                         if (array_2d) next(y_text);
                     } else if (cube) {
-                        next(b); next(y_text); next(z_text);
+                        b = first;
+                        next(y_text); next(z_text);
                     } else {
-                        next(b);
+                        b = first;
                         if (two_d || three_d) next(y_text);
                         if (three_d) next(z_text);
                     }
                 }
+                select_texture(tex_ref);
                 inst.kind = 'T';
                 inst.width = 4;
                 if (!a.empty() && a != "_" && a[0] == '%') inst.dest = {reg_id(a)};
@@ -3634,8 +3691,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 const bool array_2d = opcode.find(".a2d.") != std::string::npos;
                 const bool cube = opcode.find(".cube.") != std::string::npos;
                 std::vector<std::string> dests, coords;
+                std::string tex_ref;
                 parse_list(dests);
                 next(b);
+                if (texture_identifier(b)) tex_ref = b;
                 if (!b.empty() && b.front() == '[') {
                     std::string joined = b;
                     while (joined.find(']') == std::string::npos) {
@@ -3651,8 +3710,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         std::string first = joined.substr(0, comma);
                         while (!first.empty() && first.front() == ' ') first.erase(first.begin());
                         if (!first.empty() && first.front() != '%' && first.front() != '{' &&
-                            first.front() != '-' && (first.front() < '0' || first.front() > '9'))
+                            first.front() != '-' && (first.front() < '0' || first.front() > '9')) {
+                            tex_ref = first;
                             inside = joined.substr(comma + 1);
+                        }
                     }
                     for (char& ch : inside) if (ch == '{' || ch == '}' || ch == ',') ch = ' ';
                     std::istringstream parts(inside);
@@ -3688,6 +3749,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
                 if (!z_text.empty() && z_text[0] == '%') inst.src.push_back(reg_id(z_text));
                 if (!layer_text.empty() && layer_text[0] == '%') inst.src.push_back(reg_id(layer_text));
+                select_texture(tex_ref);
                 if (!tex_width) throw std::runtime_error("tld4 needs gpusim.texwidth");
                 if (array_2d && !tex_height) throw std::runtime_error("tld4.a2d needs gpusim.texheight");
                 for (unsigned tid : active) {

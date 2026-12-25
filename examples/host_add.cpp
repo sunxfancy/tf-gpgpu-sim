@@ -1389,6 +1389,55 @@ int main(int argc, char** argv) {
             return 1;
         }
         }
+        {
+        const char* twotex_ptx =
+            ".version 6.4\n.target sm_50\n.address_size 64\n"
+            ".visible .entry twotex(.param .u64 out)\n{\n"
+            ".reg .u32 %r<4>;\n.reg .u64 %rd<3>;\n"
+            "ld.param.u64 %rd1, [out];\n"
+            "cvta.to.global.u64 %rd2, %rd1;\n"
+            "mov.u32 %r1, 0;\n"
+            "tex.1d.u32 %r2, texA, %r1;\n"
+            "tex.1d.u32 %r3, texB, %r1;\n"
+            "st.global.u32 [%rd2], %r2;\n"
+            "add.u64 %rd2, %rd2, 4;\n"
+            "st.global.u32 [%rd2], %r3;\n"
+            "exit;\n}\n";
+        void** two_fatbin = __cudaRegisterFatBinary(const_cast<char*>(twotex_ptx));
+        static char twotex_host;
+        static char tex_a;
+        static char tex_b;
+        __cudaRegisterFunction(two_fatbin, &twotex_host, const_cast<char*>("twotex"), "twotex",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        __cudaRegisterTexture(two_fatbin, &tex_a, nullptr, "texA", 1, 0, 0);
+        __cudaRegisterTexture(two_fatbin, &tex_b, nullptr, "texB", 1, 0, 0);
+        void* words_a = nullptr;
+        void* words_b = nullptr;
+        void* two_out = nullptr;
+        check(cudaMalloc(&words_a, 4), "cudaMalloc");
+        check(cudaMalloc(&words_b, 4), "cudaMalloc");
+        check(cudaMalloc(&two_out, 8), "cudaMalloc");
+        std::uint32_t value_a = 11;
+        std::uint32_t value_b = 17;
+        check(cudaMemcpy(words_a, &value_a, 4, cudaMemcpyHostToDevice), "cudaMemcpy");
+        check(cudaMemcpy(words_b, &value_b, 4, cudaMemcpyHostToDevice), "cudaMemcpy");
+        cudaChannelFormatDesc two_channel = cudaCreateChannelDesc(32, 0, 0, 0, 0);
+        check(cudaBindTexture(nullptr, &tex_a, words_a, &two_channel, 4), "cudaBindTexture");
+        check(cudaBindTexture(nullptr, &tex_b, words_b, &two_channel, 4), "cudaBindTexture");
+        auto two_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(two_out));
+        void* two_params[1] = {&two_address};
+        check(cudaLaunchKernel(&twotex_host, dim3(1), dim3(1), two_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t two_values[2] = {};
+        check(cudaMemcpy(two_values, two_out, sizeof(two_values), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(words_a), "cudaFree");
+        check(cudaFree(words_b), "cudaFree");
+        check(cudaFree(two_out), "cudaFree");
+        __cudaUnregisterFatBinary(two_fatbin);
+        if (two_values[0] != 11 || two_values[1] != 17) {
+            std::cerr << "named texture mismatch\n";
+            return 1;
+        }
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
