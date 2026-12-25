@@ -23,6 +23,10 @@ struct PtxMemory {
     std::unordered_map<std::uint64_t, std::uint8_t> global;
     std::unordered_map<std::string, std::uint64_t> symbol;
     std::uint64_t symbol_next = 0;
+    std::unordered_map<std::uint64_t, std::uint64_t> texture;
+    unsigned tex_width = 0;
+    unsigned tex_height = 0;
+    bool texture_bound = false;
 };
 
 // Optional launch overrides. A missing field keeps the value from the PTX file.

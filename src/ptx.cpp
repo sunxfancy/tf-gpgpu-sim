@@ -1327,6 +1327,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
         }
     }
+    if (launch && launch->memory && launch->memory->texture_bound) {
+        texture = launch->memory->texture;
+        tex_width = launch->memory->tex_width;
+        tex_height = launch->memory->tex_height;
+    }
     if (launch && launch->set_threads) {
         ntid_x = launch->threads[0];
         ntid_y = launch->threads[1];

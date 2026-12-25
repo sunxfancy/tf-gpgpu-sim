@@ -242,6 +242,22 @@ cudaError_t cudaLaunchKernel(const void* function, dim3 grid, dim3 block,
                              void** args, std::size_t shared_bytes, cudaStream_t stream);
 cudaError_t cudaGetSymbolAddress(void** device, const void* symbol);
 cudaError_t cudaGetSymbolSize(std::size_t* size, const void* symbol);
+struct cudaChannelFormatDesc {
+    int x, y, z, w;
+    int f;
+};
+using cudaArray_t = void*;
+cudaChannelFormatDesc cudaCreateChannelDesc(int x, int y, int z, int w, int format);
+cudaError_t cudaMallocArray(cudaArray_t* array, const cudaChannelFormatDesc* desc, std::size_t width, std::size_t height = 0);
+cudaError_t cudaFreeArray(cudaArray_t array);
+cudaError_t cudaMemcpyToArray(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                              const void* src, std::size_t bytes, cudaMemcpyKind kind);
+cudaError_t cudaMemcpyFromArray(void* dst, cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                std::size_t bytes, cudaMemcpyKind kind);
+cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void* device,
+                            const cudaChannelFormatDesc* desc, std::size_t bytes);
+cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const cudaChannelFormatDesc* desc);
+cudaError_t cudaUnbindTexture(const void* texref);
 cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t bytes,
                                std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,

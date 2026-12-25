@@ -210,6 +210,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute bf16 approximate special functions, f16 and bf16 min/max modifiers, f16 NaN tests, `selp.f16`, `cvt.rn.tf32.f32`, packed f32x2 arithmetic, `redux.sync.add.f32`, async shared loads and stores, `bar.red.xor.pred`, and cluster barriers.
 - Add CUDA driver and runtime entry points for versions, error names, pitched and 2D copies, 16-bit and 2D memset, stream query, and mapped host pointers.
 - Store CUDA context cache, shared-memory, and limit settings, report stream priority, and fill 2D device ranges.
+- Allocate CUDA arrays, copy array contents, and bind linear memory or an array as the texture sampled by a launched kernel.
 
 ### Added
 

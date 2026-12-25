@@ -45,6 +45,66 @@ struct Function {
 
 PtxMemory memory;
 std::unordered_map<CUdeviceptr, std::size_t> allocations;
+struct CudaArray {
+    std::vector<std::uint8_t> bytes;
+    std::size_t width = 0;
+    std::size_t height = 1;
+    unsigned elem = 4;
+};
+std::unordered_map<void*, CudaArray> arrays;
+struct TextureBind {
+    bool from_array = false;
+    void* array = nullptr;
+    CUdeviceptr address = 0;
+    std::size_t bytes = 0;
+    unsigned elem = 4;
+    std::size_t width = 0;
+    std::size_t height = 1;
+};
+TextureBind texture_bind;
+bool texture_bound = false;
+
+unsigned channel_bytes(const cudaChannelFormatDesc* desc) {
+    if (!desc) return 4;
+    int bits = desc->x + desc->y + desc->z + desc->w;
+    if (bits <= 0 || bits % 8) return 0;
+    return static_cast<unsigned>(bits / 8);
+}
+
+void refresh_texture() {
+    memory.texture.clear();
+    memory.texture_bound = texture_bound;
+    memory.tex_width = 0;
+    memory.tex_height = 0;
+    if (!texture_bound || !texture_bind.elem) return;
+    const std::uint8_t* source = nullptr;
+    std::vector<std::uint8_t> linear;
+    std::size_t bytes = texture_bind.bytes;
+    if (texture_bind.from_array) {
+        if (!arrays.count(texture_bind.array)) return;
+        auto* stored = static_cast<CudaArray*>(texture_bind.array);
+        source = stored->bytes.data();
+        bytes = stored->bytes.size();
+        memory.tex_width = static_cast<unsigned>(stored->width);
+        memory.tex_height = static_cast<unsigned>(stored->height);
+    } else {
+        linear.resize(bytes);
+        for (std::size_t i = 0; i < bytes; ++i) {
+            auto found = memory.global.find(texture_bind.address + i);
+            linear[i] = found == memory.global.end() ? 0 : found->second;
+        }
+        source = linear.data();
+        memory.tex_width = static_cast<unsigned>(bytes / texture_bind.elem);
+        memory.tex_height = 1;
+    }
+    std::size_t count = bytes / texture_bind.elem;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint64_t value = 0;
+        for (unsigned byte = 0; byte < texture_bind.elem && byte < 8; ++byte)
+            value |= static_cast<std::uint64_t>(source[i * texture_bind.elem + byte]) << (8 * byte);
+        memory.texture[i] = value;
+    }
+}
 std::unordered_set<void*> host_allocations;
 struct Managed {
     void* host = nullptr;
@@ -1096,6 +1156,7 @@ CUresult cuLaunchKernel(CUfunction function,
             for (std::size_t i = 0; i < item.second.bytes; ++i)
                 memory.global[item.second.device + i] = source[i];
         }
+        refresh_texture();
         auto launch_config = device_config();
         auto warps = run_ptx(found->second.module->path, &launch, &launch_config);
         simulated_cycles += simulate_warps(warps, true, false, device_config());
@@ -1882,6 +1943,10 @@ cudaError_t cudaDeviceReset() {
     for (void* host : host_allocations) std::free(host);
     host_allocations.clear();
     memory.global.clear();
+    memory.texture.clear();
+    memory.texture_bound = false;
+    memory.tex_width = 0;
+    memory.tex_height = 0;
     memory.symbol.clear();
     memory.symbol_next = 0;
     allocations.clear();
@@ -1902,6 +1967,97 @@ cudaError_t cudaDeviceReset() {
     limit_heap = 8 * 1024 * 1024;
     primary_flags = 0;
     device_flags = 0;
+    for (auto& item : arrays) delete static_cast<CudaArray*>(item.first);
+    arrays.clear();
+    texture_bound = false;
+    texture_bind = TextureBind{};
     last_error = cudaSuccess;
+    return cudaSuccess;
+}
+
+cudaChannelFormatDesc cudaCreateChannelDesc(int x, int y, int z, int w, int format) {
+    return cudaChannelFormatDesc{x, y, z, w, format};
+}
+
+cudaError_t cudaMallocArray(cudaArray_t* array, const cudaChannelFormatDesc* desc, std::size_t width, std::size_t height) {
+    if (!array || !width || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    unsigned elem = channel_bytes(desc);
+    if (!elem) return remember(cudaErrorInvalidValue);
+    if (!height) height = 1;
+    if (width > (~std::size_t(0)) / height || width * height > (~std::size_t(0)) / elem)
+        return remember(cudaErrorInvalidValue);
+    auto* handle = new CudaArray;
+    handle->width = width;
+    handle->height = height;
+    handle->elem = elem;
+    handle->bytes.assign(width * height * elem, 0);
+    arrays[handle] = CudaArray{};
+    *array = handle;
+    return cudaSuccess;
+}
+
+cudaError_t cudaFreeArray(cudaArray_t array) {
+    auto found = arrays.find(array);
+    if (found == arrays.end()) return remember(cudaErrorInvalidValue);
+    if (texture_bound && texture_bind.from_array && texture_bind.array == array) texture_bound = false;
+    arrays.erase(found);
+    delete static_cast<CudaArray*>(array);
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpyToArray(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                              const void* src, std::size_t bytes, cudaMemcpyKind kind) {
+    auto found = arrays.find(array);
+    if (!src || found == arrays.end() || kind != cudaMemcpyHostToDevice) return remember(cudaErrorInvalidValue);
+    auto* stored = static_cast<CudaArray*>(array);
+    std::size_t offset = (height_offset * stored->width + width_offset) * stored->elem;
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return remember(cudaErrorInvalidValue);
+    auto* in = static_cast<const std::uint8_t*>(src);
+    for (std::size_t i = 0; i < bytes; ++i) stored->bytes[offset + i] = in[i];
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpyFromArray(void* dst, cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                std::size_t bytes, cudaMemcpyKind kind) {
+    auto found = arrays.find(array);
+    if (!dst || found == arrays.end() || kind != cudaMemcpyDeviceToHost) return remember(cudaErrorInvalidValue);
+    auto* stored = static_cast<CudaArray*>(array);
+    std::size_t offset = (height_offset * stored->width + width_offset) * stored->elem;
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return remember(cudaErrorInvalidValue);
+    auto* out = static_cast<std::uint8_t*>(dst);
+    for (std::size_t i = 0; i < bytes; ++i) out[i] = stored->bytes[offset + i];
+    return cudaSuccess;
+}
+
+cudaError_t cudaBindTexture(std::size_t* offset, const void* texref, const void* device,
+                            const cudaChannelFormatDesc* desc, std::size_t bytes) {
+    if (!texref || !device || !bytes || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    unsigned elem = channel_bytes(desc);
+    if (!elem || bytes % elem) return remember(cudaErrorInvalidValue);
+    try {
+        require_range(device_address(device), bytes);
+    } catch (const std::exception&) {
+        return remember(cudaErrorInvalidValue);
+    }
+    texture_bind = TextureBind{false, nullptr, device_address(device), bytes, elem, bytes / elem, 1};
+    texture_bound = true;
+    if (offset) *offset = 0;
+    return cudaSuccess;
+}
+
+cudaError_t cudaBindTextureToArray(const void* texref, cudaArray_t array, const cudaChannelFormatDesc* desc) {
+    auto found = arrays.find(array);
+    if (!texref || found == arrays.end()) return remember(cudaErrorInvalidValue);
+    auto* stored = static_cast<CudaArray*>(array);
+    unsigned elem = desc ? channel_bytes(desc) : stored->elem;
+    if (!elem) return remember(cudaErrorInvalidValue);
+    texture_bind = TextureBind{true, array, 0, stored->bytes.size(), elem, stored->width, stored->height};
+    texture_bound = true;
+    return cudaSuccess;
+}
+
+cudaError_t cudaUnbindTexture(const void* texref) {
+    if (!texref) return remember(cudaErrorInvalidValue);
+    texture_bound = false;
     return cudaSuccess;
 }

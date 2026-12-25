@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Xiaofan Sun
 #include "driver.hpp"
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <algorithm>
@@ -708,6 +709,55 @@ int main(int argc, char** argv) {
         }
         check(cudaStreamDestroy(queried), "cudaStreamDestroy");
         check(cudaThreadSynchronize(), "cudaThreadSynchronize");
+        std::string tex_path = std::filesystem::path(argv[1]).parent_path().string() + "/texbind.ptx";
+        CUmodule tex_module = nullptr;
+        CUfunction tex_function = nullptr;
+        check(cuModuleLoad(&tex_module, tex_path.c_str()), "cuModuleLoad");
+        check(cuModuleGetFunction(&tex_function, tex_module, "texbind"), "cuModuleGetFunction");
+        void* tex_out = nullptr;
+        check(cudaMalloc(&tex_out, 4), "cudaMalloc");
+        void* tex_src = nullptr;
+        check(cudaMalloc(&tex_src, 8), "cudaMalloc");
+        std::uint32_t tex_words[2] = {11, 13};
+        check(cudaMemcpy(tex_src, tex_words, sizeof(tex_words), cudaMemcpyHostToDevice), "cudaMemcpy");
+        cudaChannelFormatDesc desc = cudaCreateChannelDesc(32, 0, 0, 0, 0);
+        std::size_t tex_offset = 99;
+        static char texref;
+        check(cudaBindTexture(&tex_offset, &texref, tex_src, &desc, sizeof(tex_words)), "cudaBindTexture");
+        if (tex_offset != 0) {
+            std::cerr << "texture offset mismatch\n";
+            return 1;
+        }
+        auto tex_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(tex_out));
+        void* tex_params[1] = {&tex_address};
+        check(cuLaunchKernel(tex_function, 1, 1, 1, 1, 1, 1, 0, nullptr, tex_params, nullptr), "cuLaunchKernel");
+        std::uint32_t tex_value = 0;
+        check(cudaMemcpy(&tex_value, tex_out, sizeof(tex_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (tex_value != 13) {
+            std::cerr << "linear texture mismatch\n";
+            return 1;
+        }
+        cudaArray_t tex_array = nullptr;
+        check(cudaMallocArray(&tex_array, &desc, 2, 1), "cudaMallocArray");
+        check(cudaMemcpyToArray(tex_array, 0, 0, tex_words, sizeof(tex_words), cudaMemcpyHostToDevice), "cudaMemcpyToArray");
+        std::uint32_t array_back[2] = {};
+        check(cudaMemcpyFromArray(array_back, tex_array, 0, 0, sizeof(array_back), cudaMemcpyDeviceToHost), "cudaMemcpyFromArray");
+        if (array_back[0] != 11 || array_back[1] != 13) {
+            std::cerr << "array copy mismatch\n";
+            return 1;
+        }
+        check(cudaBindTextureToArray(&texref, tex_array, &desc), "cudaBindTextureToArray");
+        check(cuLaunchKernel(tex_function, 1, 1, 1, 1, 1, 1, 0, nullptr, tex_params, nullptr), "cuLaunchKernel");
+        check(cudaMemcpy(&tex_value, tex_out, sizeof(tex_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (tex_value != 13) {
+            std::cerr << "array texture mismatch\n";
+            return 1;
+        }
+        check(cudaUnbindTexture(&texref), "cudaUnbindTexture");
+        check(cudaFreeArray(tex_array), "cudaFreeArray");
+        check(cudaFree(tex_src), "cudaFree");
+        check(cudaFree(tex_out), "cudaFree");
+        check(cuModuleUnload(tex_module), "cuModuleUnload");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
