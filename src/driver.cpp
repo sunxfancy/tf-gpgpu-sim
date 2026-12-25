@@ -3803,3 +3803,49 @@ cudaError_t cudaGraphicsResourceGetMappedPointer(void** pointer, std::size_t* by
 cudaError_t cudaGraphicsUnregisterResource(CUgraphicsResource resource) {
     return remember(cuGraphicsUnregisterResource(resource) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
+
+namespace {
+void* export_table[4] = {reinterpret_cast<void*>(static_cast<std::uintptr_t>(3)), nullptr, nullptr, nullptr};
+}
+
+CUresult cuGetExportTable(const void** table, const CUuuid* uuid) {
+    if (!table || !uuid) return CUDA_ERROR_INVALID_VALUE;
+    *table = export_table;
+    return CUDA_SUCCESS;
+}
+
+cudaError_t cudaGetExportTable(const void** table, const CUuuid* uuid) {
+    return remember(cuGetExportTable(table, uuid) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+CUresult cuMemcpyHtoD_v2(CUdeviceptr device, const void* host, std::size_t bytes) {
+    return cuMemcpyHtoD(device, host, bytes);
+}
+
+CUresult cuMemcpyDtoH_v2(void* host, CUdeviceptr device, std::size_t bytes) {
+    return cuMemcpyDtoH(host, device, bytes);
+}
+
+CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) {
+    return cuMemcpyDtoD(dst, src, bytes);
+}
+
+CUresult cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy) {
+    return cuMemcpy2D(copy);
+}
+
+CUresult cuMemsetD8_v2(CUdeviceptr device, unsigned char value, std::size_t bytes) {
+    return cuMemsetD8(device, value, bytes);
+}
+
+CUresult cuMemsetD32_v2(CUdeviceptr device, unsigned value, std::size_t count) {
+    return cuMemsetD32(device, value, count);
+}
+
+cudaError_t cudaSetValidDevices(int* devices, int count) {
+    if (count < 0 || (count > 0 && !devices)) return remember(cudaErrorInvalidValue);
+    for (int i = 0; i < count; ++i) {
+        if (devices[i] != 0) return remember(cudaErrorInvalidValue);
+    }
+    return remember(cudaSuccess);
+}

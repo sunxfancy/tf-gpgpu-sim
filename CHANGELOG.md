@@ -222,6 +222,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Copy tensor tiles through a tensor map, replace tensor-map fields, allocate local stack memory, and report a failed cluster launch cancel.
 - Execute legacy `mma.load`, `mma.store`, and `mma.mma` as the matching WMMA operations.
 - Load, store, and reduce 3D surfaces, run f64 sine, cosine, log2, and exp2, and accept `bar.warp` and the `wmma.sync` multiply spelling.
+- Execute `red.async`, `st.bulk`, 3D tensor copies, and surface arrays, compare packed f16 pairs with `set.f16x2`, and expose export tables, memcpy v2 aliases, and `cudaSetValidDevices`.
 
 ### Added
 

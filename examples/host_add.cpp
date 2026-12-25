@@ -1269,6 +1269,28 @@ int main(int argc, char** argv) {
         check(cudaGLUnregisterBufferObject(3), "cudaGLUnregisterBufferObject");
         check(cuProfilerStart(), "cuProfilerStart");
         check(cuProfilerStop(), "cuProfilerStop");
+        const void* export_table = nullptr;
+        CUuuid export_id{};
+        check(cuGetExportTable(&export_table, &export_id), "cuGetExportTable");
+        check(cudaGetExportTable(&export_table, &export_id), "cudaGetExportTable");
+        if (!export_table) {
+            std::cerr << "export table mismatch\n";
+            return 1;
+        }
+        int valid_devices[1] = {0};
+        check(cudaSetValidDevices(valid_devices, 1), "cudaSetValidDevices");
+        CUdeviceptr alias_word = 0;
+        check(cuMemAlloc(&alias_word, 4), "cuMemAlloc");
+        std::uint32_t alias_value = 31;
+        check(cuMemcpyHtoD_v2(alias_word, &alias_value, 4), "cuMemcpyHtoD_v2");
+        check(cuMemsetD32_v2(alias_word, 31, 1), "cuMemsetD32_v2");
+        std::uint32_t alias_back = 0;
+        check(cuMemcpyDtoH_v2(&alias_back, alias_word, 4), "cuMemcpyDtoH_v2");
+        if (alias_back != 31) {
+            std::cerr << "memcpy v2 mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(alias_word), "cuMemFree");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

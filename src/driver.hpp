@@ -637,3 +637,15 @@ cudaError_t cudaGraphicsMapResources(int count, CUgraphicsResource* resources, c
 cudaError_t cudaGraphicsUnmapResources(int count, CUgraphicsResource* resources, cudaStream_t stream);
 cudaError_t cudaGraphicsResourceGetMappedPointer(void** pointer, std::size_t* bytes, CUgraphicsResource resource);
 cudaError_t cudaGraphicsUnregisterResource(CUgraphicsResource resource);
+struct CUuuid {
+    char bytes[16];
+};
+CUresult cuGetExportTable(const void** table, const CUuuid* uuid);
+cudaError_t cudaGetExportTable(const void** table, const CUuuid* uuid);
+CUresult cuMemcpyHtoD_v2(CUdeviceptr device, const void* host, std::size_t bytes);
+CUresult cuMemcpyDtoH_v2(void* host, CUdeviceptr device, std::size_t bytes);
+CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes);
+CUresult cuMemcpy2D_v2(const CUDA_MEMCPY2D* copy);
+CUresult cuMemsetD8_v2(CUdeviceptr device, unsigned char value, std::size_t bytes);
+CUresult cuMemsetD32_v2(CUdeviceptr device, unsigned value, std::size_t count);
+cudaError_t cudaSetValidDevices(int* devices, int count);
