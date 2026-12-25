@@ -8,7 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Pass `.reg` parameters and return values on `call`. `examples/callreg.ptx` reports `cycles=50 issued=6 warps=1`.
+- Give each PTX call its own register set, matching GPGPU-Sim. A callee write no longer changes the caller's registers. `examples/callreg.ptx` reports `cycles=51 issued=8 warps=1`.
+- Pass `.reg` parameters and return values on `call`.
 - Execute `.extern .shared` dynamic shared memory. The launch shared-memory size sets the region, and `%dynamic_smem_size` returns that size. `examples/dynshared.ptx` reports `cycles=59 issued=18 warps=1`.
 - Run integer kernels with compares and predicated branches as a masked TensorFlow thread wave. `examples/wavepred.ptx` reports `cycles=115 issued=24 warps=2`.
 

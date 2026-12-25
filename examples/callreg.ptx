@@ -4,9 +4,12 @@
 
 // gpusim.threads 1
 // gpusim.expect 0x200 9
+// gpusim.expect 0x204 8
 
 .func (.reg .u32 %retval) add1(.reg .u32 %arg)
 {
+    .reg .u32 %r1;
+    mov.u32 %r1, 99;
     add.u32 %retval, %arg, 1;
     ret;
 }
@@ -18,5 +21,6 @@
     mov.u32 %r1, 8;
     call (%out), add1, (%r1);
     st.global.u32 [0x200], %out;
+    st.global.u32 [0x204], %r1;
     exit;
 }

@@ -388,7 +388,7 @@ set_tests_properties(mmaspbmx PROPERTIES PASS_REGULAR_EXPRESSION "cycles=78 issu
 add_test(NAME mmaspbmx4 COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/mmaspbmx4.ptx" --verify)
 set_tests_properties(mmaspbmx4 PROPERTIES PASS_REGULAR_EXPRESSION "cycles=78 issued=50 warps=1")
 add_test(NAME callp COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/callp.ptx" --verify)
-set_tests_properties(callp PROPERTIES PASS_REGULAR_EXPRESSION "cycles=55 issued=27 warps=1")
+set_tests_properties(callp PROPERTIES PASS_REGULAR_EXPRESSION "cycles=56 issued=27 warps=1")
 add_test(NAME break COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/break.ptx" --verify)
 set_tests_properties(break PROPERTIES PASS_REGULAR_EXPRESSION "cycles=56 issued=22 warps=1")
 add_test(NAME ccflag COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/ccflag.ptx" --verify)
@@ -484,7 +484,7 @@ set_tests_properties(wavepred PROPERTIES PASS_REGULAR_EXPRESSION "cycles=115 iss
 add_test(NAME dynshared COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/dynshared.ptx" --verify)
 set_tests_properties(dynshared PROPERTIES PASS_REGULAR_EXPRESSION "cycles=59 issued=18 warps=1")
 add_test(NAME callreg COMMAND gpusim "${CMAKE_CURRENT_SOURCE_DIR}/examples/callreg.ptx" --verify)
-set_tests_properties(callreg PROPERTIES PASS_REGULAR_EXPRESSION "cycles=50 issued=6 warps=1")
+set_tests_properties(callreg PROPERTIES PASS_REGULAR_EXPRESSION "cycles=51 issued=8 warps=1")
 
 if(UNIX)
   if(APPLE)
