@@ -24,7 +24,7 @@ Step scalar_step(int cycle,
     std::unordered_set<int> claimed;
     for (size_t i = 0; i < opcode.size(); ++i) {
         if (cycle < ready[i] || opcode[i] == 0) continue;
-        int latency = 1;
+        int latency = mem_latency[i] > 0 ? mem_latency[i] : 1;
         if (opcode[i] == 2) {
             if (claimed.count(sm[i]) || cycle < memory_free[i]) continue;
             claimed.insert(sm[i]);

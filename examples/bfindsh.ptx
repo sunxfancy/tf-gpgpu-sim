@@ -1,0 +1,32 @@
+.version 1.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3900 3
+// gpusim.expect 0x3904 3
+// gpusim.expect 0x3908 28
+// gpusim.expect 0x390c 0xffffffff
+// gpusim.expect 0x3910 0x40000000
+// gpusim.expect 0x3914 9
+
+.visible .entry bfind_shift()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<3>;
+    .reg .f32 %f<2>;
+    mov.u32 %r1, 8;
+    bfind.u32 %r2, %r1;
+    bfind.shiftamt.u32 %r3, %r1;
+    bfind.shiftamt.u32 %r4, 0;
+    div.full.f32 %f1, 0f40800000, 0f40000000;
+    mov.b64 %rd1, 9;
+    cvt.u32.u64 %r5, %rd1;
+    st.global.u32 [0x3900], %r2;
+    st.global.u32 [0x3904], %r2;
+    st.global.u32 [0x3908], %r3;
+    st.global.u32 [0x390c], %r4;
+    st.global.f32 [0x3910], %f1;
+    st.global.u32 [0x3914], %r5;
+    exit;
+}

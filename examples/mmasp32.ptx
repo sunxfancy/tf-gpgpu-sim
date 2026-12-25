@@ -1,0 +1,113 @@
+.version 7.1
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1f00 0x41800000
+// gpusim.expect 0x1f04 0x41a00000
+// gpusim.expect 0x1f08 0x41800000
+// gpusim.expect 0x1f0c 0x41a00000
+// gpusim.expect 0x1f10 0x42880000
+// gpusim.expect 0x1f14 0x42880000
+// gpusim.expect 0x1f18 0x42880000
+
+.visible .entry sparse_tf32_mma()
+{
+    .reg .u32 %tid, %group, %tig, %tmp;
+    .reg .f32 %f, %d<4>;
+    .reg .b32 %ta<4>, %tb<4>, %re;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+
+    // B(k, col) = k+1. k8 uses rows tidg and tidg+4.
+    add.u32 %tmp, %tig, 1;
+    cvt.rn.f32.u32 %f, %tmp;
+    cvt.rna.tf32.f32 %tb0, %f;
+    add.u32 %tmp, %tig, 5;
+    cvt.rn.f32.u32 %f, %tmp;
+    cvt.rna.tf32.f32 %tb1, %f;
+    mov.f32 %f, 0f3f800000;
+    cvt.rna.tf32.f32 %ta0, %f;
+    mov.b32 %ta1, %ta0;
+    mov.f32 %d0, 0f00000000;
+    mov.f32 %d1, 0f00000000;
+    mov.f32 %d2, 0f00000000;
+    mov.f32 %d3, 0f00000000;
+
+    // Selector 0 reads metadata from thread 0.
+    // Row group keeps the even column of each pair. Row group+8 keeps the odd column.
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0xeeee4444, 0, %p2;
+    mma.sp.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%d0, %d1, %d2, %d3}, {%ta0, %ta1}, {%tb0, %tb1}, {%d0, %d1, %d2, %d3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SEL2;
+    // Even B values 1,3,5,7 sum to 16. Odd B values 2,4,6,8 sum to 20.
+    mov.u64 %rdst, 0x1f00;
+    st.global.f32 [%rdst], %d0;
+    mov.u64 %rdst, 0x1f04;
+    st.global.f32 [%rdst], %d2;
+
+SEL2:
+    setp.eq.u32 %p2, %tig, 2;
+    selp.b32 %re, 0xeeee4444, 0, %p2;
+    mov.f32 %d0, 0f00000000;
+    mov.f32 %d1, 0f00000000;
+    mov.f32 %d2, 0f00000000;
+    mov.f32 %d3, 0f00000000;
+    mma.sp::ordered_metadata.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%d0, %d1, %d2, %d3}, {%ta0, %ta1}, {%tb0, %tb1}, {%d0, %d1, %d2, %d3}, %re, 0x2;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K16;
+    mov.u64 %rdst, 0x1f08;
+    st.global.f32 [%rdst], %d0;
+    mov.u64 %rdst, 0x1f0c;
+    st.global.f32 [%rdst], %d2;
+
+K16:
+    // A stays 1. Columns 0-7 use thread 0 metadata, columns 8-15 use thread 1.
+    // Row group keeps even columns in 0-7 and odd columns in 8-15.
+    // Row group+8 keeps the opposite columns.
+    add.u32 %tmp, %tig, 9;
+    cvt.rn.f32.u32 %f, %tmp;
+    cvt.rna.tf32.f32 %tb2, %f;
+    add.u32 %tmp, %tig, 13;
+    cvt.rn.f32.u32 %f, %tmp;
+    cvt.rna.tf32.f32 %tb3, %f;
+    mov.b32 %ta2, %ta0;
+    mov.b32 %ta3, %ta0;
+    setp.eq.u32 %p2, %tig, 0;
+    selp.b32 %re, 0xeeee4444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 1;
+    @%p2 mov.b32 %re, 0x4444eeee;
+    mov.f32 %d0, 0f00000000;
+    mov.f32 %d1, 0f00000000;
+    mov.f32 %d2, 0f00000000;
+    mov.f32 %d3, 0f00000000;
+    mma.sp.sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32 {%d0, %d1, %d2, %d3}, {%ta0, %ta1, %ta2, %ta3}, {%tb0, %tb1, %tb2, %tb3}, {%d0, %d1, %d2, %d3}, %re, 0x0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SEL1;
+    // Each row keeps B values that sum to 68.
+    mov.u64 %rdst, 0x1f10;
+    st.global.f32 [%rdst], %d0;
+    mov.u64 %rdst, 0x1f14;
+    st.global.f32 [%rdst], %d2;
+
+SEL1:
+    setp.eq.u32 %p2, %tig, 2;
+    selp.b32 %re, 0xeeee4444, 0, %p2;
+    setp.eq.u32 %p2, %tig, 3;
+    @%p2 mov.b32 %re, 0x4444eeee;
+    mov.f32 %d0, 0f00000000;
+    mov.f32 %d1, 0f00000000;
+    mov.f32 %d2, 0f00000000;
+    mov.f32 %d3, 0f00000000;
+    mma.sp.sync.aligned.m16n8k16.row.col.f32.tf32.tf32.f32 {%d0, %d1, %d2, %d3}, {%ta0, %ta1, %ta2, %ta3}, {%tb0, %tb1, %tb2, %tb3}, {%d0, %d1, %d2, %d3}, %re, 0x1;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u64 %rdst, 0x1f18;
+    st.global.f32 [%rdst], %d0;
+DONE:
+    exit;
+}

@@ -6,3 +6,5 @@
 #include <vector>
 
 std::vector<WarpTrace> read_traceg(std::istream& input);
+std::vector<WarpTrace> read_tracez(const std::string& path);
+std::vector<WarpTrace> read_tracexz(const std::string& path);

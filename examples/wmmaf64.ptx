@@ -1,0 +1,49 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1700 0x4010000000000000
+// gpusim.expect 0x1708 0x4010000000000000
+
+.shared .align 16 .b8 tile[1024];
+
+.visible .entry wmma_f64()
+{
+    .reg .f64 %fd<6>;
+    .reg .u32 %tid;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<4>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.f64 %fd3, 0d3FF0000000000000;
+    mul.wide.u32 %rd1, %tid, 8;
+    st.shared.f64 [%rd1], %fd3;
+    add.u64 %rd2, %rd1, 256;
+    st.shared.f64 [%rd2], %fd3;
+    mov.u32 %r1, 0;
+    mov.f64 %fd4, 0d0000000000000000;
+FILL:
+    mad.lo.u32 %r2, %tid, 2, %r1;
+    mul.wide.u32 %rd3, %r2, 8;
+    add.u64 %rd3, %rd3, 512;
+    st.shared.f64 [%rd3], %fd4;
+    add.u32 %r1, %r1, 1;
+    setp.lt.u32 %p1, %r1, 2;
+    @%p1 bra FILL;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m8n8k4.shared.f64 {%fd0}, [0];
+    wmma.load.b.sync.aligned.row.m8n8k4.shared.f64 {%fd1}, [256];
+    wmma.load.c.sync.aligned.row.m8n8k4.shared.f64 {%fd2, %fd3}, [512];
+    wmma.mma.sync.aligned.row.col.m8n8k4.f64.f64.f64.f64 {%fd4, %fd5}, {%fd0}, {%fd1}, {%fd2, %fd3};
+    wmma.store.d.sync.aligned.row.m8n8k4.shared.f64 [512], {%fd4, %fd5};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    ld.shared.f64 %fd0, [512];
+    st.global.f64 [0x1700], %fd0;
+    ld.shared.f64 %fd0, [1016];
+    st.global.f64 [0x1708], %fd0;
+DONE:
+    exit;
+}

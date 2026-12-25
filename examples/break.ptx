@@ -1,0 +1,42 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.expect 0x2700 10
+// gpusim.expect 0x2704 11
+// gpusim.expect 0x2708 3
+
+.visible .entry break_stack()
+{
+    .reg .u32 %tid, %r<4>;
+    .reg .pred %p1;
+    .reg .u64 %rdst;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r2, 0;
+    ssy JOIN;
+    breakaddr JOIN;
+    setp.eq.u32 %p1, %tid, 0;
+    @%p1 break;
+    add.u32 %r2, %r2, 1;
+JOIN:
+    add.u32 %r2, %r2, 10;
+    mul.wide.u32 %rdst, %tid, 4;
+    add.u64 %rdst, %rdst, 0x2700;
+    st.global.u32 [%rdst], %r2;
+
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u32 %r3, 1;
+    breakaddr OUTER;
+    breakaddr INNER;
+    break;
+INNER:
+    add.u32 %r3, %r3, 2;
+    break;
+OUTER:
+    mov.u64 %rdst, 0x2708;
+    st.global.u32 [%rdst], %r3;
+DONE:
+    exit;
+}

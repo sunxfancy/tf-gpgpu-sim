@@ -130,7 +130,7 @@ struct CycleGraph::Impl {
         auto issue = node("LogicalOr","issued",{issue_open,grant});
         auto next = node("AddV2","next_cycle",{cycle,one});
         auto mem_done = node("AddV2","memory_completion",{cycle,latency});
-        auto local_ready = node("SelectV2","local_ready",{issue_local,next,ready});
+        auto local_ready = node("SelectV2","local_ready",{issue_local,mem_done,ready});
         auto timed = node("LogicalOr","timed_issue",{grant,issue_cached});
         auto next_ready = node("SelectV2","next_ready",{timed,mem_done,local_ready});
         auto next_free = free;

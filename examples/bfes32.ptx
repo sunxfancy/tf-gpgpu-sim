@@ -1,0 +1,20 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xe40 0xffffffff
+// gpusim.expect 0xe44 3
+
+.visible .entry bfes32()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<2>;
+    bfe.s32 %r1, 0xf0, 4, 4;
+    bfe.s32 %r2, 0x30, 4, 3;
+    mov.u64 %rd1, 0xe40;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xe44;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

@@ -1,0 +1,34 @@
+.version 1.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3b00 0x04030201
+// gpusim.expect 0x3b04 0x05060700
+// gpusim.expect 0x3b08 0x02020202
+// gpusim.expect 0x3b0c 0x03020101
+// gpusim.expect 0x3b10 0x02020100
+// gpusim.expect 0x3b14 0x03020302
+// gpusim.expect 0x3b18 0x04030201
+
+.visible .entry prmt_mode()
+{
+    .reg .u32 %r<9>;
+    mov.u32 %r1, 0x03020100;
+    mov.u32 %r2, 0x07060504;
+    prmt.b32.f4e %r3, %r1, %r2, 1;
+    prmt.b32.b4e %r4, %r1, %r2, 0;
+    prmt.b32.rc8 %r5, %r1, %r2, 2;
+    prmt.b32.ecl %r6, %r1, %r2, 1;
+    prmt.b32.ecr %r7, %r1, %r2, 2;
+    prmt.b32.rc16 %r8, %r1, %r2, 1;
+    prmt.f4e.b32 %r1, %r1, %r2, 1;
+    st.global.u32 [0x3b00], %r3;
+    st.global.u32 [0x3b04], %r4;
+    st.global.u32 [0x3b08], %r5;
+    st.global.u32 [0x3b0c], %r6;
+    st.global.u32 [0x3b10], %r7;
+    st.global.u32 [0x3b14], %r8;
+    st.global.u32 [0x3b18], %r1;
+    exit;
+}

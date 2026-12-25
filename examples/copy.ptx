@@ -1,0 +1,27 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+.visible .entry copy_words(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 count
+)
+{
+    .reg .pred %p1;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    ld.param.u32 %r1, [count];
+    mov.u32 %r2, %tid.x;
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra DONE;
+    mul.wide.u32 %rd3, %r2, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    add.u64 %rd5, %rd2, %rd3;
+    ld.global.u32 %r3, [%rd4];
+    st.global.u32 [%rd5], %r3;
+DONE:
+    exit;
+}

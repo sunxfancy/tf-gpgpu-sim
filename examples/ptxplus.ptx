@@ -1,0 +1,26 @@
+.version 6.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.expect 0x2a00 6
+// gpusim.expect 0x2a04 6
+// gpusim.expect.smem 0x0 5
+// gpusim.expect.smem 0x4 5
+
+.visible .entry ptxplus_operands()
+{
+    mov.u32 $r1, %tid.x;
+    mov.u32 $r2, 5;
+    add.u32 $r3, $r1, $r1;
+    add.u32 $r3, $r3, $r3;
+    st.u32 s[$r3], $r2;
+    ld.u32 $r4, s[$r3];
+    add.u32 $r5, s[$r3], 1;
+    mov.u32 $r7, 0x2a00;
+    add.u32 $r8, $r7, $r3;
+    st.u32 g[$r8], $r5;
+    mov.u32 $r6, 0;
+    st.u32 s[$r6+=4], $r2;
+    exit;
+}

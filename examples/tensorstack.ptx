@@ -1,0 +1,81 @@
+.version 8.0
+.target sm_90
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x400 11
+// gpusim.mem 0x404 13
+// gpusim.mem 0x408 17
+// gpusim.mem 0x40c 19
+// gpusim.mem 0x800 0x400
+// gpusim.mem 0x804 0
+// gpusim.mem 0x808 2
+// gpusim.mem 0x80c 2
+// gpusim.mem 0x810 4
+// gpusim.mem 0x814 8
+// gpusim.mem 0x818 2
+// gpusim.mem 0x81c 2
+// gpusim.expect 0x500 11
+// gpusim.expect 0x504 13
+// gpusim.expect 0x508 17
+// gpusim.expect 0x50c 19
+// gpusim.expect 0x510 7
+// gpusim.expect 0x514 0
+// gpusim.expect 0x518 7
+
+.shared .align 16 .b8 tile[16];
+.shared .align 8 .b8 bulkbar[8];
+.shared .align 16 .b8 cancel[16];
+
+.visible .entry tensor_stack()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<12>;
+    .reg .pred %p<3>;
+    mov.u64 %rd1, tile;
+    mov.u64 %rd2, bulkbar;
+    mov.u64 %rd3, 0x800;
+    mov.u32 %r1, 0;
+    mov.u32 %r2, 0;
+    mbarrier.init.shared.b64 [%rd2], 1;
+    mbarrier.arrive.expect_tx.shared.b64 %rd4, [%rd2], 16;
+    cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [%rd1], [%rd3, {%r1, %r2}], [%rd2];
+WAIT:
+    mbarrier.try_wait.shared.b64 %p1, [%rd2], %rd4;
+    @%p1 bra.uni DONE;
+    bra.uni WAIT;
+DONE:
+    ld.shared.u32 %r3, [%rd1];
+    mov.u64 %rd10, 0x500;
+    st.global.u32 [%rd10], %r3;
+    add.u64 %rd5, %rd1, 4;
+    ld.shared.u32 %r3, [%rd5];
+    add.u64 %rd10, %rd10, 4;
+    st.global.u32 [%rd10], %r3;
+    add.u64 %rd5, %rd1, 8;
+    ld.shared.u32 %r3, [%rd5];
+    add.u64 %rd10, %rd10, 4;
+    st.global.u32 [%rd10], %r3;
+    add.u64 %rd5, %rd1, 12;
+    ld.shared.u32 %r3, [%rd5];
+    add.u64 %rd10, %rd10, 4;
+    st.global.u32 [%rd10], %r3;
+    alloca.u32 %rd6, 16;
+    stacksave.u64 %rd7;
+    mov.u32 %r4, 7;
+    st.local.u32 [%rd6], %r4;
+    ld.local.u32 %r5, [%rd6];
+    mov.u64 %rd10, 0x510;
+    st.global.u32 [%rd10], %r5;
+    stackrestore.u64 %rd7;
+    ld.local.u32 %r6, [%rd6];
+    mov.u64 %rd10, 0x518;
+    st.global.u32 [%rd10], %r6;
+    mov.u64 %rd8, cancel;
+    mov.u64 %rd9, bulkbar;
+    clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128 [%rd8], [%rd9];
+    ld.shared.u32 %r7, [%rd8];
+    mov.u64 %rd10, 0x514;
+    st.global.u32 [%rd10], %r7;
+    exit;
+}

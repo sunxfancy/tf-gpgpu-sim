@@ -1,0 +1,28 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xb40 0
+// gpusim.expect 0xb44 0x40600000
+// gpusim.expect 0xb48 0x3f000000
+// gpusim.expect 0xb4c 0x3f000000
+
+.visible .entry sfuops()
+{
+    .reg .f32 %f<6>;
+    .reg .u64 %rd<2>;
+    tanh.approx.f32 %f1, 0.0;
+    div.rn.f32 %f2, 7.0, 2.0;
+    div.approx.f32 %f3, 1.0, 2.0;
+    rcp.rn.f32 %f4, 2.0;
+    mov.u64 %rd1, 0xb40;
+    st.global.f32 [%rd1], %f1;
+    mov.u64 %rd1, 0xb44;
+    st.global.f32 [%rd1], %f2;
+    mov.u64 %rd1, 0xb48;
+    st.global.f32 [%rd1], %f3;
+    mov.u64 %rd1, 0xb4c;
+    st.global.f32 [%rd1], %f4;
+    exit;
+}

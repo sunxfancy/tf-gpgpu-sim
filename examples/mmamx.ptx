@@ -1,0 +1,76 @@
+.version 8.7
+.target sm_120
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x2200 0x42000000
+// gpusim.expect 0x2204 0x42000000
+// gpusim.expect 0x2208 0x42800000
+// gpusim.expect 0x220c 0x42000000
+// gpusim.expect 0x2210 0x42800000
+// gpusim.expect 0x2214 0x42000000
+
+.visible .entry block_scaled_mma()
+{
+    .reg .u32 %tid, %tig;
+    .reg .b32 %ra<4>, %rb<2>, %rd<4>, %sa, %sb;
+    .reg .f32 %f<4>;
+    .reg .u64 %rdst;
+    .reg .pred %p1, %p2;
+    mov.u32 %tid, %tid.x;
+    and.b32 %tig, %tid, 3;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+
+    // A and B are e3m2 1.0. Every scale is ue8m0 1.0.
+    mov.b32 %ra0, 0x0c0c0c0c;
+    mov.b32 %ra1, 0x0c0c0c0c;
+    mov.b32 %ra2, 0x0c0c0c0c;
+    mov.b32 %ra3, 0x0c0c0c0c;
+    mov.b32 %rb0, 0x0c0c0c0c;
+    mov.b32 %rb1, 0x0c0c0c0c;
+    mov.b32 %sa, 0x0000007f;
+    mov.b32 %sb, 0x0000007f;
+    mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e3m2.e3m2.f32.ue8m0 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 0}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra ROWS;
+    // 32 products of 1.
+    mov.u64 %rdst, 0x2200;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2204;
+    st.global.f32 [%rdst], %rd2;
+
+ROWS:
+    // thread-id-a 0: lane%4==0 holds the scale for row group, lane%4==1 holds row group+8.
+    // Rows 0-7 use scale 2. Rows 8-15 use scale 1. B scales stay 1.
+    mov.b32 %sa, 0x0000007f;
+    setp.eq.u32 %p2, %tig, 0;
+    @%p2 mov.b32 %sa, 0x00000080;
+    mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.f32.e3m2.e3m2.f32.ue8m0 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 0}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra UPPER;
+    mov.u64 %rdst, 0x2208;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x220c;
+    st.global.f32 [%rdst], %rd2;
+
+UPPER:
+    // The same row scales, supplied by the upper thread pair.
+    mov.b32 %sa, 0x0000007f;
+    setp.eq.u32 %p2, %tig, 2;
+    @%p2 mov.b32 %sa, 0x00000080;
+    // e2m1 1.0 lives in the middle four bits of each byte.
+    mov.b32 %rb0, 0x08080808;
+    mov.b32 %rb1, 0x08080808;
+    mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e3m2.e2m1.f32.ue8m0 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 1}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u64 %rdst, 0x2210;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2214;
+    st.global.f32 [%rdst], %rd2;
+DONE:
+    exit;
+}

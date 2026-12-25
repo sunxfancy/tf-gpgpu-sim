@@ -1,0 +1,41 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x1a00 12
+// gpusim.expect 0x1a04 0xfffffffd
+// gpusim.expect 0x1a08 11
+// gpusim.expect 0x1a0c 0
+// gpusim.expect 0x1a10 0x1122af44
+
+.visible .entry video_ops()
+{
+    .reg .u32 %r<12>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 5;
+    mov.u32 %r2, 7;
+    vadd.u32.u32.u32 %r3, %r1, %r2;
+    mov.u32 %r4, 0xfffffffd;
+    mov.u32 %r5, 4;
+    vmin.s32.s32.s32 %r6, %r4, %r5;
+    mov.u32 %r4, 0x00000003;
+    mov.u32 %r5, 0x00000009;
+    mov.u32 %r7, 2;
+    vmax.u32.u32.u32.add %r8, %r4.b0, %r5.b0, %r7;
+    vsub.u32.u32.u32.sat %r9, %r1, %r2;
+    mov.u32 %r10, 0x11223344;
+    mov.u32 %r11, 0x000000aa;
+    vadd.u32.u32.u32 %r7.b1, %r11.b0, %r1, %r10;
+    mov.u64 %rd1, 0x1a00;
+    st.global.u32 [%rd1], %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r8;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r9;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    exit;
+}

@@ -1,0 +1,56 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.texheight 2
+// gpusim.tex 1 13
+// gpusim.tex 2 17
+// gpusim.tex 5 29
+// gpusim.tex 19 31
+// gpusim.expect 0x4500 13
+// gpusim.expect 0x4504 17
+// gpusim.expect 0x4508 29
+// gpusim.expect 0x450c 31
+// gpusim.expect 0x4510 2
+// gpusim.expect 0x4514 0xc0400000
+// gpusim.expect 0x4518 0xc0a00000
+
+.visible .entry texture_array()
+{
+    .reg .u32 %r<12>;
+    .reg .f32 %f<8>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 0;
+    mov.u32 %r2, 1;
+    tex.a1d.u32 %r3, %r1, %r2;
+    mov.u64 %rd1, 0x4500;
+    st.global.u32 [%rd1], %r3;
+    mov.u32 %r4, 1;
+    mov.u32 %r5, 0;
+    tex.a1d.v4.u32.s32 {%r6, _, _, _}, tex, {%r4, %r5};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    tex.a2d.v4.u32.s32 {%r7, _, _, _}, [tex, {%r4, %r2, %r1, %r1}];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f3F800000;
+    tex.cube.v4.u32.f32 {%r8, _, _, _}, tex, {%f1, %f2, %f3, %f1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r8;
+    txq.width.b32 %r9, tex;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r9;
+    mov.f32 %f4, 0fC0400000;
+    mov.f32 %f5, 0f40A00000;
+    min.xorsign.abs.f32 %f6, %f4, %f5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.f32 [%rd1], %f6;
+    max.xorsign.abs.f32 %f7, %f4, %f5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.f32 [%rd1], %f7;
+    exit;
+}

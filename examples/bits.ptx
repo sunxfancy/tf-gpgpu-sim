@@ -1,0 +1,64 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0xf40 11
+// gpusim.expect 0xf00 31
+// gpusim.expect 0xf04 4
+// gpusim.expect 0xf08 2147483648
+// gpusim.expect 0xf0c 15
+// gpusim.expect 0xf10 240
+// gpusim.expect 0xf14 117835012
+// gpusim.expect 0xf18 26
+// gpusim.expect 0xf1c 4294967290
+// gpusim.expect 0xf20 1048576000
+// gpusim.expect 0xf24 1073741824
+// gpusim.expect 0xf28 1092616192
+// gpusim.expect 0xf2c 11
+
+.visible .entry bits()
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<4>;
+    .reg .f32 %f<5>;
+    clz.b32 %r1, 1;
+    popc.b32 %r2, 0xf0;
+    brev.b32 %r3, 1;
+    bfe.u32 %r4, 0xf0, 4, 4;
+    bfi.b32 %r5, 0xf, 0, 4, 4;
+    prmt.b32 %r6, 0x03020100, 0x07060504, 0x7654;
+    mad.wide.u32 %rd1, 4, 5, 6;
+    mul.wide.s32 %rd2, -2, 3;
+    mov.f32 %f1, 0f40800000;
+    rcp.approx.f32 %f2, %f1;
+    sqrt.rn.f32 %f3, %f1;
+    fma.rn.f32 %f4, 0f40000000, 0f40400000, 0f40800000;
+    mov.u64 %rd3, 0xf40;
+    ld.global.nc.u32 %r7, [%rd3];
+    mov.u64 %rd3, 0xf00;
+    st.global.u32 [%rd3], %r1;
+    mov.u64 %rd3, 0xf04;
+    st.global.u32 [%rd3], %r2;
+    mov.u64 %rd3, 0xf08;
+    st.global.u32 [%rd3], %r3;
+    mov.u64 %rd3, 0xf0c;
+    st.global.u32 [%rd3], %r4;
+    mov.u64 %rd3, 0xf10;
+    st.global.u32 [%rd3], %r5;
+    mov.u64 %rd3, 0xf14;
+    st.global.u32 [%rd3], %r6;
+    mov.u64 %rd3, 0xf18;
+    st.global.u64 [%rd3], %rd1;
+    mov.u64 %rd3, 0xf1c;
+    st.global.u32 [%rd3], %rd2;
+    mov.u64 %rd3, 0xf20;
+    st.global.f32 [%rd3], %f2;
+    mov.u64 %rd3, 0xf24;
+    st.global.f32 [%rd3], %f3;
+    mov.u64 %rd3, 0xf28;
+    st.global.f32 [%rd3], %f4;
+    mov.u64 %rd3, 0xf2c;
+    st.global.u32 [%rd3], %r7;
+    exit;
+}

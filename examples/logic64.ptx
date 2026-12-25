@@ -1,0 +1,35 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xf90 16
+// gpusim.expect 0xf98 4
+// gpusim.expect 0xfa0 42
+// gpusim.expect 0xfa8 0xffffffffffffffff
+// gpusim.expect 0xfb0 255
+
+.visible .entry logic64()
+{
+    .reg .u64 %rd<8>;
+    mov.u64 %rd1, 1;
+    shl.b64 %rd2, %rd1, 4;
+    shr.u64 %rd3, %rd2, 2;
+    mul.lo.u64 %rd4, 6, 7;
+    mov.u64 %rd1, 0;
+    not.b64 %rd5, %rd1;
+    mov.u64 %rd1, 0xf0;
+    mov.u64 %rd6, 0x0f;
+    or.b64 %rd7, %rd1, %rd6;
+    mov.u64 %rd1, 0xf90;
+    st.global.u64 [%rd1], %rd2;
+    mov.u64 %rd1, 0xf98;
+    st.global.u64 [%rd1], %rd3;
+    mov.u64 %rd1, 0xfa0;
+    st.global.u64 [%rd1], %rd4;
+    mov.u64 %rd1, 0xfa8;
+    st.global.u64 [%rd1], %rd5;
+    mov.u64 %rd1, 0xfb0;
+    st.global.u64 [%rd1], %rd7;
+    exit;
+}

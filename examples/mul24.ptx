@@ -1,0 +1,40 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x600 0xfe000001
+// gpusim.expect 0x604 0xfffffe00
+// gpusim.expect 0x608 0xfffffffd
+// gpusim.expect 0x60c 0x7fffffff
+// gpusim.expect 0x610 0x80000000
+// gpusim.expect 0x614 0x7fffffff
+// gpusim.expect 0x618 13
+// gpusim.expect 0x61c 0x7fffffff
+
+.visible .entry mul24_sat()
+{
+    .reg .u32 %r<12>;
+    mov.u32 %r1, 0xffffffff;
+    mul24.lo.u32 %r2, %r1, %r1;
+    mul24.hi.u32 %r3, %r1, %r1;
+    mul24.lo.s32 %r4, %r1, 3;
+    mov.u32 %r5, 0x7fffffff;
+    add.sat.s32 %r6, %r5, 1;
+    mov.u32 %r7, 0x80000000;
+    sub.sat.s32 %r8, %r7, 1;
+    mov.u32 %r9, 0x40000000;
+    mad.lo.sat.s32 %r10, %r9, 4, 0;
+    mad24.lo.u32 %r11, 0x1000002, 4, 5;
+    st.global.u32 [0x600], %r2;
+    st.global.u32 [0x604], %r3;
+    st.global.u32 [0x608], %r4;
+    st.global.u32 [0x60c], %r6;
+    st.global.u32 [0x610], %r8;
+    st.global.u32 [0x614], %r10;
+    st.global.u32 [0x618], %r11;
+    mov.u32 %r1, 0x007fffff;
+    mad24.lo.sat.s32 %r2, %r1, 0x100, 0x7fffffff;
+    st.global.u32 [0x61c], %r2;
+    exit;
+}

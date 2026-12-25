@@ -1,0 +1,30 @@
+.version 1.4+
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x2f00 11
+// gpusim.expect 0x2f04 13
+// gpusim.expect 0x2f08 17
+// gpusim.expect 0x2f0c 3
+// gpusim.expect 0x2f10 8
+
+.const .u32 constant0[2] = {
+          11, 13
+};
+.const .u32 constant1k[1] = { 17 };
+
+.visible .entry const_init()
+{
+    mov.u32 $r1, constant0[0x0];
+    mov.u32 $r2, constant0[0x4];
+    mov.u32 $r3, constant1k[0x0];
+    st.global.u32 [0x2f00], $r1;
+    st.global.u32 [0x2f04], $r2;
+    st.global.u32 [0x2f08], $r3;
+    mov.u32 $r4, %halfclock;
+    mov.u32 $r5, %clock;
+    st.global.u32 [0x2f0c], $r4;
+    st.global.u32 [0x2f10], $r5;
+    exit;
+}

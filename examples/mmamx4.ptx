@@ -1,0 +1,70 @@
+.version 8.8
+.target sm_120
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x2300 0x42800000
+// gpusim.expect 0x2304 0x42800000
+// gpusim.expect 0x2308 0x42c00000
+// gpusim.expect 0x230c 0x42c00000
+// gpusim.expect 0x2310 0x42c00000
+// gpusim.expect 0x2314 0x42c00000
+
+.visible .entry fp4_block_scaled_mma()
+{
+    .reg .u32 %tid;
+    .reg .b32 %ra<4>, %rb<2>, %rd<4>, %sa, %sb;
+    .reg .f32 %f<4>;
+    .reg .u64 %rdst;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.f32 %f0, 0f00000000;
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.f32 %f3, 0f00000000;
+
+    // Dense e2m1 1.0 is nibble 0x2. Both K halves use ue8m0 scale 1.0.
+    mov.b32 %ra0, 0x22222222;
+    mov.b32 %ra1, 0x22222222;
+    mov.b32 %ra2, 0x22222222;
+    mov.b32 %ra3, 0x22222222;
+    mov.b32 %rb0, 0x22222222;
+    mov.b32 %rb1, 0x22222222;
+    mov.b32 %sa, 0x00007f7f;
+    mov.b32 %sb, 0x00007f7f;
+    mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.f32.e2m1.e2m1.f32.ue8m0 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 0}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SPLIT;
+    // 64 products of 1.
+    mov.u64 %rdst, 0x2300;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2304;
+    st.global.f32 [%rdst], %rd2;
+
+SPLIT:
+    // First K half keeps scale 1. Second K half uses scale 2.
+    mov.b32 %sa, 0x0000807f;
+    mma.sync.aligned.m16n8k64.row.col.kind::mxf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 0}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra FOUR;
+    // 32*1 + 32*2 = 96.
+    mov.u64 %rdst, 0x2308;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x230c;
+    st.global.f32 [%rdst], %rd2;
+
+FOUR:
+    // ue4m3 1.0 is 0x38 and 2.0 is 0x40. The last two K chunks use scale 2.
+    mov.b32 %sa, 0x40403838;
+    mov.b32 %sb, 0x38383838;
+    mma.sync.aligned.m16n8k64.row.col.kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%f0, %f1, %f2, %f3}, %sa, {0, 0}, %sb, {0, 0};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    // 16+16+32+32 = 96.
+    mov.u64 %rdst, 0x2310;
+    st.global.f32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x2314;
+    st.global.f32 [%rdst], %rd2;
+DONE:
+    exit;
+}

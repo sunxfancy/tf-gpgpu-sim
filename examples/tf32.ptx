@@ -1,0 +1,55 @@
+.version 6.4
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1700 0x42100000
+// gpusim.expect 0x1704 0x42100000
+// gpusim.expect 0x1708 0x41200000
+// gpusim.expect 0x170c 0x41200000
+// gpusim.expect 0x1710 0x3fc00000
+
+.visible .entry tensor_tf32()
+{
+    .reg .u32 %tid, %group, %tig, %tmp;
+    .reg .f32 %f<4>, %d<8>;
+    .reg .b32 %ta<4>, %tb<2>;
+    .reg .u64 %rdst;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+
+    // A(row, k) = k+1 and B(k, col) = 1, so each output is the sum of 1..K.
+    add.u32 %tmp, %tig, 1;
+    cvt.rn.f32.u32 %f0, %tmp;
+    cvt.rna.tf32.f32 %ta0, %f0;
+    mov.b32 %ta1, %ta0;
+    add.u32 %tmp, %tig, 5;
+    cvt.rn.f32.u32 %f0, %tmp;
+    cvt.rna.tf32.f32 %ta2, %f0;
+    mov.b32 %ta3, %ta2;
+    mov.f32 %f1, 0f3f800000;
+    cvt.rna.tf32.f32 %tb0, %f1;
+    mov.b32 %tb1, %tb0;
+    mov.f32 %f2, 0f00000000;
+    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%d0, %d1, %d2, %d3}, {%ta0, %ta1, %ta2, %ta3}, {%tb0, %tb1}, {%f2, %f2, %f2, %f2};
+    mma.sync.aligned.m16n8k4.row.col.f32.tf32.tf32.f32 {%d4, %d5, %d6, %d7}, {%ta0, %ta1}, {%tb0}, {%f2, %f2, %f2, %f2};
+
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u64 %rdst, 0x1700;
+    st.global.f32 [%rdst], %d0;
+    mov.u64 %rdst, 0x1704;
+    st.global.f32 [%rdst], %d3;
+    mov.u64 %rdst, 0x1708;
+    st.global.f32 [%rdst], %d4;
+    mov.u64 %rdst, 0x170c;
+    st.global.f32 [%rdst], %d7;
+    mov.f32 %f3, 0f3fc00000;
+    cvt.rna.tf32.f32 %ta0, %f3;
+    mov.u64 %rdst, 0x1710;
+    st.global.b32 [%rdst], %ta0;
+DONE:
+    exit;
+}

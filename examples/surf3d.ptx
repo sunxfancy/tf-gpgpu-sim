@@ -1,0 +1,116 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.surfwidth 2
+// gpusim.surfheight 2
+// gpusim.surfdepth 2
+// gpusim.surf3 0 0 0 10
+// gpusim.surf3 1 1 1 20
+// gpusim.expect 0x5200 0
+// gpusim.expect 0x5208 0x3ff0000000000000
+// gpusim.expect 0x5210 0x4008000000000000
+// gpusim.expect 0x5218 0x4020000000000000
+// gpusim.expect 0x5220 20
+// gpusim.expect 0x5224 7
+// gpusim.expect 0x5228 25
+// gpusim.expect 0x522c 0x3f800000
+// gpusim.expect 0x5230 0x3f803f80
+// gpusim.expect 0x5234 0x41800000
+// gpusim.expect 0x5238 0x42000000
+
+.shared .align 32 .b8 tile[2048];
+
+.visible .entry surface_volume()
+{
+    .reg .b32 %r<28>;
+    .reg .u32 %tid;
+    .reg .u64 %rd<6>;
+    .reg .b16 %h;
+    .reg .f32 %f;
+    .reg .f64 %fd<5>;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r16, 0;
+FILL:
+    mad.lo.u32 %r17, %tid, 8, %r16;
+    cvt.rn.f16.f32 %h, 1.0;
+    mul.wide.u32 %rd1, %r17, 2;
+    st.shared.b16 [%rd1], %h;
+    and.b32 %r18, %r17, 15;
+    add.u32 %r18, %r18, 1;
+    cvt.rn.f16.u32 %h, %r18;
+    add.u64 %rd2, %rd1, 512;
+    st.shared.b16 [%rd2], %h;
+    mov.f32 %f, 0f00000000;
+    mul.wide.u32 %rd3, %r17, 4;
+    add.u64 %rd3, %rd3, 1024;
+    st.shared.f32 [%rd3], %f;
+    add.u32 %r16, %r16, 1;
+    setp.lt.u32 %p1, %r16, 8;
+    @%p1 bra FILL;
+    bar.sync 0;
+    bar.warp;
+    mov.u64 %rd4, 0;
+    wmma.load.a.sync.aligned.row.m16n16k16.shared.f16 {%r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7}, [%rd4];
+    mov.u64 %rd4, 512;
+    wmma.load.b.sync.aligned.row.m16n16k16.shared.f16 {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15}, [%rd4];
+    mov.u64 %rd4, 1024;
+    wmma.load.c.sync.aligned.row.m16n16k16.shared.f32 {%r20, %r21, %r22, %r23, %r24, %r25, %r26, %r27}, [%rd4];
+    wmma.sync.aligned.m16n16k16.row.col.f32.f32 {%r20, %r21, %r22, %r23, %r24, %r25, %r26, %r27}, {%r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7}, {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15}, {%r20, %r21, %r22, %r23, %r24, %r25, %r26, %r27};
+    mov.u64 %rd4, 1024;
+    wmma.store.d.sync.aligned.row.m16n16k16.shared.f32 [%rd4], {%r20, %r21, %r22, %r23, %r24, %r25, %r26, %r27};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.f64 %fd1, 0.0;
+    sin.approx.f64 %fd2, %fd1;
+    cos.approx.f64 %fd3, %fd1;
+    mov.f64 %fd1, 8.0;
+    lg2.approx.f64 %fd4, %fd1;
+    mov.f64 %fd1, 3.0;
+    ex2.f64 %fd1, %fd1;
+    mov.u64 %rd5, 0x5200;
+    st.global.f64 [%rd5], %fd2;
+    mov.u64 %rd5, 0x5208;
+    st.global.f64 [%rd5], %fd3;
+    mov.u64 %rd5, 0x5210;
+    st.global.f64 [%rd5], %fd4;
+    mov.u64 %rd5, 0x5218;
+    st.global.f64 [%rd5], %fd1;
+    mov.u32 %r16, 1;
+    suld.3d.u32 %r17, %r16, %r16, %r16;
+    mov.u64 %rd5, 0x5220;
+    st.global.u32 [%rd5], %r17;
+    mov.u32 %r18, 0;
+    mov.u32 %r19, 7;
+    sust.3d.u32 %r18, %r16, %r16, %r19;
+    suld.p.3d.b32.trap {%r17}, [surf, {%r18, %r16, %r16}];
+    mov.u64 %rd5, 0x5224;
+    st.global.u32 [%rd5], %r17;
+    mov.u32 %r19, 5;
+    sured.add.3d.u32 %r16, %r16, %r16, %r19;
+    suld.3d.u32 %r17, %r16, %r16, %r16;
+    mov.u64 %rd5, 0x5228;
+    st.global.u32 [%rd5], %r17;
+    mov.f32 %f, 0f3f800000;
+    cvt.rn.bf16.f32 %h, %f;
+    cvt.rn.f32.bf16 %f, %h;
+    mov.u64 %rd5, 0x522c;
+    st.global.f32 [%rd5], %f;
+    mov.u32 %r17, 0x3f803f80;
+    mul.bf16x2 %r17, %r17, %r17;
+    mov.u64 %rd5, 0x5230;
+    st.global.u32 [%rd5], %r17;
+    mov.u64 %rd5, 1024;
+    ld.shared.f32 %f, [%rd5];
+    mov.u64 %rd5, 0x5234;
+    st.global.f32 [%rd5], %f;
+    mov.u64 %rd5, 1028;
+    ld.shared.f32 %f, [%rd5];
+    mov.u64 %rd5, 0x5238;
+    st.global.f32 [%rd5], %f;
+DONE:
+    exit;
+}

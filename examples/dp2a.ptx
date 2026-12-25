@@ -1,0 +1,32 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xc40 10
+// gpusim.expect 0xc44 16
+// gpusim.expect 0xc48 2
+// gpusim.expect 0xc4c 0xfffffffa
+
+.visible .entry dp2a()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 0x00020001;
+    mov.u32 %r2, 0x04030201;
+    dp2a.lo.u32.u32 %r3, %r1, %r2, 5;
+    dp2a.hi.u32.u32 %r4, %r1, %r2, 5;
+    mov.u32 %r1, 0xfffe0001;
+    mov.u32 %r2, 0x04fd0201;
+    dp2a.lo.s32.s32 %r5, %r1, %r2, 5;
+    dp2a.hi.s32.s32 %r6, %r1, %r2, 5;
+    mov.u64 %rd1, 0xc40;
+    st.global.u32 [%rd1], %r3;
+    mov.u64 %rd1, 0xc44;
+    st.global.u32 [%rd1], %r4;
+    mov.u64 %rd1, 0xc48;
+    st.global.u32 [%rd1], %r5;
+    mov.u64 %rd1, 0xc4c;
+    st.global.u32 [%rd1], %r6;
+    exit;
+}

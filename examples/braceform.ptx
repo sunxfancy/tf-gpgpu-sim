@@ -1,0 +1,41 @@
+.version 1.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x100 7
+// gpusim.mem 0x104 8
+// gpusim.tex 0 11
+// gpusim.tex 1 13
+// gpusim.expect 0x3500 7
+// gpusim.expect 0x3504 8
+// gpusim.expect 0x3508 1
+// gpusim.expect 0x350c 2
+// gpusim.expect 0x3510 4
+// gpusim.expect 0x3514 4
+// gpusim.expect 0x3518 0x41500000
+
+.visible .entry brace_form()
+{
+    .reg .u32 %r<8>;
+    .reg .f32 %f<2>;
+    ld.global.v2.u32 {%r1,%r2}, [0x100];
+    st.global.v2.u32 [0x3500], {%r1,%r2};
+    mov.u32 %r3, 1;
+    mov.u32 %r4, 2;
+    mov.bb64 {%r5,%r6}, {%r3,%r4};
+    mov.bb64 {%r3, %r4}, {%r5, %r6};
+    st.global.u32 [0x3508], %r3;
+    st.global.u32 [0x350c], %r4;
+    mov.s32 %r7, 4;
+    cvt.u32.u32 %r7, %r7;
+    cvt.s32.s32 %r7, %r7;
+    cvt.b32.b32 %r7, %r7;
+    st.global.u32 [0x3510], %r7;
+    mov.s32 %r7, %r7;
+    st.global.u32 [0x3514], %r7;
+    mov.u32 %r1, 1;
+    tex.1d.v4.f32.s32 {%f1,_,_,_}, tex, {%r1,_,_,_};
+    st.global.f32 [0x3518], %f1;
+    exit;
+}

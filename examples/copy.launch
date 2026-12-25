@@ -1,0 +1,14 @@
+# Copy words with a kernel, then exercise memset, device memcpy, and free.
+malloc src 16
+malloc dst 16
+h2d src 0 7 9
+launch copy.ptx threads 2 param src src param dst dst param count 2
+expect dst 0 7
+expect dst 4 9
+memset dst 0
+expect dst 0 0
+expect dst 4 0
+memcpy src 0 dst 0 8
+expect src 0 0
+expect src 4 0
+free dst

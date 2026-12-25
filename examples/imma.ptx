@@ -1,0 +1,199 @@
+.version 6.4
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1600 16
+// gpusim.expect 0x1604 288
+// gpusim.expect 0x1608 32
+// gpusim.expect 0x160c 576
+// gpusim.expect 0x1610 0xfffffff0
+// gpusim.expect 0x1614 0xfffffee0
+
+.visible .entry integer_mma()
+{
+    .reg .u32 %tid, %group, %tig, %i, %row, %col, %shift, %tmp;
+    .reg .b32 %ra<4>, %rb<2>, %rd<4>, %zero;
+    .reg .s32 %sa, %sb;
+    .reg .u64 %rdst;
+    .reg .pred %p<3>;
+    mov.u32 %tid, %tid.x;
+    shr.u32 %group, %tid, 2;
+    and.b32 %tig, %tid, 3;
+    mov.u32 %zero, 0;
+
+    // A is 16x16. Element (row, k) is s8(row+1).
+    mov.b32 %ra0, 0;
+    mov.b32 %ra1, 0;
+    mov.u32 %i, 0;
+PACK_A16:
+    setp.lt.u32 %p1, %i, 4;
+    selp.u32 %row, %group, %group, %p1;
+    @%p1 bra AROW16;
+    add.u32 %row, %group, 8;
+AROW16:
+    and.b32 %tmp, %i, 3;
+    mad.lo.u32 %col, %tig, 4, %tmp;
+    add.u32 %sa, %row, 1;
+    and.b32 %sa, %sa, 255;
+    shl.b32 %shift, %tmp, 3;
+    shl.b32 %sa, %sa, %shift;
+    setp.lt.u32 %p2, %i, 4;
+    @%p2 bra ALOW16;
+    or.b32 %ra1, %ra1, %sa;
+    bra ANEXT16;
+ALOW16:
+    or.b32 %ra0, %ra0, %sa;
+ANEXT16:
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 8;
+    @%p1 bra PACK_A16;
+
+    // B is 16x8. Element (k, col) is s8(col+1).
+    mov.b32 %rb0, 0;
+    mov.u32 %i, 0;
+PACK_B16:
+    mad.lo.u32 %row, %tig, 4, %i;
+    add.u32 %sb, %group, 1;
+    and.b32 %sb, %sb, 255;
+    shl.b32 %shift, %i, 3;
+    shl.b32 %sb, %sb, %shift;
+    or.b32 %rb0, %rb0, %sb;
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 4;
+    @%p1 bra PACK_B16;
+
+    mma.sync.aligned.m16n8k16.row.col.s32.s8.s8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0}, {%zero, %zero, %zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra K32;
+    mov.u64 %rdst, 0x1600;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1604;
+    st.global.u32 [%rdst], %rd3;
+
+K32:
+    // A is 16x32. Element (row, k) is s8(row+1).
+    mov.b32 %ra0, 0;
+    mov.b32 %ra1, 0;
+    mov.b32 %ra2, 0;
+    mov.b32 %ra3, 0;
+    mov.u32 %i, 0;
+PACK_A32:
+    setp.lt.u32 %p1, %i, 4;
+    setp.ge.u32 %p2, %i, 8;
+    setp.lt.u32 %p3, %i, 12;
+    and.pred %p2, %p2, %p3;
+    or.pred %p1, %p1, %p2;
+    selp.u32 %row, %group, %group, %p1;
+    @%p1 bra AROW32;
+    add.u32 %row, %group, 8;
+AROW32:
+    and.b32 %tmp, %i, 3;
+    mad.lo.u32 %col, %tig, 4, %tmp;
+    setp.ge.u32 %p2, %i, 8;
+    @%p2 add.u32 %col, %col, 16;
+    add.u32 %sa, %row, 1;
+    and.b32 %tmp, %i, 3;
+    shl.b32 %shift, %tmp, 3;
+    shl.b32 %sa, %sa, %shift;
+    setp.lt.u32 %p1, %i, 4;
+    @%p1 bra A0_32;
+    setp.lt.u32 %p1, %i, 8;
+    @%p1 bra A1_32;
+    setp.lt.u32 %p1, %i, 12;
+    @%p1 bra A2_32;
+    or.b32 %ra3, %ra3, %sa;
+    bra ANEXT32;
+A0_32:
+    or.b32 %ra0, %ra0, %sa;
+    bra ANEXT32;
+A1_32:
+    or.b32 %ra1, %ra1, %sa;
+    bra ANEXT32;
+A2_32:
+    or.b32 %ra2, %ra2, %sa;
+ANEXT32:
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 16;
+    @%p1 bra PACK_A32;
+
+    mov.b32 %rb0, 0;
+    mov.b32 %rb1, 0;
+    mov.u32 %i, 0;
+PACK_B32:
+    and.b32 %tmp, %i, 3;
+    mad.lo.u32 %row, %tig, 4, %tmp;
+    setp.ge.u32 %p2, %i, 4;
+    @%p2 add.u32 %row, %row, 16;
+    add.u32 %sb, %group, 1;
+    shl.b32 %shift, %tmp, 3;
+    shl.b32 %sb, %sb, %shift;
+    @%p2 bra BHIGH32;
+    or.b32 %rb0, %rb0, %sb;
+    bra BNEXT32;
+BHIGH32:
+    or.b32 %rb1, %rb1, %sb;
+BNEXT32:
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 8;
+    @%p1 bra PACK_B32;
+
+    mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1, %ra2, %ra3}, {%rb0, %rb1}, {%zero, %zero, %zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra SIGNED;
+    // Thread 0 row 0: A is 1 and B col 0 is 1, so the sum is 32.
+    // Thread 0 c3 is row 8, col 1: A is 9 and B is 2, so the sum is 576.
+    mov.u64 %rdst, 0x1608;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x160c;
+    st.global.u32 [%rdst], %rd3;
+
+SIGNED:
+    // Repack k16 with A(row, k) = -(row+1) and B(k, col) = col+1.
+    mov.b32 %ra0, 0;
+    mov.b32 %ra1, 0;
+    mov.u32 %i, 0;
+PACK_AS:
+    setp.lt.u32 %p1, %i, 4;
+    selp.u32 %row, %group, %group, %p1;
+    @%p1 bra AROWS;
+    add.u32 %row, %group, 8;
+AROWS:
+    and.b32 %tmp, %i, 3;
+    add.u32 %sa, %row, 1;
+    neg.s32 %sa, %sa;
+    and.b32 %sa, %sa, 255;
+    shl.b32 %shift, %tmp, 3;
+    shl.b32 %sa, %sa, %shift;
+    setp.lt.u32 %p2, %i, 4;
+    @%p2 bra ALOWS;
+    or.b32 %ra1, %ra1, %sa;
+    bra ANEXTS;
+ALOWS:
+    or.b32 %ra0, %ra0, %sa;
+ANEXTS:
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 8;
+    @%p1 bra PACK_AS;
+
+    mov.b32 %rb0, 0;
+    mov.u32 %i, 0;
+PACK_BS:
+    add.u32 %sb, %group, 1;
+    shl.b32 %shift, %i, 3;
+    shl.b32 %sb, %sb, %shift;
+    or.b32 %rb0, %rb0, %sb;
+    add.u32 %i, %i, 1;
+    setp.lt.u32 %p1, %i, 4;
+    @%p1 bra PACK_BS;
+
+    mma.sync.aligned.m16n8k16.row.col.satfinite.s32.s8.s8.s32 {%rd0, %rd1, %rd2, %rd3}, {%ra0, %ra1}, {%rb0}, {%zero, %zero, %zero, %zero};
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    mov.u64 %rdst, 0x1610;
+    st.global.u32 [%rdst], %rd0;
+    mov.u64 %rdst, 0x1614;
+    st.global.u32 [%rdst], %rd3;
+DONE:
+    exit;
+}

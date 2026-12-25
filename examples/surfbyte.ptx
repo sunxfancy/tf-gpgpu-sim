@@ -1,0 +1,33 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.surf 0 11
+// gpusim.surf 1 13
+// gpusim.param pack 0x0000000d0000000b
+// gpusim.expect 0x3d00 11
+// gpusim.expect 0x3d04 13
+// gpusim.expect 0x3d08 21
+// gpusim.expect 0x3d0c 11
+// gpusim.expect 0x3d10 13
+
+.visible .entry surface_bytes(
+    .param .u64 pack
+)
+{
+    .reg .u32 %r<7>;
+    mov.u32 %r1, 0;
+    suld.b.1d.b32.trap {%r2}, [%r1];
+    suld.b.1d.b32.trap %r3, [4];
+    mov.u32 %r4, 21;
+    sust.b.1d.b32.trap [4], {%r4};
+    suld.b.1d.b32.trap %r5, [4];
+    ld.param.v2.u32 {%r1, %r6}, [pack];
+    st.global.u32 [0x3d00], %r2;
+    st.global.u32 [0x3d04], %r3;
+    st.global.u32 [0x3d08], %r5;
+    st.global.u32 [0x3d0c], %r1;
+    st.global.u32 [0x3d10], %r6;
+    exit;
+}

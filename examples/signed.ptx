@@ -1,0 +1,46 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xd20 2
+// gpusim.expect 0xd24 4294967284
+// gpusim.expect 0xd28 4294967292
+// gpusim.expect 0xd2c 3
+// gpusim.expect 0xd30 4294967293
+// gpusim.expect 0xd34 4294967295
+// gpusim.expect 0xd38 1
+// gpusim.expect 0xd3c 4294967295
+
+.visible .entry signed_ops()
+{
+    .reg .u32 %r<10>;
+    .reg .pred %p1;
+    .reg .u64 %rd<2>;
+    add.s32 %r1, -3, 5;
+    mul.lo.s32 %r2, -4, 3;
+    min.s32 %r3, -4, 3;
+    max.s32 %r4, -4, 3;
+    div.s32 %r5, -7, 2;
+    rem.s32 %r6, -7, 2;
+    setp.lt.s32 %p1, -1, 1;
+    selp.u32 %r7, 1, 0, %p1;
+    mul.hi.s32 %r8, -2, 1073741824;
+    mov.u64 %rd1, 0xd20;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xd24;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0xd28;
+    st.global.u32 [%rd1], %r3;
+    mov.u64 %rd1, 0xd2c;
+    st.global.u32 [%rd1], %r4;
+    mov.u64 %rd1, 0xd30;
+    st.global.u32 [%rd1], %r5;
+    mov.u64 %rd1, 0xd34;
+    st.global.u32 [%rd1], %r6;
+    mov.u64 %rd1, 0xd38;
+    st.global.u32 [%rd1], %r7;
+    mov.u64 %rd1, 0xd3c;
+    st.global.u32 [%rd1], %r8;
+    exit;
+}

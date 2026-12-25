@@ -1,0 +1,92 @@
+.version 7.8
+.target sm_90
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x4a00 0x11
+// gpusim.expect 0x4a04 0x3f80
+// gpusim.expect 0x4a08 0x3f81
+// gpusim.expect 0x4a0c 0xbf80
+// gpusim.expect 0x4a10 0x7fc0
+// gpusim.expect 0x4a14 1
+// gpusim.expect 0x4a18 0xffffffff
+// gpusim.expect 0x4a1c 0xc000
+// gpusim.expect 0x4a20 0x3f804000
+// gpusim.expect 0x4a24 7
+// gpusim.expect 0x4a28 10
+
+.visible .entry multimem()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<6>;
+    .reg .f32 %f<3>;
+    .reg .b16 %h<6>;
+    .reg .pred %p<2>;
+    mov.u64 %rd2, 0x11;
+    mov.u64 %rd3, 0x22;
+    mov.b128 {%rd4, %rd5}, {%rd2, %rd3};
+    mov.u64 %rd1, 0x4a00;
+    st.global.u32 [%rd1], %rd4;
+    mov.f32 %f1, 0f3F804000;
+    cvt.rz.bf16.f32 %h1, %f1;
+    cvt.u32.u16 %r1, %h1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    cvt.rp.bf16.f32 %h2, %f1;
+    cvt.u32.u16 %r1, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r2, 0xbf80;
+    mov.u32 %r3, 0x4000;
+    cvt.u16.u32 %h3, %r2;
+    cvt.u16.u32 %h4, %r3;
+    min.xorsign.abs.bf16 %h5, %h3, %h4;
+    cvt.u32.u16 %r1, %h5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r2, 0x7fc0;
+    cvt.u16.u32 %h3, %r2;
+    mov.u32 %r3, 0x3f80;
+    cvt.u16.u32 %h4, %r3;
+    min.NaN.bf16 %h5, %h3, %h4;
+    cvt.u32.u16 %r1, %h5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    setp.ltu.bf16 %p1, %h4, %h5;
+    selp.u32 %r1, 1, 0, %p1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r3, 0x4000;
+    cvt.u16.u32 %h5, %r3;
+    set.lt.u32.bf16 %r1, %h4, %h5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r2, 0xbc00;
+    mov.u32 %r3, 0x4000;
+    cvt.u16.u32 %h3, %r2;
+    cvt.u16.u32 %h4, %r3;
+    copysign.f16 %h5, %h3, %h4;
+    cvt.u32.u16 %r1, %h5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r2, 1;
+    mov.u32 %r3, 2;
+    cvt.rn.bf16x2.s32 %r4, %r2, %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r4;
+    mov.u64 %rd2, 0x4a40;
+    mov.u32 %r5, 7;
+    multimem.st.global.u32 [%rd2], %r5;
+    multimem.ld_reduce.global.add.u32 %r6, [%rd2];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    mov.u32 %r5, 3;
+    multimem.red.global.add.u32 [%rd2], %r5;
+    ld.global.u32 %r7, [%rd2];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    barrier.cta.sync 0;
+    fence.sc.cluster;
+    membar.cluster;
+    exit;
+}

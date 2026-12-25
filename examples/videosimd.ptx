@@ -1,0 +1,35 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x1c00 0x00080003
+// gpusim.expect 0x1c04 0x04030201
+// gpusim.expect 0x1c08 0x00000001
+// gpusim.expect 0x1c0c 10
+
+.visible .entry video_simd()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 0x00030001;
+    mov.u32 %r2, 0x00050002;
+    mov.u32 %r3, 0;
+    vadd2.u32.u32.u32 %r4, %r1, %r2, %r3;
+    mov.u32 %r1, 0x04030201;
+    mov.u32 %r2, 0x00000000;
+    vadd4.u32.u32.u32 %r5, %r1, %r2, %r3;
+    mov.u32 %r1, 0x00040001;
+    mov.u32 %r2, 0x00030002;
+    vset2.u32.u32.lt %r6, %r1, %r2, %r3;
+    vadd2.u32.u32.u32.add %r7, %r1, %r2, %r3;
+    mov.u64 %rd1, 0x1c00;
+    st.global.u32 [%rd1], %r4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    exit;
+}

@@ -39,6 +39,192 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Make L1 write-back and charge dirty-line evictions.
 - Make L2 write-back and charge dirty L2 evictions.
 - Allow up to 4 outstanding L1 misses per SM.
+- Make memory fences wait for outstanding accesses.
+- Execute or, not, negate, select, high multiply, arithmetic shift, and extra compares.
+- Make PTX memory byte-addressable and execute 8-bit, 16-bit, signed, and vector loads and stores.
+- Load SM count, CTA capacity, MSHR count, cache sizes, and DRAM banks from `--config`.
+- Add a `.launch` runtime that allocates device memory, launches PTX, and checks readback.
+- Add an optional per-SM instruction cache. A miss stalls the warp until the fill completes.
+- Report leakage energy and total energy in addition to activity energy.
+- Execute signed 32-bit PTX arithmetic, division, and compares.
+- Add runtime host copies, device copies, memset, and free.
+- Execute lane and warp special registers and common integer conversions.
+- Execute predicate logic and uniform branches.
+- Queue DRAM requests per bank so a later request waits for the bank.
+- Execute 64-bit atomics, signed atomic min and max, and reductions.
+- Parse `.shared` and `.local` declarations and resolve their symbol addresses.
+- Resolve constant symbols, register-plus-offset addresses, and more parameter loads.
+- Queue L1, constant, texture, and instruction-cache misses on one shared interconnect.
+- Queue L2 lookups per bank so a later lookup waits for that bank.
+- Give division and remainder a 4-cycle special-function latency.
+- Delay issue when source registers collide on a register-file bank.
+- Execute wide multiply-add, bit counting, bit field, byte permute, reciprocal, square root, and non-coherent global loads.
+- Add a CUDA driver subset that host programs can call to allocate, copy, launch PTX, and read results.
+- Expose the CUDA driver entry points `cuInit`, `cuMemAlloc`, `cuMemcpyHtoD`, `cuModuleLoad`, and `cuLaunchKernel`.
+- Charge extra energy for special-function instructions, L1 hits and misses, and DRAM accesses.
+- Add CUDA runtime memory entry points for allocate, free, copy, memset, and synchronize.
+- Launch a registered PTX kernel through `cudaLaunchKernel`.
+- Execute integer compares into registers, `lop3`, `activemask`, `sad`, prefetch, signed float conversion, and more special-function math.
+- Queue L1 accesses per bank so lines that share a bank wait.
+- Execute atomic and reduction increment and decrement.
+- Execute `bar.arrive` and `bar.red.popc.u32`.
+- Execute volatile memory operations, floating-point atomic adds, and predicate barrier reductions.
+- Execute `vote.sync` and `match.any`/`match.all` warp operations.
+- Execute bit find, bit mask, find-nth-set, and warp reductions.
+- Select round-robin or greedy-then-oldest warp scheduling.
+- Execute `cp.async` copies from global memory into shared memory.
+- Add CUDA streams, asynchronous copies, and events timed from simulated cycles.
+- Map DRAM lines onto configurable memory channels.
+- Execute 1D and 2D surface loads and stores through the texture cache.
+- Report register-file, cache, and interconnect activity counts.
+- Make L1 cache associativity configurable.
+- Make L2 cache associativity configurable.
+- Make constant and texture cache associativity configurable.
+- Report activity energy by pipeline and memory component.
+- Execute `isspacep` and `bar.warp.sync`.
+- Add CUDA device queries and driver memset entry points.
+- Execute `mad.hi` and additional double-precision operations.
+- Execute carry and borrow arithmetic.
+- Execute 64-bit carry arithmetic and `madc`.
+- Execute `slct`, `copysign`, and `testp`.
+- Execute 64-bit bit operations and `szext`.
+- Execute 64-bit logic, shifts, min, max, and multiply.
+- Execute 64-bit signed arithmetic, division, `mul.hi`, and compares.
+- Execute 64-bit multiply-add, `bfi.b64`, `selp` for 64-bit values, and f64 compares.
+- Convert between f64 and 32-bit or 64-bit integers.
+- Execute 64-bit `set` compares, `sad`, and signed `bfe`.
+- Make instruction-cache associativity configurable.
+- Add a two-level warp scheduler.
+- Report simulated CUDA device properties and attributes.
+- Allocate pinned host memory for CUDA copies.
+- Report free device memory and reject allocations past the reported capacity.
+- Query CUDA events, wait on them from a stream, and execute `bfe.s32`.
+- Execute `dp4a` byte dot products.
+- Execute `dp2a` halfword-byte dot products.
+- Execute `tanh.approx.f32`, rounded and approximate f32 divides, and `rcp.rn.f32`.
+- Execute rounded f64 divide, reciprocal, and reciprocal square root.
+- Execute f16 conversion, add, subtract, multiply, and fused multiply-add.
+- Execute f16 min, max, abs, neg, and integer conversions.
+- Compare f16 values with `setp` and `set.u32`.
+- Allocate PTX module globals and look them up with `cuModuleGetGlobal` and the CUDA symbol copies.
+- Run Accel-Sim command lists with `MemcpyHtoD` and multiple kernel traces.
+- Read tracer version 6 grouped traces and zstd `.tracez` kernels.
+- Decompress `.traceg.xz` kernels, including those named by a command list.
+- Execute `ldmatrix` and `mma.sync` for f16 fragments with f32 accumulation.
+- Allocate managed memory and report CUDA pointer attributes.
+- Execute packed `f16x2` arithmetic and `mov.b32`.
+- Execute WMMA load, multiply-accumulate, and store for `.m16n16k16`.
+- Copy and prefetch managed memory, and execute `nanosleep.u32`.
+- Manage CUDA contexts, load PTX modules from memory, query function attributes, and reset the device.
+- Compare packed `f16x2` values and store `ldmatrix` fragments with `stmatrix`.
+- Execute integer `mma.sync` for `.m16n8k16` and `.m16n8k32` with `.s8` or `.u8` inputs and `.s32` accumulation.
+- Convert `bf16` values and execute `bf16` `mma.sync` with f32 accumulation.
+- Convert `tf32` values and execute `tf32` `mma.sync` for `.m16n8k4` and `.m16n8k8`.
+- Report occupancy and the configured SM count from the CUDA runtime.
+- Load PTX from CUDA fatbinaries, including zstd-compressed PTX entries.
+- Decompress LZ4-compressed PTX entries in CUDA fatbinaries.
+- Decompress zlib-compressed PTX entries in CUDA fatbinaries.
+- Accept the CUDA fatbinary wrapper that nvcc passes to `__cudaRegisterFatBinary`.
+- Load PTX from a later fatbinary when earlier concatenated fatbinaries contain only cubin.
+- Execute f32 PTX with `.ftz` flush-to-zero and the `.rn` forms of add, subtract, multiply, and multiply-add.
+- Read `%smid`, `%nsmid`, `%clock`, `%clock64`, and the `%lanemask` special registers.
+- Accept scoped PTX loads, stores, atomics, and reductions, plus `fence` and cache-level `prefetch.global`.
+- Execute 16-bit integer PTX arithmetic, logic, compares, selects, and conversions.
+- Execute `mul24`, `mad24`, and saturating signed 32-bit add, subtract, and multiply-add.
+- Execute unordered f32 and f64 compares, including `nan` and `num`.
+- Convert addresses with the remaining `cvta` forms, move predicates, and execute `cnot`.
+- Execute `vote.uni` and signed `redux.sync` add, min, and max.
+- Execute 8-bit integer PTX arithmetic, logic, compares, selects, and conversions.
+- Execute `elect.sync` and 64-bit `match.sync`.
+- Transpose an `m8n8` `b16` fragment with `movmatrix`, and accept `prefetchu`.
+- Execute CTA `mbarrier` init, arrive, drop, wait, and pending-count operations.
+- Track `mbarrier` transaction counts, and arrive on an `mbarrier` when `cp.async` copies finish.
+- Execute funnel shifts, negated logic, uniform loads, `nop`, `trap`, and `brkpt`.
+- Execute WMMA load, multiply, and store for `m32n8k16` and `m8n32k16`.
+- Execute integer WMMA with `s8` or `u8` inputs and `s32` accumulation.
+- Execute bf16 WMMA with `f32` accumulation.
+- Execute tf32 WMMA for `m16n16k8` with `f32` accumulation.
+- Execute f64 WMMA for `m8n8k4`.
+- Execute `brx.idx` through a `.branchtargets` list.
+- Query texture and surface attributes with `txq` and `suq`.
+- Execute scalar video add, subtract, absolute difference, min, and max.
+- Execute scalar video shift, multiply-accumulate, and compare.
+- Execute SIMD video arithmetic, average, and compare.
+- Reduce surface elements with `sured`.
+- Accumulate `mma.sync` f16 fragments in f16.
+- Execute `mma.sync` for `.m8n8k4` with f16 inputs.
+- Execute integer `mma.sync` for `.m16n8k32` and `.m16n8k64` with `.s4` or `.u4` inputs.
+- Execute integer `mma.sync` for `.m8n8k16` with 8-bit inputs and `.m8n8k32` with 4-bit inputs.
+- Execute `mma.sync` for f64 inputs with shapes `.m8n8k4`, `.m16n8k4`, `.m16n8k8`, and `.m16n8k16`.
+- Execute single-bit `mma.sync` with `xor.popc` and `and.popc`.
+- Execute FP8 `mma.sync` for `.e4m3` and `.e5m2` inputs.
+- Execute sparse `mma.sp` for f16 and bf16 inputs.
+- Execute sparse `mma.sp` for s8 and u8 inputs.
+- Execute sparse `mma.sp` for tf32 inputs.
+- Execute sparse `mma.sp` for FP8 inputs.
+- Execute sparse `mma.sp` for s4 and u4 inputs.
+- Accumulate sparse f16 `mma.sp` in f16.
+- Query texture, sampler, and surface references with `istypep`.
+- Copy bulk global and shared ranges with `cp.async.bulk`.
+- Read `%gridid`, `%envreg`, `%pm`, `%globaltimer`, shared-memory size, and cluster special registers.
+- Execute `.kind::f8f6f4` `mma.sync` for FP8, FP6, and FP4 inputs.
+- Execute sparse `.kind::f8f6f4` `mma.sp` for FP8, FP6, and FP4 inputs.
+- Execute block-scaled `.kind::mxf8f6f4` `mma.sync` with `ue8m0` scales.
+- Execute block-scaled `.kind::mxf4` and `.kind::mxf4nvf4` `mma.sync` for dense `.e2m1` inputs.
+- Execute sparse block-scaled `.kind::mxf8f6f4` `mma.sp` with `ue8m0` scales.
+- Split the PTX instruction dispatcher so the Windows compiler can build the longer opcode chain.
+- Execute sparse block-scaled `.kind::mxf4` and `.kind::mxf4nvf4` `mma.sp` for `.e2m1` inputs.
+- Execute PTXPlus `callp` and `retp`, including predicated calls.
+- Execute PTXPlus `breakaddr` and `break`, and accept `ssy`.
+- Execute PTXPlus condition codes, `addp`, `madp`, and `surst`.
+- Execute PTXPlus `sst` sparse compaction, and accept `pmevent`.
+- Accept PTXPlus `$` registers and `s[]`, `g[]`, and `l[]` memory operands.
+- Execute PTXPlus `.lo` and `.hi` register halves and constant-bank operands.
+- Execute PTXPlus `.ff64`, `.bb64`, and `.bb128` operands stored across 32-bit registers.
+- Initialize PTXPlus `$r0` from the thread index and copy kernel parameters into shared memory.
+- Accept PTXPlus `l0[]` local operands, dual predicate destinations, and inverted plain predicates.
+- Load `.const` declarations with initializers, including a second constant bank, and read `%halfclock`.
+- Call device functions with parameter arguments and return values.
+- Fetch a texture with the vector form `tex.1d.v4.f32.s32` emitted for cuobjdump TEX.
+- Execute the cuobjdump special-function spellings `sin.f32`, `cos.f32`, `rcp.f32`, and the `.half` forms of `mov`, `add`, `mul`, `rcp`, and `mul24`.
+- Execute cuobjdump conversion forms, including `cvt.rz` and `cvt.rn` to integers, `cvt.f32.s32`, and same-width signed and unsigned integer conversions.
+- Accept brace register lists with or without spaces, `mov.s32`, and identity conversions `cvt.u32.u32`, `cvt.s32.s32`, and `cvt.b32.b32`.
+- Accept negated and absolute-value source operands, and immediate values as store and atomic sources.
+- Execute `bfind.shiftamt`, `div.full.f32`, and `mov.b64`.
+- Saturate f32 `add`, `mul`, `mad`, and `fma` results to the range 0 through 1, and accept `fma.rz.f32`, `mad.rz.f32`, and `ret.uni`.
+- Execute `prmt` modes `f4e`, `b4e`, `rc8`, `ecl`, `ecr`, and `rc16`.
+- Saturate `cvt` results: integer destinations clamp to the destination range, and float destinations clamp to 0 through 1.
+- Load and store surfaces with byte coordinates, and load a packed parameter with `ld.param.v2`.
+- Accept unsigned compare aliases `lo`, `ls`, `hi`, and `hs`, bit-type equality compares, directed conversion rounding, `add.rn.f64`, and `mad.sat.s32`.
+- Round f32 and f64 arithmetic with `.rz`, `.rm`, and `.rp`, combine `setp` results with `and`, `or`, and `xor`, and accept `vote.sync.uni`.
+- Pack and unpack `mov.b32` and `mov.b64` brace lists, convert f16 to f32 with `cvt.rn.f32.f16`, convert f32 to 16-bit integers, and fetch `tex.1d.v2`.
+- Fetch 3D textures, return NaN from `min.NaN` and `max.NaN`, and convert f32 to 8-bit integers.
+- Saturate unsigned add, subtract, and multiply-add, saturate `mad.hi.sat.s32`, and pack saturated conversions with `cvt.pack`.
+- Gather a 2D texture footprint with `tld4`, access surfaces with `sust.p` and `suld.p`, reduce a surface from a coordinate-only operand, and execute `mad.wide.u16` and `mad.wide.s16`.
+- Sample 1D and 2D texture arrays and cube maps, query a texture or surface without brackets, and apply `min.xorsign.abs` and `max.xorsign.abs`.
+- Read mipmap texture forms, cubemap arrays, multisample textures, array and cube `tld4`, 16-byte parameters, and absolute min and max.
+- Execute f16 special functions, bf16 arithmetic, packed f16 and bf16 conversions, carry multiply-add aliases, and `testp.nan`.
+- Execute bf16 multiply-add, packed bf16 arithmetic, bf16 compares, directed f16 conversion, and signed carry arithmetic.
+- Apply satfinite conversions, f16x2 special functions, cache-policy hints, cluster address maps, and proxy fences.
+- Pack `mov.b128`, execute single-GPU `multimem` load, store, and reduce, and add directed bf16 conversion, bf16 min and max modifiers, unordered f16 and bf16 compares, `copysign.f16`, CTA barriers, and cluster fences.
+- Execute bf16 approximate special functions, f16 and bf16 min/max modifiers, f16 NaN tests, `selp.f16`, `cvt.rn.tf32.f32`, packed f32x2 arithmetic, `redux.sync.add.f32`, async shared loads and stores, `bar.red.xor.pred`, and cluster barriers.
+- Add CUDA driver and runtime entry points for versions, error names, pitched and 2D copies, 16-bit and 2D memset, stream query, and mapped host pointers.
+- Store CUDA context cache, shared-memory, and limit settings, report stream priority, and fill 2D device ranges.
+- Allocate CUDA arrays, copy array contents, and bind linear memory or an array as the texture sampled by a launched kernel.
+- Create driver arrays and texture references, bind a surface array, and write surface stores back to that array.
+- Copy 2D regions among host memory, device memory, and arrays, register host memory, store texture reference attributes, and run stream callbacks.
+- Allocate 3D CUDA arrays, copy 3D regions, fill 16-bit pitched rows, and report pointer attributes and peer access.
+- Allocate mipmapped arrays, create texture objects from arrays and linear memory, and store texture border, anisotropy, and mipmap attributes.
+- Map host allocations into device memory, launch kernels through the classic parameter API, create surface objects, and write or wait on stream memory values.
+- Link PTX modules, launch registered kernels through the runtime argument setup path, and copy array data between device memory and arrays.
+- Export IPC memory handles, report managed-memory range attributes, and run batched stream memory operations.
+- Register graphics buffer objects, map them to device pointers, and report legacy device properties.
+- Copy tensor tiles through a tensor map, replace tensor-map fields, allocate local stack memory, and report a failed cluster launch cancel.
+- Execute legacy `mma.load`, `mma.store`, and `mma.mma` as the matching WMMA operations.
+- Load, store, and reduce 3D surfaces, run f64 sine, cosine, log2, and exp2, and accept `bar.warp` and the `wmma.sync` multiply spelling.
+- Execute `red.async`, `st.bulk`, 3D tensor copies, and surface arrays, compare packed f16 pairs with `set.f16x2`, and expose export tables, memcpy v2 aliases, and `cudaSetValidDevices`.
+- Execute `wgmma.mma_async` for f16 and bf16 warpgroup tiles, reduce a shared tile into global memory, and add peer 3D copies plus texture-reference binding.
+- Allocate tensor memory, load and store 32-bit tensor-memory lanes, convert between fp8 and f16, and report occupancy with flags.
 
 ### Added
 

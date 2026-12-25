@@ -1,0 +1,84 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x4800 0x4040
+// gpusim.expect 0x4804 0x40a0
+// gpusim.expect 0x4808 0x404040a0
+// gpusim.expect 0x480c 0xbf80c000
+// gpusim.expect 0x4810 1
+// gpusim.expect 0x4814 0x3c00
+// gpusim.expect 0x4818 0x4000
+// gpusim.expect 0x481c 0x3c00
+// gpusim.expect 0x4820 0x3c01
+// gpusim.expect 0x4824 0x3c00
+// gpusim.expect 0x4828 0
+// gpusim.expect 0x482c 1
+
+.visible .entry bf16_more()
+{
+    .reg .u32 %r<12>;
+    .reg .f32 %f<4>;
+    .reg .b16 %h<8>;
+    .reg .pred %p<2>;
+    .reg .u64 %rd<2>;
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f40000000;
+    cvt.rn.bf16.f32 %h1, %f1;
+    cvt.rn.bf16.f32 %h2, %f2;
+    add.bf16 %h3, %h1, %h2;
+    cvt.u32.u16 %r1, %h3;
+    mov.u64 %rd1, 0x4800;
+    st.global.u32 [%rd1], %r1;
+    cvt.rn.bf16.f32 %h4, %f1;
+    fma.rn.bf16 %h5, %h2, %h2, %h4;
+    cvt.u32.u16 %r1, %h5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    cvt.rn.bf16x2.f32 %r2, %f1, %f2;
+    cvt.rn.bf16x2.f32 %r3, %f2, %f2;
+    cvt.rn.bf16x2.f32 %r4, %f1, %f1;
+    fma.rn.bf16x2 %r5, %r2, %r3, %r4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    neg.bf16x2 %r6, %r2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    setp.lt.bf16 %p1, %h1, %h2;
+    selp.u32 %r7, 1, 0, %p1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    cvt.rn.f16.bf16 %h6, %h1;
+    cvt.u32.u16 %r1, %h6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    cvt.rn.f16.f32 %h7, %f2;
+    cvt.rn.bf16.f16 %h6, %h7;
+    cvt.u32.u16 %r1, %h6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.f32 %f3, 0f3F801800;
+    cvt.rz.f16.f32 %h6, %f3;
+    cvt.u32.u16 %r1, %h6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    cvt.rp.f16.f32 %h6, %f3;
+    cvt.u32.u16 %r1, %h6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    cvt.rm.f16.f32 %h6, %f3;
+    cvt.u32.u16 %r1, %h6;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r8, 0xffffffff;
+    mov.u32 %r9, 1;
+    add.cc.s32 %r10, %r8, %r9;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r10;
+    mov.u32 %r10, 0;
+    madc.hi.s32 %r11, %r8, %r8, %r10;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r11;
+    exit;
+}

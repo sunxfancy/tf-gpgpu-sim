@@ -1,0 +1,42 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x800 9
+// gpusim.expect 0x800 9
+// gpusim.expect 0x804 1
+// gpusim.expect 0x808 1
+// gpusim.expect 0x80c 0
+// gpusim.expect 0x810 0
+// gpusim.expect 0x814 0
+
+.visible .entry address_convert()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<6>;
+    .reg .pred %p<3>;
+    mov.u64 %rd1, 0x800;
+    cvta.global.u64 %rd2, %rd1;
+    cvta.const.u64 %rd3, %rd1;
+    cvta.param.u64 %rd4, %rd1;
+    cvta.to.const.u64 %rd5, %rd2;
+    ld.global.u32 %r1, [%rd5];
+    st.global.u32 [0x800], %r1;
+    cvta.shared.u32 %r2, 0x800;
+    setp.eq.u32 %p1, %r2, 0x800;
+    mov.pred %p2, %p1;
+    selp.u32 %r3, 1, 0, %p2;
+    mov.pred %p2, !%p1;
+    selp.u32 %r4, 1, 0, %p2;
+    cnot.b32 %r5, 0;
+    st.global.u32 [0x804], %r3;
+    st.global.u32 [0x808], %r5;
+    st.global.u32 [0x80c], %r4;
+    cnot.b64 %rd1, %rd3;
+    cvt.u32.u64 %r3, %rd1;
+    st.global.u32 [0x810], %r3;
+    cnot.b32 %r5, 7;
+    st.global.u32 [0x814], %r5;
+    exit;
+}

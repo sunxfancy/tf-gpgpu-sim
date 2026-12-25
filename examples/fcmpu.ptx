@@ -1,0 +1,49 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x700 0
+// gpusim.expect 0x704 1
+// gpusim.expect 0x708 1
+// gpusim.expect 0x70c 0xffffffff
+// gpusim.expect 0x710 1
+// gpusim.expect 0x714 1
+// gpusim.expect 0x718 1
+// gpusim.expect 0x71c 0
+
+.visible .entry unordered_compare()
+{
+    .reg .f32 %f<3>;
+    .reg .f64 %fd<3>;
+    .reg .u32 %r<4>;
+    .reg .pred %p<6>;
+    mov.f32 %f1, 0f7fc00000;
+    mov.f32 %f2, 0f3f800000;
+    setp.lt.f32 %p1, %f1, %f2;
+    selp.u32 %r1, 1, 0, %p1;
+    setp.ltu.f32 %p2, %f1, %f2;
+    selp.u32 %r2, 1, 0, %p2;
+    setp.neu.f32 %p3, %f1, %f2;
+    selp.u32 %r3, 1, 0, %p3;
+    set.leu.s32.f32 %r4, %f1, %f2;
+    setp.nan.f32 %p4, %f1;
+    selp.u32 %r5, 1, 0, %p4;
+    setp.num.f32 %p5, %f2;
+    selp.u32 %r6, 1, 0, %p5;
+    mov.f64 %fd1, 0d7ff8000000000000;
+    mov.f64 %fd2, 0d3ff0000000000000;
+    setp.gtu.f64 %p1, %fd1, %fd2;
+    selp.u32 %r7, 1, 0, %p1;
+    setp.gt.f64 %p2, %fd1, %fd2;
+    selp.u32 %r8, 1, 0, %p2;
+    st.global.u32 [0x700], %r1;
+    st.global.u32 [0x704], %r2;
+    st.global.u32 [0x708], %r3;
+    st.global.u32 [0x70c], %r4;
+    st.global.u32 [0x710], %r5;
+    st.global.u32 [0x714], %r6;
+    st.global.u32 [0x718], %r7;
+    st.global.u32 [0x71c], %r8;
+    exit;
+}

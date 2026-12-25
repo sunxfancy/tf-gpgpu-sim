@@ -1,0 +1,35 @@
+.version 1.4+
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.const 0x0 21
+// gpusim.expect 0x2e00 21
+// gpusim.expect 0x2e04 9
+// gpusim.expect 0x2e08 1
+// gpusim.expect 0x2e0c 0
+// gpusim.expect 0x2e10 1
+// gpusim.expect 0x2e14 0
+
+.visible .entry plus_operands()
+{
+    mov.u32 $r1, ce0c1[0x0];
+    st.global.u32 [0x2e00], $r1;
+    mov.u32 $r2, 9;
+    st.u32 l0[0x0], $r2;
+    ld.u32 $r3, l0[0x0];
+    st.global.u32 [0x2e04], $r3;
+    setp.eq.u32 $p0|$p1, $r2, 9;
+    mov.u32 $r4, 0;
+    @$p1 mov.u32 $r4, 1;
+    st.global.u32 [0x2e08], $r4;
+    mov.u32 $r5, 0;
+    @$p0 mov.u32 $r5, 1;
+    st.global.u32 [0x2e0c], $r5;
+    add.u32 $p2\$r6, 0, 0;
+    mov.u32 $r7, 0;
+    @$p2.zf mov.u32 $r7, 1;
+    st.global.u32 [0x2e10], $r7;
+    st.global.u32 [0x2e14], $r6;
+    exit;
+}

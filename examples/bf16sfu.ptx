@@ -1,0 +1,121 @@
+.version 7.8
+.target sm_90
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x4b00 0x4000
+// gpusim.expect 0x4b04 0x4000
+// gpusim.expect 0x4b08 0x7e00
+// gpusim.expect 0x4b0c 0xc000
+// gpusim.expect 0x4b10 1
+// gpusim.expect 0x4b14 0x3c00
+// gpusim.expect 0x4b18 0x3f800000
+// gpusim.expect 0x4b20 0x40c0000040800000
+// gpusim.expect 0x4b28 0xff
+// gpusim.expect 0x4b2c 0x3fc00000
+// gpusim.expect 0x4b30 9
+// gpusim.expect 0x4b34 1
+// gpusim.expect 0x4b38 0x3c004000
+// gpusim.expect 0x4b3c 0x7bff7bff
+
+.shared .align 4 .b8 scratch[8];
+
+.visible .entry bf16_sfu()
+{
+    .reg .u32 %r<12>;
+    .reg .u64 %rd<8>;
+    .reg .f32 %f<6>;
+    .reg .b16 %h<8>;
+    .reg .pred %p<3>;
+    mov.u32 %r1, 0x3f80;
+    cvt.u16.u32 %h1, %r1;
+    ex2.approx.bf16 %h2, %h1;
+    cvt.u32.u16 %r2, %h2;
+    mov.u64 %rd1, 0x4b00;
+    st.global.u32 [%rd1], %r2;
+    mov.u32 %r1, 0xc040;
+    cvt.u16.u32 %h1, %r1;
+    mov.u32 %r1, 0x4000;
+    cvt.u16.u32 %h3, %r1;
+    min.abs.bf16 %h2, %h1, %h3;
+    cvt.u32.u16 %r2, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    mov.u32 %r1, 0x7e00;
+    cvt.u16.u32 %h1, %r1;
+    mov.u32 %r1, 0x3c00;
+    cvt.u16.u32 %h3, %r1;
+    min.NaN.f16 %h2, %h1, %h3;
+    cvt.u32.u16 %r2, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    mov.u32 %r1, 0xbf80;
+    cvt.u16.u32 %h1, %r1;
+    mov.u32 %r1, 0x4000;
+    cvt.u16.u32 %h3, %r1;
+    copysign.bf16 %h2, %h1, %h3;
+    cvt.u32.u16 %r2, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    mov.u32 %r1, 0x7e00;
+    cvt.u16.u32 %h1, %r1;
+    setp.nan.f16 %p1, %h1;
+    selp.u32 %r2, 1, 0, %p1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    mov.u32 %r1, 0x3c00;
+    cvt.u16.u32 %h1, %r1;
+    mov.u32 %r1, 0x4000;
+    cvt.u16.u32 %h3, %r1;
+    selp.f16 %h2, %h1, %h3, %p1;
+    cvt.u32.u16 %r2, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    mov.f32 %f1, 0f3F801000;
+    cvt.rn.tf32.f32 %f2, %f1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %f2;
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f40000000;
+    mov.f32 %f3, 0f40400000;
+    mov.f32 %f4, 0f40800000;
+    mov.b64 %rd2, {%f1, %f2};
+    mov.b64 %rd3, {%f3, %f4};
+    add.rn.f32x2 %rd4, %rd2, %rd3;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u64 [%rd1], %rd4;
+    mov.u32 %r3, 0x1ff;
+    szext.clamp.b32 %r2, %r3, 8;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u32 [%rd1], %r2;
+    mov.f32 %f1, 0f3FC00000;
+    redux.sync.add.f32 %f2, %f1, 0xffffffff;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %f2;
+    mov.u64 %rd5, scratch;
+    mov.u32 %r4, 9;
+    st.async.weak.shared::cluster.mbarrier::complete_tx::bytes.u32 [%rd5], %r4, [%rd5];
+    ld.async.weak.shared::cluster.u32 %r5, [%rd5];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    setp.eq.u32 %p2, %r4, 9;
+    bar.red.xor.pred %p1, 0, %p2;
+    selp.u32 %r2, 1, 0, %p1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r2;
+    barrier.cluster.arrive;
+    barrier.cluster.wait;
+    wgmma.fence.sync.aligned;
+    wgmma.commit_group.sync.aligned;
+    wgmma.wait_group.sync.aligned 0;
+    mov.f32 %f1, 0f3F800000;
+    mov.f32 %f2, 0f40000000;
+    cvt.rz.f16x2.f32 %r6, %f1, %f2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    mov.f32 %f3, 0f49742400;
+    cvt.rn.satfinite.f16x2.f32 %r7, %f3, %f3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    exit;
+}

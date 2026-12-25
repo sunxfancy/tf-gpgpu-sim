@@ -1,0 +1,31 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xd00 -3
+// gpusim.expect 0xd08 9
+// gpusim.expect 0xd10 0x401c000000000000
+// gpusim.expect 0xd18 0xc0a00000
+
+.visible .entry cvt64()
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<4>;
+    .reg .f32 %f1;
+    .reg .f64 %fd<3>;
+    cvt.rn.f64.s32 %fd1, -3;
+    cvt.rzi.s64.f64 %rd1, %fd1;
+    cvt.rzi.u32.f64 %r1, 9.75;
+    cvt.rn.f64.u32 %fd2, 7;
+    cvt.rn.f32.s64 %f1, -5;
+    mov.u64 %rd2, 0xd00;
+    st.global.u64 [%rd2], %rd1;
+    mov.u64 %rd2, 0xd08;
+    st.global.u32 [%rd2], %r1;
+    mov.u64 %rd2, 0xd10;
+    st.global.f64 [%rd2], %fd2;
+    mov.u64 %rd2, 0xd18;
+    st.global.f32 [%rd2], %f1;
+    exit;
+}

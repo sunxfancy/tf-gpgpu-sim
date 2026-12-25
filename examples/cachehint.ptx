@@ -1,0 +1,55 @@
+.version 7.8
+.target sm_90
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x4900 0x7bff
+// gpusim.expect 0x4904 0x7f7f
+// gpusim.expect 0x4908 0x3c004000
+// gpusim.expect 0x490c 0x40004400
+// gpusim.expect 0x4910 0
+// gpusim.expect 0x4918 0x200
+// gpusim.expect 0x4920 0
+
+.visible .entry cache_hint()
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<4>;
+    .reg .f32 %f<3>;
+    .reg .b16 %h<3>;
+    mov.f32 %f1, 0f49742400;
+    cvt.rn.satfinite.f16.f32 %h1, %f1;
+    cvt.u32.u16 %r1, %h1;
+    mov.u64 %rd1, 0x4900;
+    st.global.u32 [%rd1], %r1;
+    mov.f32 %f2, 0f7F800000;
+    cvt.rn.satfinite.bf16.f32 %h2, %f2;
+    cvt.u32.u16 %r1, %h2;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r1;
+    mov.u32 %r2, 1;
+    mov.u32 %r3, 2;
+    cvt.rn.f16x2.s32 %r4, %r2, %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r4;
+    ex2.approx.f16x2 %r5, %r4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    createpolicy.fractional.L2::evict_last.b64 %rd2, 1.0;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u64 [%rd1], %rd2;
+    mov.u64 %rd3, 0x200;
+    mapa.shared::cluster.u64 %rd2, %rd3, 0;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u64 [%rd1], %rd2;
+    getctarank.shared::cluster.u64 %r1, %rd3;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u32 [%rd1], %r1;
+    discard.global.L2 [%rd3], 128;
+    applypriority.global.L2 [%rd3], 128;
+    fence.proxy.async.shared::cta;
+    griddepcontrol.wait;
+    setmaxnreg.inc.sync.aligned.u32 32;
+    cp.async.bulk.prefetch.L2.global [%rd3], 64;
+    exit;
+}

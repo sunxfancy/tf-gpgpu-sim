@@ -1,0 +1,44 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xe00 0
+// gpusim.expect 0xe04 1
+// gpusim.expect 0xe08 1
+// gpusim.expect 0xe0c 1
+// gpusim.expect 0xe10 1
+
+.visible .entry predicate_logic()
+{
+    .reg .u32 %r<6>;
+    .reg .pred %p<7>;
+    .reg .u64 %rd<2>;
+    setp.eq.u32 %p1, 1, 1;
+    setp.eq.u32 %p2, 1, 0;
+    and.pred %p3, %p1, %p2;
+    or.pred %p4, %p1, %p2;
+    xor.pred %p5, %p1, %p2;
+    not.pred %p6, %p2;
+    selp.u32 %r1, 1, 0, %p3;
+    selp.u32 %r2, 1, 0, %p4;
+    selp.u32 %r3, 1, 0, %p5;
+    selp.u32 %r4, 1, 0, %p6;
+    mov.u64 %rd1, 0xe00;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xe04;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0xe08;
+    st.global.u32 [%rd1], %r3;
+    mov.u64 %rd1, 0xe0c;
+    st.global.u32 [%rd1], %r4;
+    bra.uni DONE;
+    mov.u32 %r5, 0;
+    mov.u64 %rd1, 0xe10;
+    st.global.u32 [%rd1], %r5;
+DONE:
+    mov.u32 %r5, 1;
+    mov.u64 %rd1, 0xe10;
+    st.global.u32 [%rd1], %r5;
+    exit;
+}

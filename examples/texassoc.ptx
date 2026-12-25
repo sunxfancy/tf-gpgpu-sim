@@ -1,0 +1,23 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.tex 0 11
+// gpusim.tex 64 13
+// gpusim.expect 0xc10 11
+
+.visible .entry tex_assoc()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 0;
+    tex.1d.u32 %r2, %r1;
+    mov.u32 %r1, 64;
+    tex.1d.u32 %r3, %r1;
+    mov.u32 %r1, 0;
+    tex.1d.u32 %r2, %r1;
+    mov.u64 %rd1, 0xc10;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

@@ -1,0 +1,19 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x10000 7
+
+.visible .global .align 4 .u32 counter = 4;
+
+.visible .entry bump()
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<2>;
+    mov.u64 %rd1, counter;
+    ld.global.u32 %r1, [%rd1];
+    add.u32 %r2, %r1, 3;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

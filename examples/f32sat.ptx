@@ -1,0 +1,39 @@
+.version 1.4
+.target sm_20
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x3a00 0x3f800000
+// gpusim.expect 0x3a04 0x3f800000
+// gpusim.expect 0x3a08 0x3f800000
+// gpusim.expect 0x3a0c 0
+// gpusim.expect 0x3a10 0x40e00000
+// gpusim.expect 0x3a14 0x40e00000
+// gpusim.expect 0x3a18 6
+
+.func finish()
+{
+    ret.uni;
+}
+
+.visible .entry f32_sat()
+{
+    .reg .u32 %r<2>;
+    .reg .f32 %f<8>;
+    add.sat.f32 %f1, 0f3f000000, 0f3f400000;
+    mul.sat.f32 %f2, 0f40000000, 0f40000000;
+    fma.rn.sat.f32 %f3, 0f40000000, 0f40000000, 0f00000000;
+    add.rn.ftz.sat.f32 %f4, 0fbf800000, 0f3f000000;
+    fma.rz.f32 %f5, 0f40000000, 0f40400000, 0f3f800000;
+    mad.rz.f32 %f6, 0f40000000, 0f40400000, 0f3f800000;
+    call finish;
+    mov.u32 %r1, 6;
+    st.global.f32 [0x3a00], %f1;
+    st.global.f32 [0x3a04], %f2;
+    st.global.f32 [0x3a08], %f3;
+    st.global.f32 [0x3a0c], %f4;
+    st.global.f32 [0x3a10], %f5;
+    st.global.f32 [0x3a14], %f6;
+    st.global.u32 [0x3a18], %r1;
+    exit;
+}

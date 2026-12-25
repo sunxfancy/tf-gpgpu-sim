@@ -1,0 +1,28 @@
+.version 6.4
+.target sm_70
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xf20 0xffffffff
+// gpusim.expect 0xf24 2
+// gpusim.expect 0xf28 0
+// gpusim.expect 0xf30 1
+
+.visible .entry mad_carry()
+{
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<4>;
+    mad.cc.lo.u32 %r1, 0xffffffff, 2, 1;
+    madc.hi.u32 %r2, 0xffffffff, 2, 1;
+    add.cc.u64 %rd1, 0xffffffffffffffff, 1;
+    addc.u64 %rd2, 0, 0;
+    mov.u64 %rd3, 0xf20;
+    st.global.u32 [%rd3], %r1;
+    mov.u64 %rd3, 0xf24;
+    st.global.u32 [%rd3], %r2;
+    mov.u64 %rd3, 0xf28;
+    st.global.u64 [%rd3], %rd1;
+    mov.u64 %rd3, 0xf30;
+    st.global.u64 [%rd3], %rd2;
+    exit;
+}

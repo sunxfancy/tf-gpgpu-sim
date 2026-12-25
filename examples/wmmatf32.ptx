@@ -1,0 +1,50 @@
+.version 7.0
+.target sm_80
+.address_size 64
+
+// gpusim.threads 32
+// gpusim.expect 0x1600 0x41000000
+// gpusim.expect 0x1604 0x41000000
+
+.shared .align 16 .b8 tile[2048];
+
+.visible .entry wmma_tf32()
+{
+    .reg .b32 %r<16>;
+    .reg .u32 %tid;
+    .reg .u64 %rd<4>;
+    .reg .f32 %f;
+    .reg .pred %p1;
+    mov.u32 %tid, %tid.x;
+    mov.u32 %r12, 0;
+    mov.u32 %r13, 0x3f800000;
+FILL:
+    mad.lo.u32 %r14, %tid, 4, %r12;
+    mul.wide.u32 %rd1, %r14, 4;
+    st.shared.u32 [%rd1], %r13;
+    add.u64 %rd2, %rd1, 512;
+    st.shared.u32 [%rd2], %r13;
+    add.u64 %rd3, %rd1, 1024;
+    mov.u32 %r15, 0;
+    st.shared.u32 [%rd3], %r15;
+    add.u64 %rd3, %rd3, 512;
+    st.shared.u32 [%rd3], %r15;
+    add.u32 %r12, %r12, 1;
+    setp.lt.u32 %p1, %r12, 4;
+    @%p1 bra FILL;
+    bar.sync 0;
+    wmma.load.a.sync.aligned.row.m16n16k8.shared.tf32 {%r0, %r1, %r2, %r3}, [0];
+    wmma.load.b.sync.aligned.row.m16n16k8.shared.tf32 {%r4, %r5, %r6, %r7}, [512];
+    wmma.load.c.sync.aligned.row.m16n16k8.shared.f32 {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15}, [1024];
+    wmma.mma.sync.aligned.row.col.m16n16k8.f32.tf32.tf32.f32 {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15}, {%r0, %r1, %r2, %r3}, {%r4, %r5, %r6, %r7}, {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15};
+    wmma.store.d.sync.aligned.row.m16n16k8.shared.f32 [1024], {%r8, %r9, %r10, %r11, %r12, %r13, %r14, %r15};
+    bar.sync 0;
+    setp.ne.u32 %p1, %tid, 0;
+    @%p1 bra DONE;
+    ld.shared.f32 %f, [1024];
+    st.global.f32 [0x1600], %f;
+    ld.shared.f32 %f, [2044];
+    st.global.f32 [0x1604], %f;
+DONE:
+    exit;
+}
