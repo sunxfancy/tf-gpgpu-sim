@@ -90,34 +90,60 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         std::string ret;
         std::vector<std::string> args;
     };
+    auto decl_name = [](std::string text) {
+        auto bracket = text.find('[');
+        if (bracket != std::string::npos) text.resize(bracket);
+        while (!text.empty() && (text.back() == ',' || text.back() == ')' || text.back() == ';')) text.pop_back();
+        return text;
+    };
     std::unordered_map<std::string, FuncSig> funcs;
     std::string pending_sig;
     std::string pending_sig_name;
     auto finish_sig = [&]() {
         if (pending_sig_name.empty()) return;
         FuncSig sig;
-        auto open = pending_sig.find('(');
         auto name_at = pending_sig.find(pending_sig_name);
-        if (open != std::string::npos && name_at != std::string::npos && open < name_at) {
-            auto close = pending_sig.find(')', open);
-            if (close != std::string::npos) {
-                std::string ret = pending_sig.substr(open, close - open);
-                auto named = ret.find_last_of(" \t");
-                if (named != std::string::npos) sig.ret = ret.substr(named + 1);
+        auto collect = [&](const std::string& text, std::vector<std::string>& names) {
+            std::size_t pos = 0;
+            while (pos < text.size()) {
+                auto reg_at = text.find(".reg", pos);
+                auto param_at = text.find(".param", pos);
+                std::size_t at = std::string::npos;
+                std::size_t skip = 0;
+                if (reg_at != std::string::npos && (param_at == std::string::npos || reg_at < param_at)) {
+                    at = reg_at;
+                    skip = 4;
+                } else if (param_at != std::string::npos) {
+                    at = param_at;
+                    skip = 6;
+                }
+                if (at == std::string::npos) break;
+                auto type_end = text.find_first_of(" \t", text.find('.', at + skip));
+                if (type_end == std::string::npos) break;
+                auto name_start = text.find_first_not_of(" \t", type_end);
+                if (name_start == std::string::npos) break;
+                auto name_end = text.find_first_of(" \t,)", name_start);
+                std::string pname = decl_name(text.substr(name_start, name_end == std::string::npos ? std::string::npos : name_end - name_start));
+                if (!pname.empty()) names.push_back(pname);
+                pos = name_end == std::string::npos ? text.size() : name_end;
             }
-        }
-        std::size_t pos = 0;
-        bool skipped_ret = sig.ret.empty();
-        while ((pos = pending_sig.find(".param", pos)) != std::string::npos) {
-            auto type_end = pending_sig.find_first_of(" \t", pending_sig.find('.', pos + 6));
-            if (type_end == std::string::npos) break;
-            auto name_start = pending_sig.find_first_not_of(" \t", type_end);
-            if (name_start == std::string::npos) break;
-            auto name_end = pending_sig.find_first_of(" \t,)", name_start);
-            std::string pname = pending_sig.substr(name_start, name_end - name_start);
-            if (!skipped_ret) skipped_ret = true;
-            else if (!pname.empty()) sig.args.push_back(pname);
-            pos = name_end == std::string::npos ? pending_sig.size() : name_end;
+        };
+        if (name_at != std::string::npos) {
+            auto ret_open = pending_sig.find('(');
+            if (ret_open != std::string::npos && ret_open < name_at) {
+                auto ret_close = pending_sig.find(')', ret_open);
+                if (ret_close != std::string::npos) {
+                    std::vector<std::string> rets;
+                    collect(pending_sig.substr(ret_open, ret_close - ret_open), rets);
+                    if (!rets.empty()) sig.ret = rets.front();
+                }
+            }
+            auto arg_open = pending_sig.find('(', name_at + pending_sig_name.size());
+            if (arg_open != std::string::npos) {
+                auto arg_close = pending_sig.rfind(')');
+                if (arg_close != std::string::npos && arg_close > arg_open)
+                    collect(pending_sig.substr(arg_open, arg_close - arg_open), sig.args);
+            }
         }
         funcs[pending_sig_name] = std::move(sig);
         pending_sig.clear();
@@ -657,6 +683,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::vector<std::vector<std::size_t>> returns(threads);
     std::vector<std::vector<std::unordered_map<std::string, std::uint64_t>>> frames(threads);
     std::vector<std::vector<std::string>> ret_dest(threads);
+    std::vector<std::vector<std::string>> ret_reg(threads);
     for (unsigned tid = 0; tid < threads; ++tid) frames[tid].push_back({});
     std::vector<std::vector<std::size_t>> breaks(threads);
     std::vector<char> warp_done(warps.size(), 0);
@@ -1494,30 +1521,33 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             if (!ret_dest[tid].empty()) {
                                 std::string dest = ret_dest[tid].back();
                                 ret_dest[tid].pop_back();
-                                std::string ret_name;
-                                auto func_at = callee.find("__funcname");
-                                if (func_at != callee.end()) {
-                                    auto sig = funcs.end();
-                                    (void)sig;
-                                }
+                                std::string ret_name = ret_reg[tid].empty() ? std::string() : ret_reg[tid].back();
+                                if (!ret_reg[tid].empty()) ret_reg[tid].pop_back();
                                 std::uint64_t value = 0;
                                 bool have = false;
-                                for (const auto& item : callee) {
-                                    if (item.first.rfind("__", 0) == 0) continue;
-                                    value = item.second;
+                                if (!ret_name.empty() && ret_name[0] == '%') {
+                                    value = read_reg(state[tid], ret_name);
                                     have = true;
-                                }
-                                // The return parameter is stored under its declared name.
-                                for (const auto& func : funcs) {
-                                    if (!func.second.ret.empty() && callee.count(func.second.ret)) {
-                                        value = callee[func.second.ret];
+                                } else {
+                                    for (const auto& item : callee) {
+                                        if (item.first.rfind("__", 0) == 0) continue;
+                                        value = item.second;
                                         have = true;
+                                    }
+                                    // The return parameter is stored under its declared name.
+                                    for (const auto& func : funcs) {
+                                        if (!func.second.ret.empty() && callee.count(func.second.ret)) {
+                                            value = callee[func.second.ret];
+                                            have = true;
+                                        }
                                     }
                                 }
                                 if (have && !dest.empty()) {
                                     if (dest[0] == '%') state[tid].reg[dest] = value;
                                     else frames[tid].back()[dest] = value;
                                 }
+                            } else if (!ret_reg[tid].empty()) {
+                                ret_reg[tid].pop_back();
                             }
                         }
                         tpc[tid] = returns[tid].back();
@@ -1564,14 +1594,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         for (std::size_t i = 0; i < actuals.size() && i < sig->second.args.size(); ++i) {
                             const auto& actual = actuals[i];
                             std::uint64_t value = 0;
-                            if (!actual.empty() && actual[0] == '%') value = read_reg(state[tid], actual);
-                            else if (frames[tid].back().count(actual)) value = frames[tid].back()[actual];
-                            else value = number(actual);
-                            frame[sig->second.args[i]] = value;
+                            if (frames[tid].back().count(actual)) value = frames[tid].back()[actual];
+                            else value = operand(state[tid], actual, tid, threads);
+                            const std::string& formal = sig->second.args[i];
+                            if (!formal.empty() && formal[0] == '%') state[tid].reg[formal] = value;
+                            else frame[formal] = value;
                         }
                     }
                     frames[tid].push_back(std::move(frame));
                     ret_dest[tid].push_back(ret_name);
+                    ret_reg[tid].push_back(sig != funcs.end() ? sig->second.ret : std::string());
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
                 }
