@@ -6165,7 +6165,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                 }
             } else if (opcode.rfind("cp.async.bulk", 0) == 0) {
-                if (opcode == "cp.async.bulk.commit_group" ||
+                if (opcode.find(".prefetch.") != std::string::npos) {
+                    std::string extra;
+                    while (in >> extra) {}
+                    inst.kind = 'A';
+                } else if (opcode == "cp.async.bulk.commit_group" ||
                     opcode.rfind("cp.async.bulk.wait_group", 0) == 0) {
                     if (opcode != "cp.async.bulk.commit_group") {
                         std::string groups;
@@ -8360,6 +8364,87 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 at_barrier[w] = 1;
                 barrier_id[w] = warps[w].insts.back().barrier;
                 continue;
+            } else if (opcode == "cvt.rn.satfinite.f16.f32" || opcode == "cvt.rn.satfinite.bf16.f32" ||
+                       opcode == "cvt.rn.relu.satfinite.f16.f32" || opcode == "cvt.rn.relu.satfinite.bf16.f32") {
+                next(a); next(b);
+                const bool bf16 = opcode.find(".bf16.") != std::string::npos;
+                const bool relu = opcode.find(".relu.") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float value = float_operand(state[tid], b, tid, threads);
+                    if (relu && value < 0) value = 0;
+                    std::uint16_t narrowed = bf16 ? float_to_bf16(value) : float_to_half(value);
+                    const std::uint16_t inf = bf16 ? 0x7f80u : 0x7c00u;
+                    const std::uint16_t max_finite = bf16 ? 0x7f7fu : 0x7bffu;
+                    if (!std::isnan(value) && (narrowed & 0x7fffu) == inf)
+                        narrowed = static_cast<std::uint16_t>((narrowed & 0x8000u) | max_finite);
+                    state[tid].reg[a] = narrowed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "cvt.rn.f16x2.s32" || opcode == "cvt.rn.f16x2.u32") {
+                next(a); next(b); next(c);
+                const bool signed_src = opcode.find(".s32") != std::string::npos;
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float hi = signed_src ? static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads)))
+                                          : static_cast<float>(static_cast<std::uint32_t>(operand(state[tid], b, tid, threads)));
+                    float lo = signed_src ? static_cast<float>(static_cast<std::int32_t>(operand(state[tid], c, tid, threads)))
+                                          : static_cast<float>(static_cast<std::uint32_t>(operand(state[tid], c, tid, threads)));
+                    state[tid].reg[a] = (static_cast<std::uint32_t>(float_to_half(hi)) << 16) | float_to_half(lo);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "ex2.approx.f16x2" || opcode == "lg2.approx.f16x2" || opcode == "tanh.approx.f16x2") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto bits = static_cast<std::uint32_t>(operand(state[tid], b, tid, threads));
+                    std::uint32_t packed = 0;
+                    for (unsigned half = 0; half < 2; ++half) {
+                        float value = half_to_float(static_cast<std::uint16_t>(bits >> (16 * half)));
+                        float result = opcode == "ex2.approx.f16x2" ? std::exp2(value) :
+                                       opcode == "lg2.approx.f16x2" ? std::log2(value) : std::tanh(value);
+                        packed |= static_cast<std::uint32_t>(float_to_half(result)) << (16 * half);
+                    }
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode.rfind("createpolicy.", 0) == 0 || opcode.rfind("discard.", 0) == 0 ||
+                       opcode.rfind("applypriority.", 0) == 0 || opcode.rfind("griddepcontrol.", 0) == 0 ||
+                       opcode.rfind("setmaxnreg.", 0) == 0 || opcode.rfind("cp.async.bulk.prefetch.", 0) == 0 ||
+                       opcode.rfind("fence.proxy.", 0) == 0 || opcode.rfind("fence.mbarrier_init", 0) == 0) {
+                std::string extra;
+                std::string dest;
+                if (opcode.rfind("createpolicy.", 0) == 0) next(dest);
+                while (in >> extra) {}
+                if (!dest.empty()) {
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) continue;
+                        state[tid].reg[dest] = 0;
+                    }
+                    inst.dest = {reg_id(dest)};
+                }
+                inst.kind = 'A';
+            } else if (opcode.rfind("mapa.", 0) == 0) {
+                std::string rank;
+                next(a); next(b); next(rank);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    state[tid].reg[a] = operand(state[tid], b, tid, threads);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode.rfind("getctarank.", 0) == 0) {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    state[tid].reg[a] = 0;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }

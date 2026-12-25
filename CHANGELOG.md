@@ -205,6 +205,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Read mipmap texture forms, cubemap arrays, multisample textures, array and cube `tld4`, 16-byte parameters, and absolute min and max.
 - Execute f16 special functions, bf16 arithmetic, packed f16 and bf16 conversions, carry multiply-add aliases, and `testp.nan`.
 - Execute bf16 multiply-add, packed bf16 arithmetic, bf16 compares, directed f16 conversion, and signed carry arithmetic.
+- Apply satfinite conversions, f16x2 special functions, cache-policy hints, cluster address maps, and proxy fences.
 
 ### Added
 
