@@ -49,6 +49,15 @@ struct PtxMemory {
     unsigned surf_width = 0;
     unsigned surf_height = 0;
     bool surface_bound = false;
+    // Kernel entry addresses and parameter buffers used by a device-side launch.
+    std::unordered_map<std::string, std::uint64_t> kernel_address;
+    std::uint64_t kernel_next = 0;
+    std::uint64_t param_next = 0;
+    std::unordered_map<std::uint64_t, std::string> device_entry;
+    std::unordered_map<std::uint64_t, unsigned> device_grid_x, device_grid_y, device_grid_z;
+    std::unordered_map<std::uint64_t, unsigned> device_block_x, device_block_y, device_block_z;
+    std::unordered_map<std::uint64_t, std::size_t> device_shared;
+    std::unordered_map<std::uint64_t, std::size_t> device_bytes;
 };
 
 // Optional launch overrides. A missing field keeps the value from the PTX file.
@@ -64,6 +73,8 @@ struct PtxLaunch {
     std::unordered_map<std::string, std::vector<std::uint8_t>> constants;
     bool set_dynamic_shared = false;
     std::size_t dynamic_shared = 0;
+    // A grid launched from the device keeps the caller's memory and skips the file checks.
+    bool device_child = false;
 };
 
 // Execute the documented PTX subset and return the dynamic warp trace.

@@ -1,0 +1,58 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x200 7
+
+.extern .func (.param .b64 rv) cudaGetParameterBufferV2
+(
+    .param .b64 func,
+    .param .align 4 .b8 grid[12],
+    .param .align 4 .b8 block[12],
+    .param .b32 shared
+);
+
+.extern .func (.param .b32 err) cudaLaunchDeviceV2
+(
+    .param .b64 buffer,
+    .param .b64 stream
+);
+
+.visible .entry child(.param .u32 value)
+{
+    .reg .u32 %r1;
+    ld.param.u32 %r1, [value];
+    st.global.u32 [0x200], %r1;
+    exit;
+}
+
+.visible .entry parent()
+{
+    .reg .u64 %rd<3>;
+    .param .b64 pfunc;
+    .param .align 4 .b8 pgrid[12];
+    .param .align 4 .b8 pblock[12];
+    .param .b32 pshared;
+    .param .b64 pret;
+    .param .b64 lbuf;
+    .param .b64 lstream;
+    .param .b32 lret;
+
+    mov.u64 %rd1, child;
+    st.param.b64 [pfunc], %rd1;
+    st.param.b32 [pgrid], 1;
+    st.param.b32 [pgrid+4], 1;
+    st.param.b32 [pgrid+8], 1;
+    st.param.b32 [pblock], 1;
+    st.param.b32 [pblock+4], 1;
+    st.param.b32 [pblock+8], 1;
+    st.param.b32 [pshared], 0;
+    call (pret), cudaGetParameterBufferV2, (pfunc, pgrid, pblock, pshared);
+    ld.param.b64 %rd2, [pret];
+    st.global.u32 [%rd2], 7;
+    st.param.b64 [lbuf], %rd2;
+    st.param.b64 [lstream], 0;
+    call (lret), cudaLaunchDeviceV2, (lbuf, lstream);
+    exit;
+}
