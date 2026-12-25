@@ -86,6 +86,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         }
     };
     std::uint64_t local_next = 0;
+    std::uint64_t local_base = 0;
+    std::vector<std::string> local_names;
     std::uint64_t const_next = 0;
     std::uint64_t global_next = 0x10000;
     struct FuncSig {
@@ -574,6 +576,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             auto& next = shared_decl ? shared_next : const_decl ? const_next : local_next;
             next = (next + align - 1) / align * align;
             symbols[name] = next;
+            if (!shared_decl && !const_decl) local_names.push_back(name);
             next += bytes;
             while (init.find('{') != std::string::npos && init.find('}') == std::string::npos) {
                 std::string more;
@@ -686,6 +689,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         shared_next = (shared_next + extern_shared_align - 1) / extern_shared_align * extern_shared_align;
         for (const auto& name : extern_shared) symbols[name] = shared_next;
         shared_next += dynamic_shared;
+    }
+    if (shared_next || const_next) {
+        local_base = std::max(shared_next, const_next);
+        for (const auto& name : local_names) symbols[name] += local_base;
+        local_next += local_base;
     }
     if (launch && launch->memory && launch->memory->texture_bound) {
         texture = launch->memory->texture;
@@ -1156,6 +1164,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 auto split = inner.find_first_of("+-");
                 if (split != std::string::npos) inner.resize(split);
                 return inner;
+            };
+            auto generic_space = [&](std::uint64_t address) {
+                if (shared_next && address < shared_next) return 's';
+                if (local_next > local_base && address >= local_base && address < local_next) return 'l';
+                if (const_next && address < const_next) return 'c';
+                return 'g';
+            };
+            auto spaced_memory = [](const std::string& opcode) {
+                return opcode.find(".global.") != std::string::npos || opcode.find(".shared.") != std::string::npos ||
+                       opcode.find(".local.") != std::string::npos || opcode.find(".const.") != std::string::npos ||
+                       opcode.find(".param.") != std::string::npos;
             };
             auto address_value = [&](unsigned tid, const std::string& text) {
                 std::string inner = address_reg(text);
@@ -2530,7 +2549,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     auto address = operand(state[tid], b, tid, threads);
                     bool inside = opcode == "isspacep.shared" ? address < shared_next :
                                   opcode == "isspacep.const" ? address < const_next :
-                                  opcode == "isspacep.local" ? address < local_next :
+                                  opcode == "isspacep.local" ? local_next > local_base && address >= local_base && address < local_next :
                                   address >= shared_next && address >= const_next && address >= local_next;
                     state[tid].reg[a] = inside ? 1 : 0;
                 }
@@ -6441,12 +6460,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode.rfind("ld.local.", 0) == 0 || opcode.rfind("st.local.", 0) == 0 ||
                        opcode.rfind("ld.global.", 0) == 0 || opcode.rfind("st.global.", 0) == 0 ||
                        opcode.rfind("ld.shared.", 0) == 0 || opcode.rfind("st.shared.", 0) == 0 ||
-                       opcode.rfind("ld.const.", 0) == 0) {
+                       opcode.rfind("ld.const.", 0) == 0 ||
+                       ((opcode.rfind("ld.", 0) == 0 || opcode.rfind("st.", 0) == 0) && !spaced_memory(opcode) &&
+                        memory_type_ok(opcode))) {
                 if (!memory_type_ok(opcode)) throw std::runtime_error("unsupported PTX instruction " + opcode);
                 const bool load = opcode.rfind("ld.", 0) == 0;
-                const bool local_space = opcode.find(".local.") != std::string::npos;
-                const bool shared_space = opcode.find(".shared.") != std::string::npos;
-                const bool const_space = opcode.find(".const.") != std::string::npos;
+                const bool generic = !spaced_memory(opcode);
+                bool local_space = opcode.find(".local.") != std::string::npos;
+                bool shared_space = opcode.find(".shared.") != std::string::npos;
+                bool const_space = opcode.find(".const.") != std::string::npos;
                 const unsigned lanes_in_access = vector_lanes(opcode);
                 const unsigned elem = element_width(opcode);
                 std::vector<std::string> regs;
@@ -6480,12 +6502,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
                     }
                 }
-                auto& space = local_space ? local : shared_space ? shared : const_space ? constant : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = address_value(tid, address_text);
-                    auto key = local_space ? ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address) : address;
-                    if (shared_space) {
+                    bool thread_local_space = local_space;
+                    bool thread_shared = shared_space;
+                    bool thread_const = const_space;
+                    if (generic) {
+                        char kind_space = generic_space(address);
+                        if (!load && kind_space == 'c') throw std::runtime_error("PTX generic store to constant memory");
+                        thread_local_space = kind_space == 'l';
+                        thread_shared = kind_space == 's';
+                        thread_const = kind_space == 'c';
+                        if (thread_shared) inst.kind = 'S';
+                        else if (thread_const) inst.kind = 'C';
+                    }
+                    auto& space = thread_local_space ? local : thread_shared ? shared : thread_const ? constant : memory;
+                    auto key = thread_local_space ? ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | address) : address;
+                    if (thread_shared) {
                         for (unsigned off = 0; off < inst.width; off += 4) inst.addresses.push_back(address + off);
                     } else {
                         inst.addresses.push_back(key);
@@ -6495,8 +6529,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (load) {
                             state[tid].reg[regs[lane]] = load_bytes(
                                 space, at, elem, signed_load(opcode),
-                                local_space ? "PTX load from uninitialized local address"
-                                            : "PTX load from uninitialized address");
+                                thread_local_space ? "PTX load from uninitialized local address"
+                                                   : "PTX load from uninitialized address");
                         } else {
                             auto value = operand(state[tid], regs[lane], tid, threads);
                             if (elem < 8) value = static_cast<std::uint32_t>(value) & ((elem == 4) ? 0xffffffffu : (elem == 2 ? 0xffffu : 0xffu));
@@ -6505,7 +6539,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                 }
             } else if (opcode.rfind("atom.global.", 0) == 0 || opcode.rfind("atom.shared.", 0) == 0 ||
-                       opcode.rfind("red.global.", 0) == 0 || opcode.rfind("red.shared.", 0) == 0) {
+                       opcode.rfind("red.global.", 0) == 0 || opcode.rfind("red.shared.", 0) == 0 ||
+                       ((opcode.rfind("atom.", 0) == 0 || opcode.rfind("red.", 0) == 0) && !spaced_memory(opcode))) {
                 const bool red = opcode.rfind("red.", 0) == 0;
                 const bool cas = opcode.find(".cas.") != std::string::npos;
                 const bool known = opcode.find(".add.") != std::string::npos || opcode.find(".exch.") != std::string::npos ||
@@ -6535,7 +6570,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (cas) next(compare_text);
                     next(value_text);
                 }
-                const bool local_atom = opcode.find(".shared.") != std::string::npos;
+                bool local_atom = opcode.find(".shared.") != std::string::npos;
+                const bool generic_atom = !spaced_memory(opcode);
                 const bool wide = opcode.find("64") != std::string::npos;
                 const bool signed_minmax = opcode.find(".s32") != std::string::npos || opcode.find(".s64") != std::string::npos;
                 inst.kind = local_atom ? 'S' : 'M';
@@ -6551,10 +6587,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
                 }
                 if (!dest.empty()) inst.dest = {reg_id(dest)};
-                auto& space = local_atom ? shared : memory;
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = address_value(tid, address_text);
+                    bool thread_shared = local_atom;
+                    if (generic_atom) {
+                        char kind_space = generic_space(address);
+                        if (kind_space != 's' && kind_space != 'g')
+                            throw std::runtime_error("PTX generic atomic address is not global or shared");
+                        thread_shared = kind_space == 's';
+                        if (thread_shared) inst.kind = 'S';
+                    }
+                    auto& space = thread_shared ? shared : memory;
                     inst.addresses.push_back(address);
                     const unsigned width = wide ? 8 : 4;
                     auto old = load_bytes(space, address, width, false, "PTX atomic on uninitialized address");
