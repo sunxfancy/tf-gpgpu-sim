@@ -1295,6 +1295,19 @@ int main(int argc, char** argv) {
         check(cuMemsetD32_v2(alias_word, 31, 1), "cuMemsetD32_v2");
         std::uint32_t alias_back = 0;
         check(cuMemcpyDtoH_v2(&alias_back, alias_word, 4), "cuMemcpyDtoH_v2");
+        std::uint32_t alias_async = 37;
+        check(cuMemcpyHtoDAsync_v2(alias_word, &alias_async, 4, nullptr), "cuMemcpyHtoDAsync_v2");
+        check(cuStreamSynchronize_ptsz(nullptr), "cuStreamSynchronize_ptsz");
+        std::uint32_t alias_async_back = 0;
+        check(cuMemcpyDtoH_v2_ptds(&alias_async_back, alias_word, 4), "cuMemcpyDtoH_v2_ptds");
+        if (alias_async_back != 37) {
+            std::cerr << "driver alias mismatch\n";
+            return 1;
+        }
+        if (__cudaSynchronizeThreads(nullptr, nullptr) != 0) {
+            std::cerr << "cuda synchronize threads mismatch\n";
+            return 1;
+        }
         CUdeviceptr peer_src = 0;
         CUdeviceptr peer_dst = 0;
         check(cuMemAlloc(&peer_src, 4), "cuMemAlloc");
