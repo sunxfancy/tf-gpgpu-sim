@@ -234,6 +234,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Load and store `.v3` vectors, and accept `.v2` and `.v4` memory accesses with `.b32`, `.b16`, and `.b8` elements.
 - Register CUDA textures and accept the push/pop launch configuration used by compiled host code.
 - BSD 3-Clause license, third-party notices, and community health files.
 - GitHub Actions workflow for Windows and Linux builds.

@@ -1,0 +1,39 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.mem 0x300 11
+// gpusim.mem 0x304 13
+// gpusim.mem 0x308 17
+// gpusim.mem 0x30c 19
+// gpusim.expect 0x400 11
+// gpusim.expect 0x404 13
+// gpusim.expect 0x408 17
+// gpusim.expect 0x40c 19
+// gpusim.expect 0x410 23
+// gpusim.expect 0x414 29
+// gpusim.expect 0x418 31
+
+.visible .entry vec_access()
+{
+    .reg .u32 %r<12>;
+    .reg .u64 %rd<4>;
+    mov.u64 %rd1, 0x300;
+    ld.global.v4.b32 {%r1, %r2, %r3, %r4}, [%rd1];
+    mov.u64 %rd2, 0x400;
+    st.global.v4.b32 [%rd2], {%r1, %r2, %r3, %r4};
+    mov.u32 %r5, 23;
+    mov.u32 %r6, 29;
+    mov.u32 %r7, 31;
+    mov.u64 %rd3, 0x410;
+    st.global.v3.u32 [%rd3], {%r5, %r6, %r7};
+    ld.global.v3.b32 {%r8, %r9, %r10}, [%rd3];
+    mov.u64 %rd1, 0x410;
+    st.global.u32 [%rd1], %r8;
+    mov.u64 %rd1, 0x414;
+    st.global.u32 [%rd1], %r9;
+    mov.u64 %rd1, 0x418;
+    st.global.u32 [%rd1], %r10;
+    exit;
+}

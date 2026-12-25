@@ -1746,8 +1746,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     frames[tid].back()[param_name(a)] = operand(state[tid], b, tid, threads);
                 }
             } else if (opcode.rfind("ld.param.", 0) == 0) {
-                const unsigned lanes_in_param = opcode.find(".v4.") != std::string::npos ? 4u :
-                                                opcode.find(".v2.") != std::string::npos ? 2u : 1u;
+                const unsigned lanes_in_param = vector_lanes(opcode);
                 const unsigned param_width = opcode.find(".u64") != std::string::npos || opcode.find(".s64") != std::string::npos ||
                                              opcode.find(".b64") != std::string::npos || opcode.find(".f64") != std::string::npos ? 8u : 4u;
                 std::vector<std::string> dests;
