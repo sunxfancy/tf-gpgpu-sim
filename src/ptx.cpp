@@ -5934,7 +5934,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             } else if (opcode == "vote.ballot.b32" || opcode == "vote.any.pred" || opcode == "vote.all.pred" ||
                        opcode == "vote.sync.ballot.b32" || opcode == "vote.sync.any.pred" || opcode == "vote.sync.all.pred" ||
                        opcode == "vote.uni.ballot.b32" || opcode == "vote.uni.any.pred" || opcode == "vote.uni.all.pred" ||
-                       opcode == "vote.sync.uni.pred") {
+                       opcode == "vote.uni.pred" || opcode == "vote.sync.uni.pred") {
                 next(a); next(b);
                 std::string mask_text;
                 std::uint32_t members = 0xffffffffu;
@@ -5963,7 +5963,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         opcode == "vote.uni.ballot.b32") state[tid].reg[a] = ballot;
                     else if (opcode == "vote.any.pred" || opcode == "vote.sync.any.pred" ||
                              opcode == "vote.uni.any.pred") state[tid].reg[a] = any ? 1 : 0;
-                    else if (opcode == "vote.sync.uni.pred") state[tid].reg[a] = any == all ? 1 : 0;
+                    else if (opcode == "vote.sync.uni.pred" || opcode == "vote.uni.pred")
+                        state[tid].reg[a] = any == all ? 1 : 0;
                     else state[tid].reg[a] = all ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};

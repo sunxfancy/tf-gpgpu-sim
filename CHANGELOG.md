@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Execute `vote.uni.pred`. The result is true when every thread in the warp has the same predicate value. `examples/voteuni.ptx` checks a mixed warp and a uniform warp.
 - Store a vector with `st.param.v2` and `st.param.v4`. Each element is written to the matching word of the parameter slot, so a later `ld.param` can read that word. `examples/stparamvec.ptx` stores two words and reads them back.
 - Execute `mov.v2` and `mov.v4`. Each destination element receives the matching source element, and the sources are read before any destination is written. `examples/movvec.ptx` swaps a pair and copies a four-element vector.
 - Pass a `.b8` kernel parameter array by its declared byte count. A launch copies every byte, and `ld.param` can read a later word or a vector that spans those words. `examples/parambytes.ptx` adds the two words of an 8-byte parameter.
