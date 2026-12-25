@@ -593,6 +593,14 @@ std::uint32_t float_to_tf32(float value) {
     return (bits + 0x00001000u) & 0xffffe000u;
 }
 
+std::uint32_t float_to_tf32_even(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits & 0x7f800000u) == 0x7f800000u) return bits & 0xffffe000u;
+    std::uint32_t lsb = (bits >> 13) & 1u;
+    return (bits + 0x00000fffu + lsb) & 0xffffe000u;
+}
+
 std::int32_t trunc_to_s32(double value) {
     if (std::isnan(value)) return 0;
     if (value >= 2147483648.0) return std::numeric_limits<std::int32_t>::max();
@@ -1465,6 +1473,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             }
             if (saw_red && warps[w].insts.back().opcode == "bar.red.and.pred") popc = red_and ? 1u : 0u;
             if (saw_red && warps[w].insts.back().opcode == "bar.red.or.pred") popc = red_or ? 1u : 0u;
+            if (saw_red && warps[w].insts.back().opcode == "bar.red.xor.pred") {
+                popc = 0;
+                for (unsigned other = 0; other < warps.size(); ++other) {
+                    if (!at_barrier[other] || barrier_id[other] != barrier_id[w] || red_dest[other].empty()) continue;
+                    popc ^= red_count[other];
+                }
+            }
             for (unsigned other = 0; other < warps.size(); ++other) {
                 if (warp_done[other]) continue;
                 if (signaled_barrier[other] && signaled_id[other] == barrier_id[w]) signaled_barrier[other] = 0;
@@ -1740,7 +1755,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 return static_cast<std::uint64_t>(static_cast<std::int64_t>(base_address) + offset);
             };
 
-            for (const char* qualifier : {".volatile", ".relaxed", ".acquire", ".release", ".mmio"}) {
+            for (const char* qualifier : {".volatile", ".relaxed", ".acquire", ".release", ".mmio", ".weak"}) {
                 auto at = opcode.find(qualifier);
                 if (at != std::string::npos) opcode.erase(at, std::strlen(qualifier));
             }
@@ -1782,12 +1797,15 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 mip_grad = true;
             }
             if (opcode.rfind("barrier.", 0) == 0) opcode.replace(0, 8, "bar.");
-            if (opcode == "min.abs.f32" || opcode == "max.abs.f32") {
+            if (opcode == "min.abs.f32" || opcode == "max.abs.f32" ||
+                opcode == "min.abs.f16" || opcode == "max.abs.f16" ||
+                opcode == "min.abs.bf16" || opcode == "max.abs.bf16") {
                 abs_minmax = true;
                 opcode.erase(opcode.find(".abs"), 4);
             }
             if (opcode == "min.NaN.f32" || opcode == "max.NaN.f32" ||
-                opcode == "min.NaN.f64" || opcode == "max.NaN.f64") {
+                opcode == "min.NaN.f64" || opcode == "max.NaN.f64" ||
+                opcode == "min.NaN.f16" || opcode == "max.NaN.f16") {
                 nan_minmax = true;
                 opcode.erase(opcode.find(".NaN"), 4);
             }
@@ -1898,6 +1916,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     alias(".hi.", ".gt.");
                     alias(".hs.", ".ge.");
                 }
+            }
+            if (opcode.rfind("ld.async.", 0) == 0) opcode.erase(3, 6);
+            else if (opcode.rfind("st.async.", 0) == 0) opcode.erase(3, 6);
+            if (opcode.rfind("ld.", 0) == 0 || opcode.rfind("st.", 0) == 0) {
+                for (const char* space : {"shared::cluster", "shared::cta"}) {
+                    auto at = opcode.find(space);
+                    if (at != std::string::npos) opcode.replace(at, std::strlen(space), "shared");
+                }
+                auto at = opcode.find(".mbarrier::complete_tx::bytes");
+                if (at != std::string::npos) opcode.erase(at, std::strlen(".mbarrier::complete_tx::bytes"));
             }
             if (opcode.rfind("ldu.", 0) == 0) opcode.replace(0, 3, "ld");
             if (opcode.rfind("surst.", 0) == 0) opcode.replace(0, 5, "sust");
@@ -2852,13 +2880,21 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
             } else if (opcode == "setp.nan.f32" || opcode == "setp.num.f32" ||
-                       opcode == "setp.nan.f64" || opcode == "setp.num.f64") {
+                       opcode == "setp.nan.f64" || opcode == "setp.num.f64" ||
+                       opcode == "setp.nan.f16" || opcode == "setp.num.f16" ||
+                       opcode == "setp.nan.bf16" || opcode == "setp.num.bf16") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    bool nan = opcode.find(".f64") != std::string::npos
-                                   ? std::isnan(double_operand(state[tid], b, tid, threads))
-                                   : std::isnan(float_operand(state[tid], b, tid, threads));
+                    bool nan = false;
+                    if (opcode.find(".f64") != std::string::npos)
+                        nan = std::isnan(double_operand(state[tid], b, tid, threads));
+                    else if (opcode.find(".bf16") != std::string::npos)
+                        nan = std::isnan(bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
+                    else if (opcode.find(".f16") != std::string::npos)
+                        nan = std::isnan(half_operand(state[tid], b, tid, threads));
+                    else
+                        nan = std::isnan(float_operand(state[tid], b, tid, threads));
                     state[tid].reg[a] = (opcode.find(".nan.") != std::string::npos ? nan : !nan) ? 1 : 0;
                 }
                 inst.dest = {reg_id(a)};
@@ -3094,7 +3130,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "selp.u64" || opcode == "selp.s64" || opcode == "selp.b64" ||
                        opcode == "selp.u16" || opcode == "selp.s16" || opcode == "selp.b16" ||
                        opcode == "selp.u8" || opcode == "selp.s8" || opcode == "selp.b8" ||
-                       opcode == "selp.f32" || opcode == "selp.f64") {
+                       opcode == "selp.f32" || opcode == "selp.f64" ||
+                       opcode == "selp.f16" || opcode == "selp.bf16") {
                 next(a); next(b); next(c);
                 std::string pred_text;
                 next(pred_text);
@@ -4331,11 +4368,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             state[tid].reg[dests[static_cast<std::size_t>(i)]] = sampled;
                     }
                 }
-            } else if (opcode == "cvt.rna.tf32.f32") {
+            } else if (opcode == "cvt.rna.tf32.f32" || opcode == "cvt.rn.tf32.f32") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    state[tid].reg[a] = float_to_tf32(float_operand(state[tid], b, tid, threads));
+                    float value = float_operand(state[tid], b, tid, threads);
+                    state[tid].reg[a] = opcode == "cvt.rn.tf32.f32" ? float_to_tf32_even(value) : float_to_tf32(value);
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
@@ -4494,6 +4532,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     float lhs = bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)));
                     float rhs = unary ? 0.0f : bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], c, tid, threads)));
+                    if (abs_minmax && (opcode == "min.bf16" || opcode == "max.bf16")) {
+                        lhs = std::fabs(lhs);
+                        rhs = std::fabs(rhs);
+                    }
                     float value = opcode == "add.rn.bf16" ? lhs + rhs :
                                   opcode == "sub.rn.bf16" ? lhs - rhs :
                                   opcode == "mul.rn.bf16" ? lhs * rhs :
@@ -4547,10 +4589,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     if (!enabled(tid)) continue;
                     float lhs = half_operand(state[tid], b, tid, threads);
                     float rhs = half_operand(state[tid], c, tid, threads);
+                    if (abs_minmax && (opcode == "min.f16" || opcode == "max.f16")) {
+                        lhs = std::fabs(lhs);
+                        rhs = std::fabs(rhs);
+                    }
                     float value = opcode.rfind("add.", 0) == 0 ? lhs + rhs :
                                   opcode.rfind("sub.", 0) == 0 ? lhs - rhs :
-                                  opcode == "min.f16" ? std::min(lhs, rhs) :
-                                  opcode == "max.f16" ? std::max(lhs, rhs) : lhs * rhs;
+                                  opcode == "min.f16" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<float>::quiet_NaN() : std::min(lhs, rhs)) :
+                                  opcode == "max.f16" ? ((nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) ? std::numeric_limits<float>::quiet_NaN() : std::max(lhs, rhs)) : lhs * rhs;
                     state[tid].reg[a] = float_to_half(value);
                 }
                 inst.dest = {reg_id(a)};
@@ -5130,7 +5176,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "bfe.u64" || opcode == "bfe.s64" || opcode == "szext.clamp.u32" || opcode == "szext.wrap.u32" ||
-                       opcode == "szext.clamp.s32" || opcode == "szext.wrap.s32") {
+                       opcode == "szext.clamp.s32" || opcode == "szext.wrap.s32" ||
+                       opcode == "szext.clamp.b32" || opcode == "szext.wrap.b32") {
                 next(a); next(b); next(c);
                 std::string length_text;
                 if (opcode == "bfe.u64" || opcode == "bfe.s64") next(length_text);
@@ -5847,6 +5894,20 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!a.empty() && a[0] == '%') inst.dest.push_back(reg_id(a));
                 if (!pred_reg.empty()) inst.dest.push_back(reg_id(pred_reg));
                 if (!value_reg.empty() && value_reg[0] == '%') inst.src.push_back(reg_id(value_reg));
+            } else if (opcode == "redux.sync.add.f32") {
+                next(a); next(b);
+                std::string mask_text;
+                next(mask_text);
+                auto members = static_cast<std::uint32_t>(operand(state[active.front()], mask_text, active.front(), threads));
+                float reduced = 0;
+                for (unsigned tid : active) {
+                    unsigned lane = tid - base;
+                    if (((members >> lane) & 1u) == 0) continue;
+                    reduced += float_operand(state[tid], b, tid, threads);
+                }
+                for (unsigned tid : active) state[tid].reg[a] = float_bits(reduced);
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
             } else if (opcode == "redux.sync.add.u32" || opcode == "redux.sync.min.u32" || opcode == "redux.sync.max.u32" ||
                        opcode == "redux.sync.add.s32" || opcode == "redux.sync.min.s32" || opcode == "redux.sync.max.s32" ||
                        opcode == "redux.sync.and.b32" || opcode == "redux.sync.or.b32" || opcode == "redux.sync.xor.b32") {
@@ -8043,6 +8104,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 } else {
                     next(address_text); next(b);
                     regs.push_back(b);
+                    std::string extra;
+                    if (in >> extra) {}
                 }
                 if (regs.size() != lanes_in_access) throw std::runtime_error("invalid PTX vector operand");
                 inst.kind = shared_space ? 'S' : const_space ? 'C' : 'M';
@@ -8360,10 +8423,28 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode == "fence.acq_rel.sys" || opcode == "fence.sc.cluster" ||
                        opcode == "membar.cluster") {
                 inst.kind = 'A';
+            } else if (opcode == "bar.cluster.arrive" || opcode == "bar.cluster.wait") {
+                inst.barrier = 0;
+                if (opcode == "bar.cluster.arrive") {
+                    inst.kind = 'A';
+                    signaled_barrier[w] = 1;
+                    signaled_id[w] = 0;
+                    for (unsigned tid : active)
+                        if (!state[tid].done) tpc[tid] = pc + 1;
+                    warps[w].insts.push_back(std::move(inst));
+                    continue;
+                }
+                inst.kind = 'B';
+                warps[w].insts.push_back(std::move(inst));
+                at_barrier[w] = 1;
+                barrier_id[w] = 0;
+                continue;
             } else if (opcode == "bar.sync" || opcode == "bar.arrive" || opcode == "bar.red.popc.u32" ||
-                       opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
+                       opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred" ||
+                       opcode == "bar.red.xor.pred") {
                 std::string dest, pred, barrier_text;
-                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
+                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred" ||
+                    opcode == "bar.red.xor.pred") {
                     next(dest); next(barrier_text); next(pred);
                 } else {
                     next(barrier_text);
@@ -8384,19 +8465,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     continue;
                 }
                 inst.kind = 'B';
-                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred") {
+                if (opcode == "bar.red.popc.u32" || opcode == "bar.red.and.pred" || opcode == "bar.red.or.pred" ||
+                    opcode == "bar.red.xor.pred") {
                     unsigned count = 0;
-                    bool all = true, any = false;
+                    bool all = true, any = false, parity = false;
                     for (unsigned tid : active) {
                         if (read_reg(state[tid], pred)) {
                             ++count;
                             any = true;
+                            parity = !parity;
                         } else {
                             all = false;
                         }
                     }
                     if (opcode == "bar.red.and.pred") red_count[w] = all ? 1u : 0u;
                     else if (opcode == "bar.red.or.pred") red_count[w] = any ? 1u : 0u;
+                    else if (opcode == "bar.red.xor.pred") red_count[w] = parity ? 1u : 0u;
                     else red_count[w] = count;
                     red_dest[w] = dest;
                     inst.dest = {reg_id(dest)};
@@ -8628,6 +8712,94 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "ex2.approx.bf16" || opcode == "lg2.approx.bf16" || opcode == "sin.approx.bf16" ||
+                       opcode == "cos.approx.bf16" || opcode == "sqrt.approx.bf16" || opcode == "rsqrt.approx.bf16" ||
+                       opcode == "rcp.approx.bf16" || opcode == "tanh.approx.bf16") {
+                next(a); next(b);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float value = bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)));
+                    float result = opcode == "ex2.approx.bf16" ? std::exp2(value) :
+                                   opcode == "lg2.approx.bf16" ? std::log2(value) :
+                                   opcode == "sin.approx.bf16" ? std::sin(value) :
+                                   opcode == "cos.approx.bf16" ? std::cos(value) :
+                                   opcode == "rsqrt.approx.bf16" ? 1.0f / std::sqrt(value) :
+                                   opcode == "rcp.approx.bf16" ? 1.0f / value :
+                                   opcode == "tanh.approx.bf16" ? std::tanh(value) : std::sqrt(value);
+                    state[tid].reg[a] = float_to_bf16(result);
+                }
+                inst.dest = {reg_id(a)};
+                inst.kind = 'S';
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+            } else if (opcode == "copysign.bf16") {
+                next(a); next(b); next(c);
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float sign = bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads)));
+                    float magnitude = bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], c, tid, threads)));
+                    state[tid].reg[a] = float_to_bf16(std::copysign(magnitude, sign));
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "cvt.rz.f16x2.f32" || opcode == "cvt.rp.f16x2.f32" || opcode == "cvt.rm.f16x2.f32" ||
+                       opcode == "cvt.rn.satfinite.f16x2.f32") {
+                next(a); next(b); next(c);
+                const bool satfinite = opcode.find(".satfinite.") != std::string::npos;
+                char mode = opcode.find(".rz.") != std::string::npos ? 'z' :
+                            opcode.find(".rp.") != std::string::npos ? 'p' :
+                            opcode.find(".rm.") != std::string::npos ? 'm' : 'n';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    float hi = float_operand(state[tid], b, tid, threads);
+                    float lo = float_operand(state[tid], c, tid, threads);
+                    auto narrow = [&](float value) {
+                        std::uint16_t bits = mode == 'n' ? float_to_half(value) : float_to_half_directed(value, mode);
+                        if (satfinite && !std::isnan(value) && (bits & 0x7fffu) == 0x7c00u)
+                            bits = static_cast<std::uint16_t>((bits & 0x8000u) | 0x7bffu);
+                        return bits;
+                    };
+                    state[tid].reg[a] = (static_cast<std::uint32_t>(narrow(hi)) << 16) | narrow(lo);
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode == "add.rn.f32x2" || opcode == "add.f32x2" || opcode == "sub.rn.f32x2" || opcode == "sub.f32x2" ||
+                       opcode == "mul.rn.f32x2" || opcode == "mul.f32x2" || opcode == "fma.rn.f32x2" ||
+                       opcode == "min.f32x2" || opcode == "max.f32x2") {
+                next(a); next(b); next(c);
+                std::string addend;
+                if (opcode == "fma.rn.f32x2") next(addend);
+                auto half_bits = [](std::uint64_t bits, unsigned half) {
+                    return bits_float(half ? bits >> 32 : bits);
+                };
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto left = operand(state[tid], b, tid, threads);
+                    auto right = operand(state[tid], c, tid, threads);
+                    auto third = addend.empty() ? 0 : operand(state[tid], addend, tid, threads);
+                    std::uint64_t packed = 0;
+                    for (unsigned half = 0; half < 2; ++half) {
+                        float lhs = half_bits(left, half);
+                        float rhs = half_bits(right, half);
+                        float value = opcode.rfind("add.", 0) == 0 ? lhs + rhs :
+                                      opcode.rfind("sub.", 0) == 0 ? lhs - rhs :
+                                      opcode.rfind("mul.", 0) == 0 ? lhs * rhs :
+                                      opcode == "min.f32x2" ? std::min(lhs, rhs) :
+                                      opcode == "max.f32x2" ? std::max(lhs, rhs) :
+                                      lhs * rhs + half_bits(third, half);
+                        packed |= static_cast<std::uint64_t>(float_bits(value)) << (32 * half);
+                    }
+                    state[tid].reg[a] = packed;
+                }
+                inst.dest = {reg_id(a)};
+                if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
+                if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
+            } else if (opcode.rfind("wgmma.fence", 0) == 0 || opcode.rfind("wgmma.commit_group", 0) == 0 ||
+                       opcode.rfind("wgmma.wait_group", 0) == 0) {
+                std::string extra;
+                while (in >> extra) {}
+                inst.kind = 'A';
             } else {
                 throw std::runtime_error("unsupported PTX instruction " + opcode);
             }
