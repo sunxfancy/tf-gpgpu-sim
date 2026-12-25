@@ -1,0 +1,26 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x200 0x3f800000
+// gpusim.expect 0x204 0
+// gpusim.mem 0x210 0x3ff0000000000000
+// gpusim.expect 0x218 0x3ff0000000000000
+// gpusim.expect 0x210 0
+
+.visible .entry set_fdest()
+{
+    .reg .f32 %f<3>;
+    .reg .f64 %fd<3>;
+    set.eq.f32.f32 %f1, 0f3F800000, 0f3F800000;
+    set.lt.f32.s32 %f2, -1, -2;
+    st.global.f32 [0x200], %f1;
+    st.global.f32 [0x204], %f2;
+    ld.global.f64 %fd1, [0x210];
+    set.eq.f64.f64 %fd2, %fd1, %fd1;
+    set.gt.f64.f32 %fd1, 0f3F800000, 0f40000000;
+    st.global.f64 [0x210], %fd1;
+    st.global.f64 [0x218], %fd2;
+    exit;
+}
