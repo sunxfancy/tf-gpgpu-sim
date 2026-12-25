@@ -101,6 +101,72 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     std::unordered_map<std::string, FuncSig> funcs;
     std::string pending_sig;
     std::string pending_sig_name;
+    const bool device_child = launch && launch->device_child;
+    PtxMemory local_device;
+    PtxMemory* device_space = launch && launch->memory ? launch->memory : &local_device;
+    struct KernelParam {
+        std::string name;
+        unsigned bytes = 4;
+        unsigned align = 4;
+    };
+    std::unordered_map<std::string, std::vector<KernelParam>> kernel_params;
+    auto param_width = [](const std::string& type) {
+        if (type == ".u8" || type == ".s8" || type == ".b8") return 1u;
+        if (type == ".u16" || type == ".s16" || type == ".b16" || type == ".f16") return 2u;
+        if (type == ".u64" || type == ".s64" || type == ".b64" || type == ".f64") return 8u;
+        return 4u;
+    };
+    auto note_kernel_params = [&](const std::string& entry, const std::string& text) {
+        auto open = text.find('(', text.find(entry));
+        auto close = text.rfind(')');
+        if (open == std::string::npos || close == std::string::npos || close <= open) return;
+        std::string args = text.substr(open + 1, close - open - 1);
+        std::vector<KernelParam> recorded;
+        std::size_t pos = 0;
+        while ((pos = args.find(".param", pos)) != std::string::npos) {
+            KernelParam item;
+            std::size_t cursor = pos + 6;
+            auto skip = [&] {
+                while (cursor < args.size() && std::isspace(static_cast<unsigned char>(args[cursor]))) ++cursor;
+            };
+            skip();
+            if (args.compare(cursor, 6, ".align") == 0) {
+                cursor += 6;
+                skip();
+                item.align = static_cast<unsigned>(std::strtoul(args.c_str() + cursor, nullptr, 10));
+                while (cursor < args.size() && std::isdigit(static_cast<unsigned char>(args[cursor]))) ++cursor;
+                skip();
+            }
+            auto type_end = args.find_first_of(" \t", cursor);
+            if (type_end == std::string::npos) break;
+            std::string type = args.substr(cursor, type_end - cursor);
+            cursor = type_end;
+            skip();
+            auto name_end = args.find_first_of(" \t,[)", cursor);
+            item.name = decl_name(args.substr(cursor, name_end == std::string::npos ? std::string::npos : name_end - cursor));
+            unsigned width = param_width(type);
+            unsigned count = 1;
+            if (name_end != std::string::npos && args[name_end] == '[') {
+                count = static_cast<unsigned>(std::strtoul(args.c_str() + name_end + 1, nullptr, 10));
+                if (!count) count = 1;
+            }
+            item.bytes = width * count;
+            if (!item.align) item.align = width;
+            if (!item.name.empty()) recorded.push_back(item);
+            pos = name_end == std::string::npos ? args.size() : name_end;
+        }
+        kernel_params[entry] = std::move(recorded);
+    };
+    auto bind_kernel = [&](const std::string& name) {
+        auto found = device_space->kernel_address.find(name);
+        if (found == device_space->kernel_address.end()) {
+            if (!device_space->kernel_next) device_space->kernel_next = 0x10000000;
+            device_space->kernel_address[name] = device_space->kernel_next;
+            device_space->kernel_next += 16;
+            found = device_space->kernel_address.find(name);
+        }
+        symbols[name] = found->second;
+    };
     auto finish_sig = [&]() {
         if (pending_sig_name.empty()) return;
         FuncSig sig;
@@ -147,6 +213,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     collect(pending_sig.substr(arg_open, arg_close - arg_open), sig.args);
             }
         }
+        if (pending_sig.find(".entry") != std::string::npos)
+            note_kernel_params(pending_sig_name, pending_sig);
         funcs[pending_sig_name] = std::move(sig);
         pending_sig.clear();
         pending_sig_name.clear();
@@ -264,6 +332,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             dynamic_shared = number(value);
         }
         else if (line.rfind("// gpusim.param ", 0) == 0) {
+            if (device_child) continue;
             std::istringstream in(line.substr(16));
             std::string name, value;
             if (!(in >> name >> value)) throw std::runtime_error("invalid gpusim.param line");
@@ -272,6 +341,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             if (in >> high) params_hi[name] = number(high);
         }
         else if (line.rfind("// gpusim.mem ", 0) == 0) {
+            if (device_child) continue;
             std::istringstream in(line.substr(14));
             std::string address, value;
             if (!(in >> address >> value)) throw std::runtime_error("invalid gpusim.mem line");
@@ -531,8 +601,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             int depth = 0;
             for (char ch : pending_sig) depth += ch == '(' ? 1 : ch == ')' ? -1 : 0;
             if (depth == 0 && pending_sig.find('(') != std::string::npos) finish_sig();
-            if (line.find(".entry") != std::string::npos && (!launch || launch->entry.empty()))
-                kernel_name = name;
+            if (line.find(".entry") != std::string::npos) {
+                bind_kernel(name);
+                if (!launch || launch->entry.empty()) kernel_name = name;
+            }
         } else if (line == "{") {
             scopes.emplace_back();
         } else if (line == "}") {
@@ -677,9 +749,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
         std::vector<WarpTrace> wave;
         if (run_ptx_wave(program, labels, wave_start, params, symbols, memory,
                          ntid_x, ntid_y, ntid_z, grid_x, grid_y, grid_z, wave)) {
-            for (const auto& item : expect) {
-                if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
-                    throw std::runtime_error("PTX result mismatch");
+            if (!device_child) {
+                for (const auto& item : expect) {
+                    if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
+                        throw std::runtime_error("PTX result mismatch");
+                }
             }
             if (launch && launch->memory) launch->memory->global = std::move(memory);
             return wave;
@@ -691,6 +765,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     } clear_symbols;
     auto shared_init = shared;
     std::vector<WarpTrace> launched;
+    std::vector<WarpTrace> device_warps;
     std::unordered_map<std::string, unsigned> reg_ids;
     auto reg_id = [&](const std::string& name) {
         auto found = reg_ids.find(name);
@@ -1684,7 +1759,99 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
-                if (a == "vprintf") {
+                if (a == "cudaGetParameterBufferV2" || a == "cudaLaunchDeviceV2") {
+                    auto frame_value = [&](unsigned tid, const std::string& name) {
+                        if (frames[tid].back().count(name)) return frames[tid].back()[name];
+                        return operand(state[tid], name, tid, threads);
+                    };
+                    auto frame_word = [&](unsigned tid, const std::string& base, unsigned offset) {
+                        std::string key = offset ? base + "+" + std::to_string(offset) : base;
+                        if (frames[tid].back().count(key)) return frames[tid].back()[key];
+                        if (!offset && frames[tid].back().count(base)) return frames[tid].back()[base];
+                        throw std::runtime_error("PTX device launch is missing parameter " + key);
+                    };
+                    auto write_return = [&](unsigned tid, std::uint64_t value) {
+                        if (ret_name.empty()) return;
+                        if (ret_name[0] == '%') state[tid].reg[ret_name] = value;
+                        else frames[tid].back()[ret_name] = value;
+                    };
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) {
+                            tpc[tid] = pc + 1;
+                            continue;
+                        }
+                        if (a == "cudaGetParameterBufferV2") {
+                            if (actuals.size() != 4) throw std::runtime_error("PTX cudaGetParameterBufferV2 requires four arguments");
+                            std::uint64_t function = frame_value(tid, actuals[0]);
+                            std::string child;
+                            for (const auto& item : device_space->kernel_address) {
+                                if (item.second == function) child = item.first;
+                            }
+                            if (child.empty()) throw std::runtime_error("PTX device launch names an unknown kernel");
+                            auto recorded = kernel_params.find(child);
+                            std::size_t bytes = 0;
+                            if (recorded != kernel_params.end()) {
+                                for (const auto& param : recorded->second) {
+                                    bytes = (bytes + param.align - 1) / param.align * param.align;
+                                    bytes += param.bytes;
+                                }
+                            }
+                            if (!device_space->param_next) device_space->param_next = 0x20000000;
+                            device_space->param_next = (device_space->param_next + 7) & ~std::uint64_t(7);
+                            std::uint64_t buffer = device_space->param_next;
+                            std::size_t span = bytes ? bytes : 1;
+                            device_space->param_next += (span + 7) & ~std::uint64_t(7);
+                            for (std::size_t i = 0; i < span; ++i) memory[buffer + i] = 0;
+                            device_space->device_entry[buffer] = child;
+                            device_space->device_grid_x[buffer] = static_cast<unsigned>(frame_word(tid, actuals[1], 0));
+                            device_space->device_grid_y[buffer] = static_cast<unsigned>(frame_word(tid, actuals[1], 4));
+                            device_space->device_grid_z[buffer] = static_cast<unsigned>(frame_word(tid, actuals[1], 8));
+                            device_space->device_block_x[buffer] = static_cast<unsigned>(frame_word(tid, actuals[2], 0));
+                            device_space->device_block_y[buffer] = static_cast<unsigned>(frame_word(tid, actuals[2], 4));
+                            device_space->device_block_z[buffer] = static_cast<unsigned>(frame_word(tid, actuals[2], 8));
+                            device_space->device_shared[buffer] = static_cast<std::size_t>(frame_value(tid, actuals[3]));
+                            device_space->device_bytes[buffer] = bytes;
+                            write_return(tid, buffer);
+                        } else {
+                            if (actuals.size() != 2) throw std::runtime_error("PTX cudaLaunchDeviceV2 requires two arguments");
+                            std::uint64_t buffer = frame_value(tid, actuals[0]);
+                            auto found = device_space->device_entry.find(buffer);
+                            if (found == device_space->device_entry.end())
+                                throw std::runtime_error("PTX device launch has no parameter buffer");
+                            PtxLaunch child;
+                            child.memory = device_space;
+                            child.entry = found->second;
+                            child.device_child = true;
+                            child.set_grid = true;
+                            child.set_threads = true;
+                            child.set_dynamic_shared = true;
+                            child.grid[0] = device_space->device_grid_x[buffer];
+                            child.grid[1] = device_space->device_grid_y[buffer];
+                            child.grid[2] = device_space->device_grid_z[buffer];
+                            child.threads[0] = device_space->device_block_x[buffer];
+                            child.threads[1] = device_space->device_block_y[buffer];
+                            child.threads[2] = device_space->device_block_z[buffer];
+                            child.dynamic_shared = device_space->device_shared[buffer];
+                            auto recorded = kernel_params.find(child.entry);
+                            std::size_t offset = 0;
+                            if (recorded != kernel_params.end()) {
+                                for (const auto& param : recorded->second) {
+                                    offset = (offset + param.align - 1) / param.align * param.align;
+                                    child.params[param.name] = load_bytes(memory, buffer + offset, param.bytes > 8 ? 8 : param.bytes, false,
+                                                                          "PTX device launch parameter");
+                                    offset += param.bytes;
+                                }
+                            }
+                            device_space->global = memory;
+                            auto child_warps = run_ptx(path, &child, config);
+                            memory = device_space->global;
+                            for (auto& warp : child_warps) device_warps.push_back(std::move(warp));
+                            device_space->device_entry.erase(buffer);
+                            write_return(tid, 0);
+                        }
+                        tpc[tid] = pc + 1;
+                    }
+                } else if (a == "vprintf") {
                     auto read_arg = [&](unsigned tid, const std::string& name) {
                         if (frames[tid].back().count(name)) return frames[tid].back()[name];
                         return operand(state[tid], name, tid, threads);
@@ -7318,9 +7485,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     }
     for (auto& warp : warps) launched.push_back(std::move(warp));
     }
-    for (const auto& item : expect) {
-        if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
-            throw std::runtime_error("PTX result mismatch");
+    for (auto& warp : device_warps) launched.push_back(std::move(warp));
+    if (!device_child) {
+        for (const auto& item : expect) {
+            if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
+                throw std::runtime_error("PTX result mismatch");
+        }
     }
     if (launch && launch->memory) {
         launch->memory->global = std::move(memory);
