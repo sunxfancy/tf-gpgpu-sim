@@ -589,6 +589,67 @@ int main(int argc, char** argv) {
             std::cerr << "concatenated fatbin launch mismatch\n";
             return 1;
         }
+        int driver_version = 0;
+        int runtime_version = 0;
+        check(cudaDriverGetVersion(&driver_version), "cudaDriverGetVersion");
+        check(cudaRuntimeGetVersion(&runtime_version), "cudaRuntimeGetVersion");
+        if (driver_version != 11020 || runtime_version != 11020) {
+            std::cerr << "cuda version mismatch\n";
+            return 1;
+        }
+        const char* error_label = nullptr;
+        check(cuGetErrorName(CUDA_ERROR_INVALID_VALUE, &error_label), "cuGetErrorName");
+        if (!error_label || std::string(error_label) != "CUDA_ERROR_INVALID_VALUE") {
+            std::cerr << "error name mismatch\n";
+            return 1;
+        }
+        CUdevice current_device = -1;
+        check(cuCtxGetDevice(&current_device), "cuCtxGetDevice");
+        if (current_device != 0) {
+            std::cerr << "context device mismatch\n";
+            return 1;
+        }
+        void* pitched = nullptr;
+        std::size_t pitch = 0;
+        check(cudaMallocPitch(&pitched, &pitch, 6, 2), "cudaMallocPitch");
+        if (pitch < 6) {
+            std::cerr << "pitch mismatch\n";
+            return 1;
+        }
+        unsigned char tile[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        check(cudaMemcpy2D(pitched, pitch, tile, 6, 6, 2, cudaMemcpyHostToDevice), "cudaMemcpy2D");
+        unsigned char tile_back[12] = {};
+        check(cudaMemcpy2D(tile_back, 6, pitched, pitch, 6, 2, cudaMemcpyDeviceToHost), "cudaMemcpy2D");
+        for (int i = 0; i < 12; ++i) {
+            if (tile_back[i] != tile[i]) {
+                std::cerr << "pitched copy mismatch\n";
+                return 1;
+            }
+        }
+        CUdeviceptr pitched_device = reinterpret_cast<CUdeviceptr>(pitched);
+        check(cuMemsetD16(pitched_device, 0x0201, 1), "cuMemsetD16");
+        unsigned char first[2] = {};
+        check(cuMemcpyDtoH(first, pitched_device, 2), "cuMemcpyDtoH");
+        if (first[0] != 1 || first[1] != 2) {
+            std::cerr << "memset16 mismatch\n";
+            return 1;
+        }
+        check(cudaFree(pitched), "cudaFree");
+        void* mapped_host = nullptr;
+        check(cudaMallocHost(&mapped_host, 16), "cudaMallocHost");
+        void* mapped_device = nullptr;
+        check(cudaHostGetDevicePointer(&mapped_device, mapped_host, 0), "cudaHostGetDevicePointer");
+        if (mapped_device != mapped_host) {
+            std::cerr << "mapped host pointer mismatch\n";
+            return 1;
+        }
+        check(cudaFreeHost(mapped_host), "cudaFreeHost");
+        if (cudaMalloc(nullptr, 8) == cudaSuccess || cudaPeekAtLastError() == cudaSuccess ||
+            cudaPeekAtLastError() == cudaSuccess || cudaGetLastError() == cudaSuccess ||
+            cudaGetLastError() != cudaSuccess) {
+            std::cerr << "last error mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

@@ -20,6 +20,9 @@ constexpr CUresult CUDA_ERROR_NOT_INITIALIZED = 3;
 constexpr CUresult CUDA_ERROR_INVALID_HANDLE = 400;
 constexpr CUresult CUDA_ERROR_NOT_FOUND = 500;
 
+CUresult cuGetErrorString(CUresult error, const char** text);
+CUresult cuGetErrorName(CUresult error, const char** text);
+CUresult cuDriverGetVersion(int* version);
 CUresult cuInit(unsigned flags);
 CUresult cuDeviceGetCount(int* count);
 CUresult cuDeviceGet(CUdevice* device, int ordinal);
@@ -35,19 +38,31 @@ CUresult cuCtxPushCurrent(CUcontext context);
 CUresult cuCtxPopCurrent(CUcontext* context);
 CUresult cuDevicePrimaryCtxRetain(CUcontext* context, CUdevice device);
 CUresult cuDevicePrimaryCtxRelease(CUdevice device);
+CUresult cuCtxGetDevice(CUdevice* device);
 CUresult cuCtxSynchronize();
+CUresult cuDeviceComputeCapability(int* major, int* minor, CUdevice device);
+CUresult cuDeviceGetPCIBusId(char* pci_bus_id, int length, CUdevice device);
 CUresult cuMemAlloc(CUdeviceptr* device, std::size_t bytes);
+CUresult cuMemAllocPitch(CUdeviceptr* device, std::size_t* pitch, std::size_t width, std::size_t height, unsigned element_size);
+CUresult cuMemGetAddressRange(CUdeviceptr* base, std::size_t* bytes, CUdeviceptr pointer);
 CUresult cuMemAllocManaged(CUdeviceptr* device, std::size_t bytes, unsigned flags);
 CUresult cuMemFree(CUdeviceptr device);
 CUresult cuPointerGetAttribute(void* data, int attribute, CUdeviceptr pointer);
 CUresult cuMemAllocHost(void** host, std::size_t bytes);
+CUresult cuMemHostAlloc(void** host, std::size_t bytes, unsigned flags);
+CUresult cuMemHostGetDevicePointer(CUdeviceptr* device, void* host, unsigned flags);
 CUresult cuMemFreeHost(void* host);
 CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes);
 CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes);
 CUresult cuMemsetD8(CUdeviceptr device, unsigned char value, std::size_t bytes);
+CUresult cuMemsetD16(CUdeviceptr device, unsigned short value, std::size_t count);
 CUresult cuMemsetD32(CUdeviceptr device, unsigned value, std::size_t count);
+CUresult cuMemsetD8Async(CUdeviceptr device, unsigned char value, std::size_t bytes, CUstream stream);
+CUresult cuMemsetD32Async(CUdeviceptr device, unsigned value, std::size_t count, CUstream stream);
+CUresult cuMemsetD2D8(CUdeviceptr device, std::size_t pitch, unsigned char value, std::size_t width, std::size_t height);
 CUresult cuModuleLoad(CUmodule* module, const char* path);
 CUresult cuModuleLoadData(CUmodule* module, const void* image);
+CUresult cuModuleLoadDataEx(CUmodule* module, const void* image, unsigned option_count, void* options, void** option_values);
 CUresult cuModuleLoadFatBinary(CUmodule* module, const void* fatbin);
 CUresult cuModuleGetFunction(CUfunction* function, CUmodule module, const char* name);
 enum CUfunction_attribute {
@@ -61,6 +76,8 @@ CUresult cuFuncGetAttribute(int* value, CUfunction_attribute attribute, CUfuncti
 CUresult cuOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, CUfunction function, int block_size, std::size_t dynamic_smem);
 CUresult cuModuleGetGlobal(CUdeviceptr* device, std::size_t* bytes, CUmodule module, const char* name);
 CUresult cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes);
+CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes);
+CUresult cuMemcpyDtoDAsync(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream);
 CUresult cuMemPrefetchAsync(CUdeviceptr device, std::size_t bytes, CUdevice destination, CUstream stream);
 CUresult cuLaunchKernel(CUfunction function,
                         unsigned grid_x, unsigned grid_y, unsigned grid_z,
@@ -71,6 +88,7 @@ CUresult cuModuleUnload(CUmodule module);
 CUresult cuStreamCreate(CUstream* stream, unsigned flags);
 CUresult cuStreamDestroy(CUstream stream);
 CUresult cuStreamSynchronize(CUstream stream);
+CUresult cuStreamQuery(CUstream stream);
 CUresult cuMemcpyHtoDAsync(CUdeviceptr device, const void* host, std::size_t bytes, CUstream stream);
 CUresult cuMemcpyDtoHAsync(void* host, CUdeviceptr device, std::size_t bytes, CUstream stream);
 CUresult cuEventCreate(CUevent* event, unsigned flags);
@@ -96,6 +114,7 @@ constexpr cudaError_t cudaErrorInvalidValue = 1;
 constexpr cudaError_t cudaErrorNotReady = 600;
 
 cudaError_t cudaMalloc(void** pointer, std::size_t bytes);
+cudaError_t cudaMallocPitch(void** pointer, std::size_t* pitch, std::size_t width, std::size_t height);
 cudaError_t cudaMallocManaged(void** pointer, std::size_t bytes, unsigned flags = 1);
 cudaError_t cudaFree(void* pointer);
 enum cudaMemoryType {
@@ -114,8 +133,11 @@ cudaError_t cudaPointerGetAttributes(cudaPointerAttributes* attributes, const vo
 cudaError_t cudaMallocHost(void** pointer, std::size_t bytes);
 cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags);
 cudaError_t cudaFreeHost(void* pointer);
+cudaError_t cudaHostGetDevicePointer(void** device, void* host, unsigned flags);
 cudaError_t cudaMemGetInfo(std::size_t* free_bytes, std::size_t* total_bytes);
 cudaError_t cudaMemcpy(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind);
+cudaError_t cudaMemcpy2D(void* dst, std::size_t dst_pitch, const void* src, std::size_t src_pitch,
+                         std::size_t width, std::size_t height, cudaMemcpyKind kind);
 cudaError_t cudaMemset(void* pointer, int value, std::size_t bytes);
 cudaError_t cudaDeviceSynchronize();
 cudaError_t cudaDeviceReset();
@@ -127,12 +149,16 @@ struct cudaFuncAttributes {
     int numRegs;
 };
 cudaError_t cudaFuncGetAttributes(cudaFuncAttributes* attributes, const void* function);
+cudaError_t cudaFuncSetAttribute(const void* function, int attribute, int value);
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int* num_blocks, const void* function, int block_size, std::size_t dynamic_smem);
 cudaError_t cudaOccupancyMaxPotentialBlockSize(int* min_grid_size, int* block_size, const void* function, std::size_t dynamic_smem, int block_size_limit);
 cudaError_t cudaGetDeviceCount(int* count);
 cudaError_t cudaSetDevice(int device);
 cudaError_t cudaGetDevice(int* device);
 cudaError_t cudaGetLastError();
+cudaError_t cudaPeekAtLastError();
+cudaError_t cudaDriverGetVersion(int* version);
+cudaError_t cudaRuntimeGetVersion(int* version);
 enum cudaDeviceAttr {
     cudaDevAttrMaxThreadsPerBlock = 1,
     cudaDevAttrWarpSize = 10,
@@ -152,9 +178,11 @@ cudaError_t cudaDeviceGetAttribute(int* value, cudaDeviceAttr attribute, int dev
 using cudaStream_t = void*;
 using cudaEvent_t = void*;
 cudaError_t cudaStreamCreate(cudaStream_t* stream);
+cudaError_t cudaStreamCreateWithFlags(cudaStream_t* stream, unsigned flags);
 cudaError_t cudaStreamDestroy(cudaStream_t stream);
 cudaError_t cudaStreamSynchronize(cudaStream_t stream);
 cudaError_t cudaMemcpyAsync(void* dst, const void* src, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream);
+cudaError_t cudaMemsetAsync(void* pointer, int value, std::size_t bytes, cudaStream_t stream);
 cudaError_t cudaEventCreate(cudaEvent_t* event);
 cudaError_t cudaEventRecord(cudaEvent_t event, cudaStream_t stream);
 cudaError_t cudaEventSynchronize(cudaEvent_t event);
