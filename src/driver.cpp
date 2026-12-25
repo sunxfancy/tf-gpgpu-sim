@@ -42,6 +42,9 @@ struct Function {
     Module* module = nullptr;
     std::string name;
     std::vector<Param> params;
+    unsigned block[3] = {1, 1, 1};
+    unsigned shared = 0;
+    std::vector<std::uint8_t> packed;
 };
 
 PtxMemory memory;
@@ -180,7 +183,14 @@ void store_surface() {
             stored->bytes[offset + byte] = static_cast<std::uint8_t>(item.second >> (8 * byte));
     }
 }
-std::unordered_set<void*> host_allocations;
+struct HostAlloc {
+    std::size_t bytes = 0;
+    unsigned flags = 0;
+    bool mapped = false;
+};
+std::unordered_map<void*, HostAlloc> host_allocations;
+std::unordered_map<CUdeviceptr, void*> mapped_host;
+std::unordered_map<unsigned long long, CUDA_RESOURCE_DESC> surfobjects;
 struct Managed {
     void* host = nullptr;
     CUdeviceptr device = 0;
@@ -719,8 +729,8 @@ CUresult cuPointerGetAttribute(void* data, int attribute, CUdeviceptr pointer) {
     bool device_pointer = allocations.count(pointer) != 0;
     void* host = managed == managed_by_device.end() ? nullptr : managed->second;
     if (!device_pointer && !host) {
-        for (void* candidate : host_allocations) {
-            if (candidate == reinterpret_cast<void*>(static_cast<std::uintptr_t>(pointer))) host = candidate;
+        for (const auto& candidate : host_allocations) {
+            if (candidate.first == reinterpret_cast<void*>(static_cast<std::uintptr_t>(pointer))) host = candidate.first;
         }
     }
     if (!device_pointer && !host) return CUDA_ERROR_INVALID_VALUE;
@@ -743,14 +753,61 @@ CUresult cuMemAllocHost(void** host, std::size_t bytes) {
     if (!host || !bytes) return CUDA_ERROR_INVALID_VALUE;
     void* pointer = std::malloc(bytes);
     if (!pointer) return CUDA_ERROR_INVALID_VALUE;
-    host_allocations.insert(pointer);
+    host_allocations[pointer] = HostAlloc{bytes, 0, false};
     *host = pointer;
     return CUDA_SUCCESS;
 }
 
+void map_host(void* host, std::size_t bytes) {
+    CUdeviceptr address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(host));
+    allocations[address] = bytes;
+    mapped_host[address] = host;
+    auto* source = static_cast<const std::uint8_t*>(host);
+    for (std::size_t i = 0; i < bytes; ++i) memory.global[address + i] = source[i];
+}
+
+void unmap_host(void* host) {
+    CUdeviceptr address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(host));
+    auto found = mapped_host.find(address);
+    if (found == mapped_host.end()) return;
+    auto alloc = host_allocations.find(host);
+    std::size_t bytes = alloc == host_allocations.end() ? 0 : alloc->second.bytes;
+    for (std::size_t i = 0; i < bytes; ++i) memory.global.erase(address + i);
+    allocations.erase(address);
+    mapped_host.erase(found);
+}
+
+void sync_mapped_to_device() {
+    for (const auto& item : mapped_host) {
+        auto alloc = host_allocations.find(item.second);
+        if (alloc == host_allocations.end()) continue;
+        auto* source = static_cast<const std::uint8_t*>(item.second);
+        for (std::size_t i = 0; i < alloc->second.bytes; ++i) memory.global[item.first + i] = source[i];
+    }
+}
+
+void sync_mapped_from_device() {
+    for (const auto& item : mapped_host) {
+        auto alloc = host_allocations.find(item.second);
+        if (alloc == host_allocations.end()) continue;
+        auto* dest = static_cast<std::uint8_t*>(item.second);
+        for (std::size_t i = 0; i < alloc->second.bytes; ++i) {
+            auto found = memory.global.find(item.first + i);
+            dest[i] = found == memory.global.end() ? 0 : found->second;
+        }
+    }
+}
+
 CUresult cuMemHostAlloc(void** host, std::size_t bytes, unsigned flags) {
     if (flags != 0 && flags != 1 && flags != 2 && flags != 4) return CUDA_ERROR_INVALID_VALUE;
-    return cuMemAllocHost(host, bytes);
+    CUresult allocated = cuMemAllocHost(host, bytes);
+    if (allocated != CUDA_SUCCESS) return allocated;
+    host_allocations[*host].flags = flags;
+    if (flags & 2) {
+        host_allocations[*host].mapped = true;
+        map_host(*host, bytes);
+    }
+    return CUDA_SUCCESS;
 }
 
 CUresult cuMemHostGetDevicePointer(CUdeviceptr* device, void* host, unsigned flags) {
@@ -762,7 +819,10 @@ CUresult cuMemHostGetDevicePointer(CUdeviceptr* device, void* host, unsigned fla
 
 CUresult cuMemFreeHost(void* host) {
     if (!host) return CUDA_SUCCESS;
-    if (!host_allocations.erase(host)) return CUDA_ERROR_INVALID_VALUE;
+    if (registered_host.count(host)) return CUDA_ERROR_INVALID_VALUE;
+    auto found = host_allocations.find(host);
+    if (found->second.mapped) unmap_host(host);
+    host_allocations.erase(found);
     std::free(host);
     return CUDA_SUCCESS;
 }
@@ -773,6 +833,11 @@ CUresult cuMemcpyHtoD(CUdeviceptr device, const void* host, std::size_t bytes) {
         require_range(device, bytes);
         auto* source = static_cast<const std::uint8_t*>(host);
         for (std::size_t i = 0; i < bytes; ++i) memory.global[device + i] = source[i];
+        auto mapped = mapped_host.find(device);
+        if (mapped != mapped_host.end()) {
+            auto* dest = static_cast<std::uint8_t*>(mapped->second);
+            for (std::size_t i = 0; i < bytes; ++i) dest[i] = source[i];
+        }
         return CUDA_SUCCESS;
     } catch (const std::exception& error) {
         return fail(error);
@@ -854,6 +919,19 @@ CUresult cuMemcpyDtoH(void* host, CUdeviceptr device, std::size_t bytes) {
     try {
         if (!host) return CUDA_ERROR_INVALID_VALUE;
         require_range(device, bytes);
+        for (const auto& mapped : mapped_host) {
+            auto alloc = host_allocations.find(mapped.second);
+            if (alloc == host_allocations.end() || device < mapped.first ||
+                device + bytes > mapped.first + alloc->second.bytes)
+                continue;
+            auto* source = static_cast<const std::uint8_t*>(mapped.second) + (device - mapped.first);
+            auto* dest = static_cast<std::uint8_t*>(host);
+            for (std::size_t i = 0; i < bytes; ++i) {
+                dest[i] = source[i];
+                memory.global[device + i] = source[i];
+            }
+            return CUDA_SUCCESS;
+        }
         auto* dest = static_cast<std::uint8_t*>(host);
         for (std::size_t i = 0; i < bytes; ++i) {
             auto found = memory.global.find(device + i);
@@ -1231,6 +1309,7 @@ CUresult cuLaunchKernel(CUfunction function,
             for (std::size_t i = 0; i < item.second.bytes; ++i)
                 memory.global[item.second.device + i] = source[i];
         }
+        sync_mapped_to_device();
         refresh_texture();
         refresh_surface();
         auto launch_config = device_config();
@@ -1246,6 +1325,7 @@ CUresult cuLaunchKernel(CUfunction function,
                 dest[i] = found_byte == memory.global.end() ? 0 : found_byte->second;
             }
         }
+        sync_mapped_from_device();
         return CUDA_SUCCESS;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
@@ -1471,8 +1551,9 @@ cudaError_t cudaMallocHost(void** pointer, std::size_t bytes) {
 }
 
 cudaError_t cudaHostAlloc(void** pointer, std::size_t bytes, unsigned flags) {
-    if (flags != 0) return remember(cudaErrorInvalidValue);
-    return cudaMallocHost(pointer, bytes);
+    if (flags != 0 && flags != 1 && flags != 2 && flags != 4) return remember(cudaErrorInvalidValue);
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuMemHostAlloc(pointer, bytes, flags) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 cudaError_t cudaFreeHost(void* pointer) {
@@ -2018,8 +2099,12 @@ cudaError_t cudaDeviceReset() {
     for (const auto& item : managed_by_host) std::free(item.second.host);
     managed_by_host.clear();
     managed_by_device.clear();
-    for (void* host : host_allocations) std::free(host);
+    for (auto& item : host_allocations) {
+        if (!registered_host.count(item.first)) std::free(item.first);
+    }
     host_allocations.clear();
+    mapped_host.clear();
+    surfobjects.clear();
     memory.global.clear();
     memory.texture.clear();
     memory.texture_bound = false;
@@ -2414,11 +2499,20 @@ CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUst
 CUresult cuMemHostRegister(void* host, std::size_t bytes, unsigned flags) {
     if (!host || !bytes || (flags != 0 && flags != 1 && flags != 2 && flags != 4)) return CUDA_ERROR_INVALID_VALUE;
     registered_host.insert(host);
+    if (flags & 2) {
+        host_allocations[host] = HostAlloc{bytes, flags, true};
+        map_host(host, bytes);
+    }
     return CUDA_SUCCESS;
 }
 
 CUresult cuMemHostUnregister(void* host) {
     if (!registered_host.erase(host)) return CUDA_ERROR_INVALID_VALUE;
+    auto found = host_allocations.find(host);
+    if (found != host_allocations.end() && found->second.mapped && found->second.flags) {
+        unmap_host(host);
+        host_allocations.erase(found);
+    }
     return CUDA_SUCCESS;
 }
 
@@ -2773,4 +2867,151 @@ CUresult cuTexRefGetBorderColor(float* color, CUtexref texref) {
     if (!color || !texrefs.count(texref)) return CUDA_ERROR_INVALID_VALUE;
     for (int i = 0; i < 4; ++i) color[i] = texattrs[texref].border[i];
     return CUDA_SUCCESS;
+}
+
+CUresult cuSurfObjectCreate(CUsurfObject* object, const CUDA_RESOURCE_DESC* resource) {
+    if (!object || !resource || resource->flags || resource->resType != CU_RESOURCE_TYPE_ARRAY ||
+        !arrays.count(resource->res.array.hArray) || !context_created)
+        return CUDA_ERROR_INVALID_VALUE;
+    surface_array = resource->res.array.hArray;
+    surface_bound = true;
+    CUsurfObject handle = next_handle++;
+    surfobjects[handle] = *resource;
+    *object = handle;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuSurfObjectDestroy(CUsurfObject object) {
+    if (!surfobjects.erase(object)) return CUDA_ERROR_INVALID_HANDLE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuSurfObjectGetResourceDesc(CUDA_RESOURCE_DESC* resource, CUsurfObject object) {
+    auto found = surfobjects.find(object);
+    if (!resource || found == surfobjects.end()) return CUDA_ERROR_INVALID_VALUE;
+    *resource = found->second;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuFuncSetBlockShape(CUfunction function, int x, int y, int z) {
+    auto found = functions.find(function);
+    if (found == functions.end() || x <= 0 || y <= 0 || z <= 0) return CUDA_ERROR_INVALID_VALUE;
+    found->second.block[0] = static_cast<unsigned>(x);
+    found->second.block[1] = static_cast<unsigned>(y);
+    found->second.block[2] = static_cast<unsigned>(z);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuFuncSetSharedSize(CUfunction function, unsigned bytes) {
+    auto found = functions.find(function);
+    if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
+    found->second.shared = bytes;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuParamSetSize(CUfunction function, unsigned bytes) {
+    auto found = functions.find(function);
+    if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
+    found->second.packed.assign(bytes, 0);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuParamSetv(CUfunction function, int offset, void* data, unsigned bytes) {
+    auto found = functions.find(function);
+    if (found == functions.end() || offset < 0 || !data) return CUDA_ERROR_INVALID_VALUE;
+    auto start = static_cast<std::size_t>(offset);
+    if (start + bytes < start || start + bytes > found->second.packed.size()) return CUDA_ERROR_INVALID_VALUE;
+    std::memcpy(found->second.packed.data() + start, data, bytes);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuParamSeti(CUfunction function, int offset, unsigned value) {
+    return cuParamSetv(function, offset, &value, sizeof(value));
+}
+
+CUresult cuParamSetf(CUfunction function, int offset, float value) {
+    return cuParamSetv(function, offset, &value, sizeof(value));
+}
+
+CUresult launch_packed(CUfunction function, unsigned grid_x, unsigned grid_y, unsigned grid_z, CUstream stream) {
+    auto found = functions.find(function);
+    if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
+    std::vector<std::uint64_t> values(found->second.params.size());
+    std::vector<void*> params(found->second.params.size());
+    std::size_t offset = 0;
+    for (std::size_t i = 0; i < found->second.params.size(); ++i) {
+        unsigned width = found->second.params[i].bytes ? found->second.params[i].bytes : 4;
+        offset = (offset + width - 1) / width * width;
+        if (offset + width > found->second.packed.size()) return CUDA_ERROR_INVALID_VALUE;
+        std::memcpy(&values[i], found->second.packed.data() + offset, width);
+        params[i] = &values[i];
+        offset += width;
+    }
+    return cuLaunchKernel(function, grid_x, grid_y, grid_z,
+                          found->second.block[0], found->second.block[1], found->second.block[2],
+                          found->second.shared, stream, params.empty() ? nullptr : params.data(), nullptr);
+}
+
+CUresult cuLaunch(CUfunction function) {
+    return launch_packed(function, 1, 1, 1, nullptr);
+}
+
+CUresult cuLaunchGrid(CUfunction function, int grid_x, int grid_y) {
+    if (grid_x <= 0 || grid_y <= 0) return CUDA_ERROR_INVALID_VALUE;
+    return launch_packed(function, static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), 1, nullptr);
+}
+
+CUresult cuLaunchGridAsync(CUfunction function, int grid_x, int grid_y, CUstream stream) {
+    if (!known_stream(stream) || grid_x <= 0 || grid_y <= 0) return CUDA_ERROR_INVALID_VALUE;
+    return launch_packed(function, static_cast<unsigned>(grid_x), static_cast<unsigned>(grid_y), 1, stream);
+}
+
+bool stream_value_ready(unsigned long long observed, unsigned long long value, unsigned flags) {
+    if (flags == 1) return observed == value;
+    if (flags == 2) return (observed & value) != 0;
+    if (flags == 3) return (~(observed | value)) != 0;
+    return static_cast<long long>(observed - value) >= 0;
+}
+
+CUresult write_stream_value(CUstream stream, CUdeviceptr address, unsigned long long value, unsigned bytes) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    try {
+        require_range(address, bytes);
+        for (unsigned i = 0; i < bytes; ++i)
+            memory.global[address + i] = static_cast<std::uint8_t>(value >> (8 * i));
+        return CUDA_SUCCESS;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
+CUresult wait_stream_value(CUstream stream, CUdeviceptr address, unsigned long long value, unsigned flags, unsigned bytes) {
+    if (!known_stream(stream) || flags > 3) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(address, bytes);
+        unsigned long long observed = 0;
+        for (unsigned i = 0; i < bytes; ++i) {
+            auto found = memory.global.find(address + i);
+            observed |= static_cast<unsigned long long>(found == memory.global.end() ? 0 : found->second) << (8 * i);
+        }
+        return stream_value_ready(observed, value, flags) ? CUDA_SUCCESS : CUDA_ERROR_NOT_READY;
+    } catch (const std::exception& error) {
+        return fail(error);
+    }
+}
+
+CUresult cuStreamWriteValue32(CUstream stream, CUdeviceptr address, unsigned value, unsigned) {
+    return write_stream_value(stream, address, value, 4);
+}
+
+CUresult cuStreamWriteValue64(CUstream stream, CUdeviceptr address, unsigned long long value, unsigned) {
+    return write_stream_value(stream, address, value, 8);
+}
+
+CUresult cuStreamWaitValue32(CUstream stream, CUdeviceptr address, unsigned value, unsigned flags) {
+    return wait_stream_value(stream, address, value, flags, 4);
+}
+
+CUresult cuStreamWaitValue64(CUstream stream, CUdeviceptr address, unsigned long long value, unsigned flags) {
+    return wait_stream_value(stream, address, value, flags, 8);
 }

@@ -215,6 +215,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Copy 2D regions among host memory, device memory, and arrays, register host memory, store texture reference attributes, and run stream callbacks.
 - Allocate 3D CUDA arrays, copy 3D regions, fill 16-bit pitched rows, and report pointer attributes and peer access.
 - Allocate mipmapped arrays, create texture objects from arrays and linear memory, and store texture border, anisotropy, and mipmap attributes.
+- Map host allocations into device memory, launch kernels through the classic parameter API, create surface objects, and write or wait on stream memory values.
 
 ### Added
 

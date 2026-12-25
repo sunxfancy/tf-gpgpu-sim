@@ -1015,6 +1015,89 @@ int main(int argc, char** argv) {
             return 1;
         }
         check(cuTexRefDestroy(mip_tex), "cuTexRefDestroy");
+        void* mapped_words = nullptr;
+        check(cuMemHostAlloc(&mapped_words, 16, 2), "cuMemHostAlloc");
+        auto* mapped_values = static_cast<std::uint32_t*>(mapped_words);
+        mapped_values[0] = 4;
+        mapped_values[1] = 6;
+        mapped_values[2] = 8;
+        mapped_values[3] = 10;
+        CUdeviceptr mapped_address = 0;
+        check(cuMemHostGetDevicePointer(&mapped_address, mapped_words, 0), "cuMemHostGetDevicePointer");
+        CUmodule add_module = nullptr;
+        CUfunction add_function = nullptr;
+        check(cuModuleLoad(&add_module, argv[1]), "cuModuleLoad");
+        check(cuModuleGetFunction(&add_function, add_module, "addone"), "cuModuleGetFunction");
+        std::uint32_t mapped_count = 4;
+        void* mapped_params[2] = {&mapped_address, &mapped_count};
+        check(cuLaunchKernel(add_function, 1, 1, 1, 4, 1, 1, 0, nullptr, mapped_params, nullptr), "cuLaunchKernel");
+        if (mapped_values[0] != 5 || mapped_values[1] != 7 || mapped_values[2] != 9 || mapped_values[3] != 11) {
+            std::cerr << "mapped host mismatch\n";
+            return 1;
+        }
+        check(cuFuncSetBlockShape(add_function, 4, 1, 1), "cuFuncSetBlockShape");
+        check(cuFuncSetSharedSize(add_function, 0), "cuFuncSetSharedSize");
+        check(cuParamSetSize(add_function, 16), "cuParamSetSize");
+        check(cuParamSetv(add_function, 0, &mapped_address, 8), "cuParamSetv");
+        check(cuParamSeti(add_function, 8, mapped_count), "cuParamSeti");
+        check(cuLaunchGrid(add_function, 1, 1), "cuLaunchGrid");
+        if (mapped_values[0] != 6 || mapped_values[3] != 12) {
+            std::cerr << "classic launch mismatch\n";
+            return 1;
+        }
+        check(cuMemFreeHost(mapped_words), "cuMemFreeHost");
+        check(cuModuleUnload(add_module), "cuModuleUnload");
+        CUDA_ARRAY_DESCRIPTOR surf_desc{};
+        surf_desc.Width = 2;
+        surf_desc.Height = 1;
+        surf_desc.Format = 3;
+        surf_desc.NumChannels = 1;
+        CUarray surf_object_array = nullptr;
+        check(cuArrayCreate(&surf_object_array, &surf_desc), "cuArrayCreate");
+        std::uint32_t surf_words[2] = {11, 13};
+        check(cuMemcpyHtoA(surf_object_array, 0, surf_words, sizeof(surf_words)), "cuMemcpyHtoA");
+        CUDA_RESOURCE_DESC surf_resource{};
+        surf_resource.resType = CU_RESOURCE_TYPE_ARRAY;
+        surf_resource.res.array.hArray = surf_object_array;
+        CUsurfObject surf_object = 0;
+        check(cuSurfObjectCreate(&surf_object, &surf_resource), "cuSurfObjectCreate");
+        CUDA_RESOURCE_DESC surf_resource_back{};
+        check(cuSurfObjectGetResourceDesc(&surf_resource_back, surf_object), "cuSurfObjectGetResourceDesc");
+        if (surf_resource_back.res.array.hArray != surf_object_array) {
+            std::cerr << "surface object mismatch\n";
+            return 1;
+        }
+        std::string surf_object_path = std::filesystem::path(argv[1]).parent_path().string() + "/surfbind.ptx";
+        CUmodule surf_object_module = nullptr;
+        CUfunction surf_object_function = nullptr;
+        check(cuModuleLoad(&surf_object_module, surf_object_path.c_str()), "cuModuleLoad");
+        check(cuModuleGetFunction(&surf_object_function, surf_object_module, "surfbind"), "cuModuleGetFunction");
+        void* surf_object_out = nullptr;
+        check(cudaMalloc(&surf_object_out, 4), "cudaMalloc");
+        auto surf_object_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(surf_object_out));
+        void* surf_object_params[1] = {&surf_object_address};
+        check(cuLaunchKernel(surf_object_function, 1, 1, 1, 1, 1, 1, 0, nullptr, surf_object_params, nullptr), "cuLaunchKernel");
+        std::uint32_t surf_object_value = 0;
+        check(cudaMemcpy(&surf_object_value, surf_object_out, sizeof(surf_object_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (surf_object_value != 14) {
+            std::cerr << "surface object launch mismatch\n";
+            return 1;
+        }
+        check(cudaFree(surf_object_out), "cudaFree");
+        check(cuModuleUnload(surf_object_module), "cuModuleUnload");
+        check(cuSurfObjectDestroy(surf_object), "cuSurfObjectDestroy");
+        check(cuArrayDestroy(surf_object_array), "cuArrayDestroy");
+        CUdeviceptr stream_word = 0;
+        check(cuMemAlloc(&stream_word, 4), "cuMemAlloc");
+        check(cuStreamWriteValue32(nullptr, stream_word, 7, 0), "cuStreamWriteValue32");
+        check(cuStreamWaitValue32(nullptr, stream_word, 7, 1), "cuStreamWaitValue32");
+        std::uint32_t stream_back = 0;
+        check(cuMemcpyDtoH(&stream_back, stream_word, 4), "cuMemcpyDtoH");
+        if (stream_back != 7) {
+            std::cerr << "stream value mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(stream_word), "cuMemFree");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
