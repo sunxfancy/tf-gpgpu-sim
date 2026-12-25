@@ -4088,3 +4088,170 @@ cudaError_t cudaSetValidDevices(int* devices, int count) {
     }
     return remember(cudaSuccess);
 }
+
+CUresult cuMemcpyHtoDAsync_v2(CUdeviceptr device, const void* host, std::size_t bytes, CUstream stream) {
+    return cuMemcpyHtoDAsync(device, host, bytes, stream);
+}
+CUresult cuMemcpyDtoHAsync_v2(void* host, CUdeviceptr device, std::size_t bytes, CUstream stream) {
+    return cuMemcpyDtoHAsync(host, device, bytes, stream);
+}
+CUresult cuMemcpyDtoDAsync_v2(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream) {
+    return cuMemcpyDtoDAsync(dst, src, bytes, stream);
+}
+CUresult cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D* copy, CUstream stream) {
+    return cuMemcpy2DAsync(copy, stream);
+}
+CUresult cuMemcpy3D_v2(const CUDA_MEMCPY3D* copy) { return cuMemcpy3D(copy); }
+CUresult cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D* copy, CUstream stream) { return cuMemcpy3DAsync(copy, stream); }
+CUresult cuMemcpy2DUnaligned_v2(const CUDA_MEMCPY2D* copy) { return cuMemcpy2DUnaligned(copy); }
+CUresult cuMemcpyHtoA_v2(CUarray array, std::size_t offset, const void* host, std::size_t bytes) {
+    return cuMemcpyHtoA(array, offset, host, bytes);
+}
+CUresult cuMemcpyAtoH_v2(void* host, CUarray array, std::size_t offset, std::size_t bytes) {
+    return cuMemcpyAtoH(host, array, offset, bytes);
+}
+CUresult cuMemcpyDtoA_v2(CUarray array, std::size_t offset, CUdeviceptr device, std::size_t bytes) {
+    return cuMemcpyDtoA(array, offset, device, bytes);
+}
+CUresult cuMemcpyAtoD_v2(CUdeviceptr device, CUarray array, std::size_t offset, std::size_t bytes) {
+    return cuMemcpyAtoD(device, array, offset, bytes);
+}
+CUresult cuMemcpyAtoA_v2(CUarray dst, std::size_t dst_offset, CUarray src, std::size_t src_offset, std::size_t bytes) {
+    return cuMemcpyAtoA(dst, dst_offset, src, src_offset, bytes);
+}
+CUresult cuMemcpyHtoAAsync_v2(CUarray array, std::size_t offset, const void* host, std::size_t bytes, CUstream stream) {
+    return cuMemcpyHtoAAsync(array, offset, host, bytes, stream);
+}
+CUresult cuMemcpyAtoHAsync_v2(void* host, CUarray array, std::size_t offset, std::size_t bytes, CUstream stream) {
+    return cuMemcpyAtoHAsync(host, array, offset, bytes, stream);
+}
+CUresult cuMemsetD16_v2(CUdeviceptr device, unsigned short value, std::size_t count) {
+    return cuMemsetD16(device, value, count);
+}
+CUresult cuMemsetD2D8_v2(CUdeviceptr device, std::size_t pitch, unsigned char value, std::size_t width, std::size_t height) {
+    return cuMemsetD2D8(device, pitch, value, width, height);
+}
+CUresult cuMemsetD2D16_v2(CUdeviceptr device, std::size_t pitch, unsigned short value, std::size_t width, std::size_t height) {
+    return cuMemsetD2D16(device, pitch, value, width, height);
+}
+CUresult cuMemsetD2D32_v2(CUdeviceptr device, std::size_t pitch, unsigned value, std::size_t width, std::size_t height) {
+    return cuMemsetD2D32(device, pitch, value, width, height);
+}
+CUresult cuTexRefSetAddress2D_v2(CUtexref texref, const CUDA_ARRAY_DESCRIPTOR* desc, CUdeviceptr address, std::size_t pitch) {
+    return cuTexRefSetAddress2D(texref, desc, address, pitch);
+}
+CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) { return cuMemcpy(dst, src, bytes); }
+CUresult cuMemcpyPeer_ptds(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context, std::size_t bytes) {
+    return cuMemcpyPeer(dst, dst_context, src, src_context, bytes);
+}
+CUresult cuMemcpyHtoD_v2_ptds(CUdeviceptr device, const void* host, std::size_t bytes) {
+    return cuMemcpyHtoD(device, host, bytes);
+}
+CUresult cuMemcpyDtoH_v2_ptds(void* host, CUdeviceptr device, std::size_t bytes) {
+    return cuMemcpyDtoH(host, device, bytes);
+}
+CUresult cuMemcpyDtoD_v2_ptds(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes) {
+    return cuMemcpyDtoD(dst, src, bytes);
+}
+CUresult cuMemcpy3D_v2_ptds(const CUDA_MEMCPY3D* copy) { return cuMemcpy3D(copy); }
+CUresult cuMemsetD8_v2_ptds(CUdeviceptr device, unsigned char value, unsigned count) {
+    return cuMemsetD8(device, value, count);
+}
+CUresult cuMemsetD16_v2_ptds(CUdeviceptr device, unsigned short value, unsigned count) {
+    return cuMemsetD16(device, value, count);
+}
+CUresult cuMemsetD32_v2_ptds(CUdeviceptr device, unsigned value, unsigned count) {
+    return cuMemsetD32(device, value, count);
+}
+CUresult cuMemsetD2D8_v2_ptds(CUdeviceptr device, unsigned pitch, unsigned char value, unsigned width, unsigned height) {
+    return cuMemsetD2D8(device, pitch, value, width, height);
+}
+CUresult cuMemsetD2D16_v2_ptds(CUdeviceptr device, unsigned pitch, unsigned short value, unsigned width, unsigned height) {
+    return cuMemsetD2D16(device, pitch, value, width, height);
+}
+CUresult cuMemsetD2D32_v2_ptds(CUdeviceptr device, unsigned pitch, unsigned value, unsigned width, unsigned height) {
+    return cuMemsetD2D32(device, pitch, value, width, height);
+}
+CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream) {
+    return cuMemcpyAsync(dst, src, bytes, stream);
+}
+CUresult cuMemcpyPeerAsync_ptsz(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context,
+                               std::size_t bytes, CUstream stream) {
+    return cuMemcpyPeerAsync(dst, dst_context, src, src_context, bytes, stream);
+}
+CUresult cuMemcpyHtoDAsync_v2_ptsz(CUdeviceptr device, const void* host, std::size_t bytes, CUstream stream) {
+    return cuMemcpyHtoDAsync(device, host, bytes, stream);
+}
+CUresult cuMemcpyDtoHAsync_v2_ptsz(void* host, CUdeviceptr device, std::size_t bytes, CUstream stream) {
+    return cuMemcpyDtoHAsync(host, device, bytes, stream);
+}
+CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes, CUstream stream) {
+    return cuMemcpyDtoDAsync(dst, src, bytes, stream);
+}
+CUresult cuMemcpy2DAsync_v2_ptsz(const CUDA_MEMCPY2D* copy, CUstream stream) {
+    return cuMemcpy2DAsync(copy, stream);
+}
+CUresult cuMemcpy3DAsync_v2_ptsz(const CUDA_MEMCPY3D* copy, CUstream stream) {
+    return cuMemcpy3DAsync(copy, stream);
+}
+CUresult cuMemcpyHtoAAsync_v2_ptsz(CUarray array, std::size_t offset, const void* host, std::size_t bytes, CUstream stream) {
+    return cuMemcpyHtoAAsync(array, offset, host, bytes, stream);
+}
+CUresult cuMemcpyAtoHAsync_v2_ptsz(void* host, CUarray array, std::size_t offset, std::size_t bytes, CUstream stream) {
+    return cuMemcpyAtoHAsync(host, array, offset, bytes, stream);
+}
+CUresult cuMemsetD8Async_ptsz(CUdeviceptr device, unsigned char value, std::size_t bytes, CUstream stream) {
+    return cuMemsetD8Async(device, value, bytes, stream);
+}
+CUresult cuMemsetD2D8Async_ptsz(CUdeviceptr device, std::size_t pitch, unsigned char value, std::size_t width,
+                               std::size_t height, CUstream stream) {
+    return cuMemsetD2D8Async(device, pitch, value, width, height, stream);
+}
+CUresult cuLaunchKernel_ptsz(CUfunction function,
+                             unsigned grid_x, unsigned grid_y, unsigned grid_z,
+                             unsigned block_x, unsigned block_y, unsigned block_z,
+                             unsigned shared_bytes, CUstream stream,
+                             void** params, void** extra) {
+    return cuLaunchKernel(function, grid_x, grid_y, grid_z, block_x, block_y, block_z, shared_bytes, stream, params, extra);
+}
+CUresult cuEventRecord_ptsz(CUevent event, CUstream stream) { return cuEventRecord(event, stream); }
+CUresult cuStreamWriteValue32_ptsz(CUstream stream, CUdeviceptr address, unsigned value, unsigned flags) {
+    return cuStreamWriteValue32(stream, address, value, flags);
+}
+CUresult cuStreamWaitValue32_ptsz(CUstream stream, CUdeviceptr address, unsigned value, unsigned flags) {
+    return cuStreamWaitValue32(stream, address, value, flags);
+}
+CUresult cuStreamBatchMemOp_ptsz(CUstream stream, unsigned count, CUstreamBatchMemOpParams* params, unsigned flags) {
+    return cuStreamBatchMemOp(stream, count, params, flags);
+}
+CUresult cuStreamGetPriority_ptsz(CUstream stream, int* priority) { return cuStreamGetPriority(stream, priority); }
+CUresult cuStreamGetFlags_ptsz(CUstream stream, unsigned* flags) { return cuStreamGetFlags(stream, flags); }
+CUresult cuStreamWaitEvent_ptsz(CUstream stream, CUevent event, unsigned flags) {
+    return cuStreamWaitEvent(stream, event, flags);
+}
+CUresult cuStreamAddCallback_ptsz(CUstream stream, CUstreamCallback callback, void* user, unsigned flags) {
+    return cuStreamAddCallback(stream, callback, user, flags);
+}
+CUresult cuStreamSynchronize_ptsz(CUstream stream) { return cuStreamSynchronize(stream); }
+CUresult cuStreamQuery_ptsz(CUstream stream) { return cuStreamQuery(stream); }
+CUresult cuStreamAttachMemAsync_ptsz(CUstream stream, CUdeviceptr pointer, std::size_t bytes, unsigned flags) {
+    return cuStreamAttachMemAsync(stream, pointer, bytes, flags);
+}
+CUresult cuGraphicsMapResources_ptsz(unsigned count, CUgraphicsResource* resources, CUstream stream) {
+    return cuGraphicsMapResources(count, resources, stream);
+}
+CUresult cuGraphicsUnmapResources_ptsz(unsigned count, CUgraphicsResource* resources, CUstream stream) {
+    return cuGraphicsUnmapResources(count, resources, stream);
+}
+CUresult cuMemPrefetchAsync_ptsz(CUdeviceptr device, std::size_t bytes, CUdevice destination, CUstream stream) {
+    return cuMemPrefetchAsync(device, bytes, destination, stream);
+}
+CUresult cuGraphicsSubResourceGetMappedArray(CUarray* array, CUgraphicsResource, unsigned, unsigned) {
+    if (array) *array = nullptr;
+    return CUDA_ERROR_INVALID_VALUE;
+}
+CUresult cuGraphicsResourceGetMappedMipmappedArray(CUmipmappedArray* array, CUgraphicsResource) {
+    if (array) *array = nullptr;
+    return CUDA_ERROR_INVALID_VALUE;
+}
+int __cudaSynchronizeThreads(void**, void*) { return 0; }
