@@ -19,6 +19,7 @@
 #include "ptx_support.hpp"
 #include "ptx_mma.hpp"
 #include "ptx_wmma.hpp"
+#include "ptx_wave.hpp"
 
 using namespace ptx;
 
@@ -496,6 +497,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned sms = 2;
     if (config && config->sms > 0) sms = static_cast<unsigned>(config->sms);
     if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
+    {
+        std::vector<WarpTrace> wave;
+        if (run_ptx_wave(program, params, memory, ntid_x, ntid_y, ntid_z, grid_x, grid_y, grid_z, wave)) {
+            for (const auto& item : expect) {
+                if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
+                    throw std::runtime_error("PTX result mismatch");
+            }
+            if (launch && launch->memory) launch->memory->global = std::move(memory);
+            return wave;
+        }
+    }
     symbol_address = &symbols;
     struct ClearSymbols {
         ~ClearSymbols() { symbol_address = nullptr; }
