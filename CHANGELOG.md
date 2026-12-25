@@ -213,6 +213,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Allocate CUDA arrays, copy array contents, and bind linear memory or an array as the texture sampled by a launched kernel.
 - Create driver arrays and texture references, bind a surface array, and write surface stores back to that array.
 - Copy 2D regions among host memory, device memory, and arrays, register host memory, store texture reference attributes, and run stream callbacks.
+- Allocate 3D CUDA arrays, copy 3D regions, fill 16-bit pitched rows, and report pointer attributes and peer access.
 
 ### Added
 

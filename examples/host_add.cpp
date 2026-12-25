@@ -858,6 +858,56 @@ int main(int argc, char** argv) {
             return 1;
         }
         check(cudaStreamDestroy(callback_stream), "cudaStreamDestroy");
+        CUDA_ARRAY3D_DESCRIPTOR volume{};
+        volume.Width = 2;
+        volume.Height = 2;
+        volume.Depth = 2;
+        volume.Format = 3;
+        volume.NumChannels = 1;
+        CUarray volume_array = nullptr;
+        check(cuArray3DCreate(&volume_array, &volume), "cuArray3DCreate");
+        std::uint32_t volume_words[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        CUDA_MEMCPY3D volume_copy{};
+        volume_copy.srcMemoryType = CU_MEMORYTYPE_HOST;
+        volume_copy.srcHost = volume_words;
+        volume_copy.srcPitch = 8;
+        volume_copy.srcHeight = 2;
+        volume_copy.dstMemoryType = CU_MEMORYTYPE_ARRAY;
+        volume_copy.dstArray = volume_array;
+        volume_copy.WidthInBytes = 8;
+        volume_copy.Height = 2;
+        volume_copy.Depth = 2;
+        check(cuMemcpy3D(&volume_copy), "cuMemcpy3D");
+        std::uint32_t volume_back[8] = {};
+        CUDA_MEMCPY3D volume_read = volume_copy;
+        volume_read.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+        volume_read.srcArray = volume_array;
+        volume_read.srcHost = nullptr;
+        volume_read.dstMemoryType = CU_MEMORYTYPE_HOST;
+        volume_read.dstHost = volume_back;
+        volume_read.dstArray = nullptr;
+        volume_read.dstPitch = 8;
+        volume_read.dstHeight = 2;
+        check(cuMemcpy3D(&volume_read), "cuMemcpy3D");
+        for (int i = 0; i < 8; ++i) {
+            if (volume_back[i] != volume_words[i]) {
+                std::cerr << "memcpy3d mismatch\n";
+                return 1;
+            }
+        }
+        CUDA_ARRAY3D_DESCRIPTOR volume_desc{};
+        check(cuArray3DGetDescriptor(&volume_desc, volume_array), "cuArray3DGetDescriptor");
+        if (volume_desc.Width != 2 || volume_desc.Height != 2 || volume_desc.Depth != 2) {
+            std::cerr << "array3d descriptor mismatch\n";
+            return 1;
+        }
+        check(cuArrayDestroy(volume_array), "cuArrayDestroy");
+        int can_peer = 1;
+        check(cuDeviceCanAccessPeer(&can_peer, 0, 0), "cuDeviceCanAccessPeer");
+        if (can_peer != 0) {
+            std::cerr << "peer access mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
