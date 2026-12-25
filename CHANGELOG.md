@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Convert floating-point values to integers with `cvt.rna`. The conversion rounds to the nearest integer and, on a tie, rounds away from zero. `examples/cvtrna.ptx` checks that 2.5 becomes 3 while `cvt.rni` writes 2.
 - Execute `prefetch.L1` and `prefetch.L2` when the address has no state space. The prefetch uses the same timing path as `prefetch.global` and does not change memory. `examples/prefetchsp.ptx` prefetches an address and then reads it.
 - Give each kernel `.param` a symbol address. `mov` and `cvta.param` can take the parameter name, and `isspacep.param` recognizes that address. `examples/paramsym.ptx` loads the parameter and checks the address.
 - Write `set` results as floating-point 1.0 or 0.0 when the destination type is `.f32` or `.f64`. `examples/setfdest.ptx` checks both destination types.
