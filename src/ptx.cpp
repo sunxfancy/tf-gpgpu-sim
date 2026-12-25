@@ -1374,6 +1374,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned cta_y = (cta / grid_x) % grid_y;
     unsigned cta_z = cta / (grid_x * grid_y);
     shared = shared_init;
+    std::vector<std::uint64_t> local_sp(threads, local_next);
     if (ptxplus_kernel) {
         std::uint64_t offset = 0;
         for (const auto& decl : param_decls) {
@@ -6276,6 +6277,158 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         barrier.pending = barrier.expected;
                     }
                 }
+            } else if (opcode.rfind("cp.async.bulk.tensor.", 0) == 0) {
+                const bool dims2 = opcode.find(".2d.") != std::string::npos;
+                const bool dims1 = opcode.find(".1d.") != std::string::npos;
+                if ((!dims1 && !dims2) || opcode.find(".mbarrier::complete_tx::bytes") == std::string::npos)
+                    throw std::runtime_error("unsupported PTX instruction " + opcode);
+                std::string destination, tensor_text, barrier_text;
+                next(destination);
+                next(tensor_text);
+                while (tensor_text.find(']') == std::string::npos) {
+                    std::string more;
+                    next(more);
+                    if (!tensor_text.empty() && tensor_text.back() != ',' && more.front() != ',') tensor_text += ",";
+                    tensor_text += more;
+                }
+                next(barrier_text);
+                if (!tensor_text.empty() && tensor_text.front() == '[') tensor_text.erase(tensor_text.begin());
+                if (!tensor_text.empty() && tensor_text.back() == ']') tensor_text.pop_back();
+                auto comma = tensor_text.find(',');
+                if (comma == std::string::npos) throw std::runtime_error("invalid tensor copy operand");
+                std::string map_text = tensor_text.substr(0, comma);
+                std::string coord_text = tensor_text.substr(comma + 1);
+                if (!coord_text.empty() && coord_text.front() == '{') coord_text.erase(coord_text.begin());
+                if (!coord_text.empty() && coord_text.back() == '}') coord_text.pop_back();
+                std::vector<std::string> coords;
+                std::string item;
+                for (char ch : coord_text) {
+                    if (ch == ',') {
+                        if (!item.empty()) coords.push_back(item);
+                        item.clear();
+                    } else if (ch != ' ') item.push_back(ch);
+                }
+                if (!item.empty()) coords.push_back(item);
+                if ((dims1 && coords.size() < 1) || (dims2 && coords.size() < 2))
+                    throw std::runtime_error("invalid tensor coordinates");
+                inst.kind = 'M';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto map = operand(state[tid], map_text, tid, threads);
+                    auto global = load_bytes(memory, map, 8, false, "PTX load from uninitialized address");
+                    auto dim0 = static_cast<std::uint32_t>(load_bytes(memory, map + 8, 4, false, "PTX load from uninitialized address"));
+                    auto dim1 = static_cast<std::uint32_t>(load_bytes(memory, map + 12, 4, false, "PTX load from uninitialized address"));
+                    auto elem = static_cast<std::uint32_t>(load_bytes(memory, map + 16, 4, false, "PTX load from uninitialized address"));
+                    auto pitch = static_cast<std::uint32_t>(load_bytes(memory, map + 20, 4, false, "PTX load from uninitialized address"));
+                    auto box0 = static_cast<std::uint32_t>(load_bytes(memory, map + 24, 4, false, "PTX load from uninitialized address"));
+                    auto box1 = dims2 ? static_cast<std::uint32_t>(load_bytes(memory, map + 28, 4, false, "PTX load from uninitialized address")) : 1u;
+                    if (!elem || !box0 || !box1 || !dim0) throw std::runtime_error("invalid tensor map");
+                    if (!pitch) pitch = dim0 * elem;
+                    auto coord0 = static_cast<std::int32_t>(operand(state[tid], coords[0], tid, threads));
+                    auto coord1 = dims2 ? static_cast<std::int32_t>(operand(state[tid], coords[1], tid, threads)) : 0;
+                    auto shared_address = address_value(tid, destination);
+                    std::uint32_t copied = 0;
+                    for (std::uint32_t row = 0; row < box1; ++row) {
+                        for (std::uint32_t col = 0; col < box0; ++col) {
+                            std::int32_t x = coord0 + static_cast<std::int32_t>(col);
+                            std::int32_t y = coord1 + static_cast<std::int32_t>(row);
+                            std::uint64_t value = 0;
+                            if (x >= 0 && y >= 0 && static_cast<std::uint32_t>(x) < dim0 &&
+                                (!dims2 || static_cast<std::uint32_t>(y) < dim1)) {
+                                auto source = global + static_cast<std::uint64_t>(y) * pitch + static_cast<std::uint64_t>(x) * elem;
+                                value = load_bytes(memory, source, elem, false, "PTX load from uninitialized address");
+                            }
+                            store_bytes(shared, shared_address + copied, value, elem);
+                            copied += elem;
+                        }
+                    }
+                    auto barrier_address = address_value(tid, barrier_text);
+                    auto found = barriers.find(barrier_address);
+                    if (found == barriers.end() || !found->second.valid)
+                        throw std::runtime_error("mbarrier is not initialized");
+                    auto& barrier = found->second;
+                    barrier.tx -= static_cast<std::int32_t>(copied);
+                    if (barrier.pending == 0 && barrier.tx == 0) {
+                        barrier.phase += 1;
+                        barrier.pending = barrier.expected;
+                    }
+                    inst.width = copied;
+                    inst.addresses.push_back(global);
+                }
+            } else if (opcode.rfind("tensormap.replace.", 0) == 0) {
+                std::string map_text, value_text;
+                next(map_text);
+                next(value_text);
+                std::uint64_t field = 0;
+                unsigned width = 8;
+                if (opcode.find(".global_address.") != std::string::npos) field = 0;
+                else if (opcode.find(".rank.") != std::string::npos) { field = 32; width = 4; }
+                else if (opcode.find(".box_dim.") != std::string::npos) { field = 24; width = 4; }
+                else if (opcode.find(".global_dim.") != std::string::npos) { field = 8; width = 4; }
+                else if (opcode.find(".element_stride.") != std::string::npos) { field = 36; width = 4; }
+                else throw std::runtime_error("unsupported PTX instruction " + opcode);
+                if (opcode.find(".global_dim.") != std::string::npos || opcode.find(".box_dim.") != std::string::npos ||
+                    opcode.find(".element_stride.") != std::string::npos) {
+                    auto ordinal = opcode.find(".global_dim.") != std::string::npos ? opcode.find(".global_dim.") + 12 :
+                                   opcode.find(".box_dim.") != std::string::npos ? opcode.find(".box_dim.") + 9 :
+                                   opcode.find(".element_stride.") + 16;
+                    if (ordinal < opcode.size() && opcode[ordinal] == '1') field += 4;
+                }
+                inst.kind = 'M';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto map = map_text.size() >= 2 && map_text.front() == '[' ? address_value(tid, map_text)
+                                                                              : operand(state[tid], map_text, tid, threads);
+                    auto value = operand(state[tid], value_text, tid, threads);
+                    store_bytes(memory, map + field, value, width);
+                    inst.addresses.push_back(map + field);
+                }
+            } else if (opcode.rfind("tensormap.cp_fenceproxy.", 0) == 0) {
+                std::string extra;
+                while (in >> extra) {}
+                inst.kind = 'A';
+            } else if (opcode.rfind("clusterlaunchcontrol.try_cancel.", 0) == 0) {
+                std::string destination, barrier_text;
+                next(destination);
+                next(barrier_text);
+                inst.kind = 'S';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    auto address = address_value(tid, destination);
+                    store_bytes(shared, address, 0, 8);
+                    store_bytes(shared, address + 8, 0, 8);
+                }
+            } else if (opcode.rfind("clusterlaunchcontrol.query_cancel.", 0) == 0) {
+                std::string dest, source;
+                next(dest);
+                next(source);
+                inst.kind = 'S';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    state[tid].reg[dest] = 0;
+                }
+                inst.dest = {reg_id(dest)};
+            } else if (opcode.rfind("alloca.", 0) == 0 || opcode.rfind("stacksave.", 0) == 0 ||
+                       opcode.rfind("stackrestore.", 0) == 0) {
+                std::string dest, size_text;
+                next(dest);
+                if (opcode.rfind("alloca.", 0) == 0) next(size_text);
+                inst.kind = 'A';
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    if (opcode.rfind("alloca.", 0) == 0) {
+                        auto size = operand(state[tid], size_text, tid, threads);
+                        local_sp[tid] = (local_sp[tid] + 15) / 16 * 16;
+                        state[tid].reg[dest] = local_sp[tid];
+                        local_sp[tid] += size ? size : 1;
+                        if (local_sp[tid] > local_next) local_next = local_sp[tid];
+                    } else if (opcode.rfind("stacksave.", 0) == 0) {
+                        state[tid].reg[dest] = local_sp[tid];
+                    } else {
+                        local_sp[tid] = operand(state[tid], dest, tid, threads);
+                    }
+                }
+                if (opcode.rfind("stackrestore.", 0) != 0) inst.dest = {reg_id(dest)};
             } else if (opcode.rfind("cp.async.bulk", 0) == 0) {
                 if (opcode.find(".prefetch.") != std::string::npos) {
                     std::string extra;
