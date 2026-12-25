@@ -225,6 +225,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute `red.async`, `st.bulk`, 3D tensor copies, and surface arrays, compare packed f16 pairs with `set.f16x2`, and expose export tables, memcpy v2 aliases, and `cudaSetValidDevices`.
 - Execute `wgmma.mma_async` for f16 and bf16 warpgroup tiles, reduce a shared tile into global memory, and add peer 3D copies plus texture-reference binding.
 - Allocate tensor memory, load and store 32-bit tensor-memory lanes, convert between fp8 and f16, and report occupancy with flags.
+- Execute WMMA `m8n8k32` sub-byte tiles, 4D and 5D tensor copies, array texture fetches written as `tex.a.2d`, floating-point texture queries, saturating `dp4a`, and `lop3` with a boolean operator.
 
 ### Added
 
