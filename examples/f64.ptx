@@ -1,0 +1,18 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xc00 0x4010000000000000
+
+.visible .entry add_double()
+{
+    .reg .f64 %fd<4>;
+    .reg .u64 %rd<2>;
+    mov.f64 %fd1, 1.5;
+    mov.f64 %fd2, 2.5;
+    add.f64 %fd3, %fd1, %fd2;
+    mov.u64 %rd1, 0xc00;
+    st.global.f64 [%rd1], %fd3;
+    exit;
+}

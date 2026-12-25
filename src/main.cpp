@@ -1,56 +1,287 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026 Xiaofan Sun
+#include "cache.hpp"
+#include "constant.hpp"
+#include "dram.hpp"
 #include "graph.hpp"
+#include "l2.hpp"
 #include "model.hpp"
+#include "ptx.hpp"
+#include "shared.hpp"
+#include "texture.hpp"
 #include "trace.hpp"
 #include <algorithm>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
-int simulate(const char* path, bool verify) {
-    const auto trace = load_warps(path);
+void dump_trace(const std::vector<WarpTrace>& warps) {
+    size_t total = 0;
+    for (const auto& warp : warps) total += warp.insts.size();
+    std::cout << "warps=" << warps.size() << " insts=" << total << '\n';
+    for (size_t i = 0; i < warps.size(); ++i) {
+        const auto& warp = warps[i];
+        std::cout << "warp=" << i << " block=" << warp.block_x << ',' << warp.block_y << ','
+                  << warp.block_z << " id=" << warp.warp << " order=";
+        for (const auto& inst : warp.insts) std::cout << inst.kind;
+        std::cout << '\n';
+        if (warp.insts.empty() || !warp.insts.front().grouped) continue;
+        for (const auto& inst : warp.insts) {
+            std::cout << "  pc=" << std::hex << inst.pc << " mask=" << inst.mask << std::dec
+                      << " op=" << inst.opcode << " width=" << inst.width << " addr=";
+            for (size_t a = 0; a < inst.addresses.size(); ++a) {
+                if (a) std::cout << ',';
+                std::cout << std::hex << inst.addresses[a] << std::dec;
+            }
+            std::cout << '\n';
+        }
+    }
+}
+
+int register_ready(const Instruction& inst, const std::unordered_map<unsigned, int>& board) {
+    int ready = 0;
+    auto consider = [&](unsigned reg) {
+        auto it = board.find(reg);
+        if (it != board.end()) ready = std::max(ready, it->second);
+    };
+    for (unsigned reg : inst.src) consider(reg);
+    for (unsigned reg : inst.dest) consider(reg);
+    return ready;
+}
+
+int instruction_energy(char kind) {
+    if (kind == 'A' || kind == 'B') return 1;
+    if (kind == 'S') return 4;
+    if (kind == 'C') return 3;
+    if (kind == 'T') return 5;
+    if (kind == 'M') return 8;
+    throw std::runtime_error("invalid instruction kind");
+}
+
+int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,
+                   const TexCache& texture, const L2Cache& l2, const Dram& dram) {
+    if (inst.kind == 'S') return shared_latency(inst);
+    if (inst.kind == 'B') return 1;
+    if (inst.kind == 'C') return constant.latency(inst, dram);
+    if (inst.kind == 'T') return texture.latency(inst, dram);
+    return cache.latency(inst, l2, dram);
+}
+
+struct Cta {
+    unsigned x = 0, y = 0, z = 0;
+    std::vector<int> warps;
+};
+
+std::vector<Cta> group_ctas(const std::vector<WarpTrace>& warps) {
+    std::vector<Cta> ctas;
+    for (int i = 0; i < static_cast<int>(warps.size()); ++i) {
+        const auto& warp = warps[i];
+        auto found = std::find_if(ctas.begin(), ctas.end(), [&](const Cta& cta) {
+            return cta.x == warp.block_x && cta.y == warp.block_y && cta.z == warp.block_z;
+        });
+        if (found == ctas.end()) {
+            ctas.push_back({warp.block_x, warp.block_y, warp.block_z, {i}});
+        } else {
+            found->warps.push_back(i);
+        }
+    }
+    return ctas;
+}
+
+bool same_cta(const WarpTrace& left, const WarpTrace& right) {
+    return left.block_x == right.block_x && left.block_y == right.block_y &&
+           left.block_z == right.block_z;
+}
+
+bool waiting_at_barrier(const WarpTrace& warp, int pc) {
+    return static_cast<size_t>(pc) < warp.insts.size() && warp.insts[pc].kind == 'B';
+}
+
+bool barrier_released(const std::vector<WarpTrace>& warps, const std::vector<int>& pc, int warp) {
+    if (!waiting_at_barrier(warps[warp], pc[warp])) return true;
+    unsigned id = warps[warp].insts[pc[warp]].barrier;
+    for (size_t other = 0; other < warps.size(); ++other) {
+        if (!same_cta(warps[warp], warps[other])) continue;
+        if (static_cast<size_t>(pc[other]) >= warps[other].insts.size()) continue;
+        if (!waiting_at_barrier(warps[other], pc[other]) ||
+            warps[other].insts[pc[other]].barrier != id)
+            return false;
+    }
+    return true;
+}
+
+int simulate(const char* path, bool verify, bool dump) {
+    const auto warps = std::filesystem::path(path).extension() == ".ptx" ? run_ptx(path) : load_trace(path);
+    const auto trace = warp_kinds(warps);
+    if (dump) dump_trace(warps);
     size_t total = 0;
     for (const auto& warp : trace) total += warp.size();
     const int n = static_cast<int>(trace.size());
     CycleGraph graph(n);
-    std::vector<int> pc(n), ready(n), opcode(n);
-    int cycle = 0, free = 0;
+    std::vector<int> pc(n), ready(n), opcode(n), done(n), mem_latency(n, 3), sm(n, 0), free(n, 0);
+    std::vector<std::unordered_map<unsigned, int>> board(n);
+    const bool grouped = !warps.empty() && !warps.front().insts.empty() && warps.front().insts.front().grouped;
+    // Grouped traces and PTX use two SMs. Each SM holds one CTA, its own L1,
+    // and its own memory slot. Plain traces keep one shared slot on SM 0.
+    constexpr int kSms = 2;
+    constexpr int kCtasPerSm = 1;
+    const int sms = grouped ? kSms : 1;
+    std::vector<L1Cache> caches(sms);
+    std::vector<ConstCache> constants(sms);
+    std::vector<TexCache> textures(sms);
+    L2Cache l2;
+    Dram dram;
+    std::vector<int> warp_sm(n, grouped ? -1 : 0);
+    std::vector<int> last_issued(sms, -1);
+    std::vector<int> occupied(sms, 0);
+    std::vector<int> slot(sms, 0);
+    std::vector<std::vector<int>> mshr(sms);
+    constexpr int kMshr = 4;
+    auto ctas = group_ctas(warps);
+    std::vector<char> admitted(ctas.size(), grouped ? 0 : 1);
+    std::vector<char> finished(ctas.size(), 0);
+    int cycle = 0;
     size_t issued = 0;
+    int energy = 0;
+    auto admit = [&]() {
+        if (!grouped) return;
+        for (size_t c = 0; c < ctas.size(); ++c) {
+            if (admitted[c] || finished[c]) continue;
+            int chosen = -1;
+            for (int s = 0; s < sms; ++s) {
+                if (occupied[s] >= kCtasPerSm) continue;
+                if (chosen < 0 || occupied[s] < occupied[chosen]) chosen = s;
+            }
+            if (chosen < 0) break;
+            admitted[c] = 1;
+            occupied[chosen] += 1;
+            for (int warp : ctas[c].warps) warp_sm[warp] = chosen;
+        }
+    };
     while (issued < total) {
+        if (grouped) {
+            for (size_t c = 0; c < ctas.size(); ++c) {
+                if (!admitted[c] || finished[c]) continue;
+                bool complete = true;
+                for (int warp : ctas[c].warps) {
+                    if (static_cast<size_t>(pc[warp]) < warps[warp].insts.size() || cycle < done[warp])
+                        complete = false;
+                }
+                if (!complete) continue;
+                finished[c] = 1;
+                occupied[warp_sm[ctas[c].warps.front()]] -= 1;
+            }
+        }
+        admit();
+        for (int s = 0; s < sms; ++s) {
+            auto& pending = mshr[s];
+            pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                         [&](int done_cycle) { return done_cycle <= cycle; }),
+                          pending.end());
+        }
         for (int i = 0; i < n; ++i) {
             opcode[i] = 0;
-            if (static_cast<size_t>(pc[i]) < trace[i].size())
-                opcode[i] = trace[i][pc[i]] == 'A' ? 1 : 2;
+            sm[i] = warp_sm[i] < 0 ? 0 : warp_sm[i];
+            free[i] = 0;
+            if (warp_sm[i] < 0) continue;
+            free[i] = slot[sm[i]];
+            if (static_cast<size_t>(pc[i]) >= warps[i].insts.size()) continue;
+            const auto& inst = warps[i].insts[pc[i]];
+            opcode[i] = opcode_from_kind(inst.kind);
+            // A warp stays at bar.sync until every unfinished warp in its CTA
+            // has reached the same barrier.
+            if (!barrier_released(warps, pc, i)) opcode[i] = 0;
+            // Grouped traces stall on register dependencies. Plain traces keep
+            // the previous rule that a warp waits for its last instruction.
+            if (inst.grouped) ready[i] = register_ready(inst, board[i]);
+            mem_latency[i] = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
         }
-        auto step = graph.run(cycle, opcode, ready, free);
+        // Each SM issues at most one ready warp per cycle, round-robin.
+        // Plain traces keep the earlier rule that every ready warp may issue.
+        if (grouped) {
+            std::vector<int> chosen(sms, -1);
+            for (int s = 0; s < sms; ++s) {
+                for (int step = 1; step <= n; ++step) {
+                    int i = (last_issued[s] + step) % n;
+                    if (warp_sm[i] != s || !opcode[i] || cycle < ready[i]) continue;
+                    if (opcode[i] == 2 && cycle < free[i]) continue;
+                    if (opcode[i] == 2 && caches[s].miss(warps[i].insts[pc[i]]) &&
+                        static_cast<int>(mshr[s].size()) >= kMshr)
+                        continue;
+                    chosen[s] = i;
+                    break;
+                }
+                if (chosen[s] >= 0) last_issued[s] = chosen[s];
+            }
+            for (int i = 0; i < n; ++i) {
+                bool keep = false;
+                for (int pick : chosen) keep = keep || pick == i;
+                if (!keep) opcode[i] = 0;
+            }
+        }
+        auto step = graph.run(cycle, opcode, ready, free, mem_latency, sm);
         if (verify) {
-            auto expected = scalar_step(cycle, opcode, ready, free);
+            auto expected = scalar_step(cycle, opcode, ready, free, mem_latency, sm);
             if (step.ready != expected.ready || step.issued != expected.issued ||
                 step.memory_free != expected.memory_free)
                 throw std::runtime_error("Graph mismatch at cycle " + std::to_string(cycle));
         }
+        std::vector<char> missed(n, 0);
         for (int i = 0; i < n; ++i) {
-            pc[i] += step.issued[i];
-            issued += step.issued[i];
+            if (!step.issued[i]) continue;
+            const auto& inst = warps[i].insts[pc[i]];
+            int latency = memory_latency(inst, caches[sm[i]], constants[sm[i]], textures[sm[i]], l2, dram);
+            done[i] = std::max(done[i], cycle + latency);
+            missed[i] = grouped && caches[sm[i]].miss(inst);
+            caches[sm[i]].install(inst, l2, dram);
+            constants[sm[i]].install(inst, dram);
+            textures[sm[i]].install(inst, dram);
+            if (inst.grouped)
+                for (unsigned reg : inst.dest) board[i][reg] = cycle + latency;
+            pc[i] += 1;
+            issued += 1;
+            energy += instruction_energy(inst.kind);
+            // A miss keeps its MSHR until the full latency completes, but the
+            // issue port is free on the next cycle so another miss can start.
+            if (missed[i]) {
+                mshr[sm[i]].push_back(cycle + latency);
+                slot[sm[i]] = cycle + 1;
+            }
         }
-        ready = std::move(step.ready);
-        free = step.memory_free;
+        if (!grouped) ready = step.ready;
+        for (int i = 0; i < n; ++i)
+            if (warp_sm[i] >= 0 && !missed[i]) slot[warp_sm[i]] = step.memory_free[i];
         ++cycle;
+        if (cycle > 10000000) throw std::runtime_error("simulation exceeded cycle limit");
     }
-    std::cout << "cycles=" << *std::max_element(ready.begin(), ready.end())
-              << " issued=" << issued << " warps=" << n << '\n';
+    const auto& finish = (!warps.empty() && !warps.front().insts.empty() &&
+                          warps.front().insts.front().grouped) ? done : ready;
+    std::cout << "cycles=" << *std::max_element(finish.begin(), finish.end())
+              << " issued=" << issued << " warps=" << n << " energy=" << energy << '\n';
     return 0;
 }
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3 || (argc == 3 && std::string(argv[2]) != "--verify")) {
-        std::cerr << "Usage: gpusim TRACE [--verify]\n";
+    if (argc < 2) {
+        std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
         return 2;
     }
-    try { return simulate(argv[1], argc == 3); }
+    bool verify = false, dump = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        if (flag == "--verify") verify = true;
+        else if (flag == "--dump") dump = true;
+        else {
+            std::cerr << "Usage: gpusim TRACE [--verify] [--dump]\n";
+            return 2;
+        }
+    }
+    try { return simulate(argv[1], verify, dump); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

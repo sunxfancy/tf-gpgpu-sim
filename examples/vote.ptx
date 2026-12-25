@@ -1,0 +1,27 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.expect 0x500 1
+// gpusim.expect 0x504 1
+// gpusim.expect 0x508 0
+
+.visible .entry warp_vote()
+{
+    .reg .pred %p<4>;
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, %tid.x;
+    setp.lt.u32 %p1, %r1, 1;
+    vote.ballot.b32 %r2, %p1;
+    vote.any.pred %p2, %p1;
+    vote.all.pred %p3, %p1;
+    mov.u64 %rd1, 0x500;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0x504;
+    st.global.u32 [%rd1], %p2;
+    mov.u64 %rd1, 0x508;
+    st.global.u32 [%rd1], %p3;
+    exit;
+}

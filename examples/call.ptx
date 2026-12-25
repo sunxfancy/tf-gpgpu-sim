@@ -1,0 +1,23 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xa00 6
+
+.func bump()
+{
+    add.u32 %r2, %r2, 1;
+    ret;
+}
+
+.visible .entry call_bump()
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r2, 5;
+    call bump;
+    mov.u64 %rd1, 0xa00;
+    st.global.u32 [%rd1], %r2;
+    exit;
+}

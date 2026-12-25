@@ -8,7 +8,7 @@
 
 | 模块 | 当前职责 |
 |---|---|
-| [trace.cpp](../src/trace.cpp) | 统一读取 `.trace` 与 `.traceg`，每个 warp 输出一条按动态顺序排列的 A/M 指令序列。[traceg.cpp](../src/traceg.cpp) 继续解析分组文本。 |
+| [trace.cpp](../src/trace.cpp) | 统一读取 `.trace` 与 `.traceg`。分组记录保留 PC、掩码、寄存器、访存宽度和展开后的逐 lane 地址；时序仍使用由这些记录投影出的 A/M 序列。[traceg.cpp](../src/traceg.cpp) 继续解析分组文本。 |
 | [model.cpp](../src/model.cpp) | 保存周期规则的标量实现。`--verify` 用它对照计算图的逐周期输出。 |
 | [graph.cpp](../src/graph.cpp) | 通过 TensorFlow C ABI 在 C++ 中为给定 warp 数创建计算图和 session，每个周期复用同一张图。 |
 | [main.cpp](../src/main.cpp) | 解析参数，维护各 warp 的指令游标、当前周期与完成条件，并打印结果。 |
@@ -20,18 +20,27 @@
 1. 所有就绪的计算指令可同时发射，其 warp 在下一周期就绪。
 2. 就绪的访存请求按文件中的 warp 出现顺序仲裁。图对候选号取最小值；若槽在本周期可用，获准 warp 和槽均在三个周期后再次就绪。
 3. 图输出发射掩码、新的就绪周期和访存槽释放周期。C++ 只推进成功发射的 warp 游标。完成周期包含最后一条指令的延迟。
+4. `.traceg` 使用寄存器记分牌：源寄存器或目的寄存器仍被未完成指令占用时，该 warp 本周期不能发射。没有寄存器依赖的后续指令可以在前一条访存完成前发射。`.trace` 没有寄存器字段，仍按上一条指令完成后再发射。
+5. `.traceg` 访存按 128 字节线合并。同一条线只算一次事务。
+6. 合并后的线进入 4 路全相联写回 L1。命中每条线 3 周期。存储把该线标为脏。逐出脏线时再按 L2 和 DRAM 的代价写回。未命中先查两个 SM 共享的 8 路全相联写回 L2。L2 逐出脏线时再写回 DRAM。去程 4 周期，L2 命中 8 周期，回程 4 周期。L2 未命中再访问 4 个 DRAM bank：已打开的行 10 周期，需要打开新行 30 周期。没有地址的 `.trace` 访存仍占用 3 个周期。
+7. 共享内存按 32 个 bank、每字 4 字节计。延迟等于同一 bank 上不同地址的最大个数，至少 1 周期。同一地址的多个线程按广播计一次。共享访存不占用全局访存槽。
+8. `bar.sync` 让 warp 等到同一 CTA 中尚未结束的 warp 都到达同一屏障后再继续。屏障本身占 1 周期。
+9. 常量加载进入每个 SM 自己的常量缓存：4 路全相联，每线 64 字节。命中 2 周期。未命中支付去程 4 周期、DRAM 行延迟和回程 4 周期。常量加载不占用全局访存槽。
+10. 每条已发射指令计入活动能量：计算和屏障 1，共享访存 4，常量访存 3，全局或局部访存 8。结果行打印 `energy`。
+11. 每个 SM 有 4 个 MSHR。未命中占用一个 MSHR 直到完整延迟结束，但访存端口下一周期即可再接收请求。MSHR 用尽时，新的未命中不能发射。
+12. 分组 trace 和 PTX 使用两个 SM。每个 SM 每个周期按轮询选择一个已就绪的 warp 发射，并各自保有 L1 和访存槽。每个 SM 同时只接纳一个 CTA；多出来的 CTA 等到有 SM 空出后再进入。普通 `.trace` 仍允许所有就绪 warp 在同一周期发射，并共用一个访存槽。
 
-例如，若两个 warp 在周期 0 请求访存，首个 warp 占用槽至周期 3，第二个 warp 可以在周期 3 当即发射。模型把所有 CTA 的 warp 同时视为常驻；CTA 坐标与 warp 编号用于读取分组，不决定实际 SM 放置。
+例如，若同一 SM 上两个 warp 在周期 0 请求访存，首个 warp 占用该 SM 的槽。不同 SM 可以在同一周期各自发射一条访存。
 
 ## Trace 兼容范围
 
-简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别；地址、寄存器等字段在读入后丢弃。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
+简单文本输入用 A/M 表示计算与访存。扩展名为 `.traceg` 时，读取单个已解压的 kernel，接受 tracer version 3–5。读取器处理可选源码行号、PC、活跃掩码、寄存器、SASS 助记符和访存字段，按掩码读取逐地址、基址加步长或基址加差值编码。仅访存宽度是否为零决定时序类别。地址、寄存器、PC 和掩码会保留，供记分牌、合并访存、L1、DRAM 和 `--dump` 使用。扩展名为 `.ptx` 时，先执行文档中列出的 PTX 子集，再把动态指令送进同一套时序模型。当前支持 `mov.u32`、`mov.u64`、`mov.f32`、`cvt.f32.u32`、`cvt.u32.f32`、`cvta.to.global.u64`、`ld.param.u32`、`ld.param.u64`、`mul.wide.u32`、`mul.lo.u32`、`add.u64`、`add.u32`、`sub.u64`、`sub.u32`、`add.f32`、`sub.f32`、`mul.f32`、`div.f32`、`min.f32`、`max.f32`、`abs.f32`、`mad.f32`、`mad.lo.u32`、`min.u32`、`max.u32`、`rem.u32`、`abs.s32`、`and.b32`、`xor.b32`、`shl.b32`、`shr.u32`、`setp.ge.u32`、`setp.lt.u32`、`setp.eq.u32`、`setp.ge.f32`、`setp.lt.f32`、`setp.eq.f32`、`bra`、`ld.global.u32`、`ld.global.f32`、`ld.global.u64`、`ld.global.f64`、`st.global.u32`、`st.global.f32`、`st.global.u64`、`st.global.f64`、`ld.shared.u32`、`ld.shared.u64`、`st.shared.u32`、`st.shared.u64`、`ld.const.u32`、`ld.const.f32`、`ld.const.u64`、`ld.const.f64`、`ld.local.u32`、`ld.local.u64`、`st.local.u32`、`st.local.u64`、全局和共享空间上的 atom add、exch、cas、min、max、and、or、xor、`vote.ballot.b32`、`vote.any.pred`、`vote.all.pred`、`shfl.idx.b32`、`shfl.up.b32`、`shfl.down.b32`、`shfl.bfly.b32` 以及对应的 `shfl.sync` 形式、`bar.sync`、`mov.f64`、`add.f64`、`sub.f64`、`mul.f64`、`div.f64`、`cvt.f64.f32`、`cvt.f32.f64`、`tex.1d.u32`、`call`、`call.uni`、`ret` 和 `exit`。`tex.2d.u32` 按 x、y 读取。纹理元素由 `// gpusim.tex` 或 `// gpusim.tex2` 提供。纹理加载进入每个 SM 的纹理缓存：命中 2 周期，未命中支付互连和 DRAM。函数参数通过寄存器传递，`call` 保存返回地址，`ret` 返回调用点。shuffle 从同一 warp 的源 lane 取值；源 lane 不活跃或超出 clamp 时保留本线程原值。局部内存按线程分开保存，时序地址把线程号放在高 32 位，因此不同线程的同一局部地址不会合并成一次访存。常量内存由 `// gpusim.const` 初始化。原子加在同一 warp 内按线程顺序执行，并返回旧值。参数值由 `// gpusim.param` 提供。`// gpusim.grid` 给出 CTA 数量，默认 1。功能执行按 CTA 顺序进行，每个 CTA 有自己的共享内存；时序模拟再把这些 CTA 按 SM 容量准入。`%tid`、`%ntid`、`%ctaid` 和 `%nctaid` 的 x、y、z 分量来自这次发射。`// gpusim.threads` 和 `// gpusim.grid` 可以写成一个、两个或三个维度。同一 warp 内线程走到不同 PC 时，先执行较低的 PC，再执行另一条路径，并在 PC 重新一致后汇合。对照版本固定为 [Accel-Sim v1.3.0 解析器](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)。
 
 当前入口只接收单文件，压缩输入需预先解压。多 kernel 命令列表、二进制 tracez 和 v6 扩展尚未接入。引入缓存、合并访存或寄存器记分牌时，应先扩充解析器输出，保留逐 lane 地址、宽度和寄存器依赖。
 
 ## 验证与性能路线
 
-Windows x64 与 MSVC、Linux x64 与 GCC，配合 TensorFlow 2.10 CPU SDK 时，两项 CTest 均通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=9 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
+本机 Linux x64 与 GCC、TensorFlow 2.10 CPU SDK 上，CTest 已通过。分组样例是人工构造的两个 CTA，覆盖三种地址编码，结果为 `cycles=50 issued=5 warps=2`。`--verify` 比较同一输入下两个实现的逐周期输出。真实 NVBit trace 的互操作性、与 Accel-Sim 或硬件的周期相关性，以及 R9700 的运行性能仍待验证。[分组样例](../examples/contention.traceg) · [测试定义](../CMakeLists.txt)
 
 当前每周期调用一次 SessionRun 并回传状态。下一步可先用同一份真实 trace 检查动态指令数和每个 warp 的顺序，再分别测单实例耗时与多配置吞吐。若瓶颈来自主机调度，可将多周期循环移入图；若集中在仲裁，可保留相同输入输出契约并实现 GPU 自定义算子。NVIDIA 路径可用 CUDA；R9700 路径需先验证 TensorFlow/ROCm 与 HIP 算子工具链。若要求整个区域经 XLA 编译，还需提供对应的 lowering 或 custom call。[TensorFlow 自定义算子](https://www.tensorflow.org/guide/create_op) · [OpenXLA custom call](https://openxla.org/xla/custom_call)
 

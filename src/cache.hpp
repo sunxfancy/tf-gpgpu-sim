@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 Xiaofan Sun
+#pragma once
+#include "dram.hpp"
+#include "l2.hpp"
+#include "trace.hpp"
+#include <cstdint>
+#include <list>
+#include <unordered_map>
+#include <unordered_set>
+
+// Fully associative write-back L1 with 4 lines of 128 bytes. A hit costs 3
+// cycles per line. A miss checks the shared L2, then DRAM, and installs the
+// line. Evicting a dirty line writes it back through L2 and DRAM.
+class L1Cache {
+public:
+    int latency(const Instruction& inst, const L2Cache& l2, const Dram& dram) const;
+    bool miss(const Instruction& inst) const;
+    void install(const Instruction& inst, L2Cache& l2, Dram& dram);
+
+private:
+    static constexpr int kLines = 4;
+    std::list<std::uint64_t> lru_;
+    std::unordered_map<std::uint64_t, std::list<std::uint64_t>::iterator> lines_;
+    std::unordered_set<std::uint64_t> dirty_;
+    void touch(std::uint64_t line);
+};

@@ -1,0 +1,22 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.expect 0x400 1
+// gpusim.expect 0x404 2
+
+.visible .entry local_spill()
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<4>;
+    mov.u32 %r1, %tid.x;
+    add.u32 %r2, %r1, 1;
+    mov.u64 %rd1, 0;
+    st.local.u32 [%rd1], %r2;
+    ld.local.u32 %r2, [%rd1];
+    mul.wide.u32 %rd2, %r1, 4;
+    add.u64 %rd3, %rd2, 0x400;
+    st.global.u32 [%rd3], %r2;
+    exit;
+}

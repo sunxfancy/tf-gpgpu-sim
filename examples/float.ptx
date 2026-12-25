@@ -1,0 +1,27 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 2
+// gpusim.const 0x0 0x40000000
+// gpusim.mem 0x100 0x40400000
+// gpusim.mem 0x104 0x40800000
+// gpusim.expect 0x100 0x41200000
+// gpusim.expect 0x104 0x41400000
+
+.visible .entry scale_add()
+{
+    .reg .f32 %f<5>;
+    .reg .u32 %r<2>;
+    .reg .u64 %rd<4>;
+    mov.u32 %r1, %tid.x;
+    mul.wide.u32 %rd1, %r1, 4;
+    add.u64 %rd2, %rd1, 0x100;
+    mov.u64 %rd3, 0;
+    ld.const.f32 %f1, [%rd3];
+    ld.global.f32 %f2, [%rd2];
+    add.f32 %f3, %f2, %f1;
+    mul.f32 %f4, %f3, %f1;
+    st.global.f32 [%rd2], %f4;
+    exit;
+}

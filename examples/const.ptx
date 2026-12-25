@@ -1,0 +1,24 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.const 0x0 11
+// gpusim.const 0x4 13
+// gpusim.expect 0x300 11
+// gpusim.expect 0x304 13
+
+.visible .entry const_hit()
+{
+    .reg .u32 %r<3>;
+    .reg .u64 %rd<5>;
+    mov.u64 %rd1, 0;
+    ld.const.u32 %r1, [%rd1];
+    mov.u64 %rd2, 4;
+    ld.const.u32 %r2, [%rd2];
+    mov.u64 %rd3, 0x300;
+    st.global.u32 [%rd3], %r1;
+    mov.u64 %rd4, 0x304;
+    st.global.u32 [%rd4], %r2;
+    exit;
+}

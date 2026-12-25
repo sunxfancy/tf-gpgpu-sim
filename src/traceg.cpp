@@ -29,39 +29,111 @@ std::string field(std::istream& in) {
     return s;
 }
 
-void registers(std::istream& in) {
+std::vector<unsigned> registers(std::istream& in) {
     unsigned count = number<unsigned>(field(in));
+    std::vector<unsigned> regs;
+    regs.reserve(count);
     while (count--) {
         auto reg = field(in);
         require(reg.front() == 'R', "expected register");
-        number<unsigned>(reg.substr(1));
+        regs.push_back(number<unsigned>(reg.substr(1)));
     }
+    return regs;
 }
 
-char instruction(const std::string& line, bool lineinfo) {
+unsigned active_lanes(std::uint32_t mask) {
+    unsigned lanes = 0;
+    for (; mask; mask &= mask - 1) ++lanes;
+    return lanes;
+}
+
+bool lane_active(std::uint32_t mask, int lane) {
+    return (mask & (std::uint32_t{1} << lane)) != 0;
+}
+
+// Accel-Sim v1.3.0 base_stride_decompress, compacted to active lanes.
+std::vector<std::uint64_t> expand_stride(std::uint64_t base, std::int64_t stride,
+                                         std::uint32_t mask) {
+    std::vector<std::uint64_t> addresses;
+    bool first_bit1_found = false;
+    bool last_bit1_found = false;
+    std::uint64_t addra = base;
+    for (int s = 0; s < 32; ++s) {
+        if (lane_active(mask, s) && !first_bit1_found) {
+            first_bit1_found = true;
+            addresses.push_back(base);
+        } else if (first_bit1_found && !last_bit1_found) {
+            if (lane_active(mask, s)) {
+                addra += static_cast<std::uint64_t>(stride);
+                addresses.push_back(addra);
+            } else {
+                last_bit1_found = true;
+            }
+        } else if (lane_active(mask, s)) {
+            addresses.push_back(0);
+        }
+    }
+    return addresses;
+}
+
+// Accel-Sim v1.3.0 base_delta_decompress, compacted to active lanes.
+// The first active lane stays at the base; later active lanes consume deltas
+// in order, so the last parsed delta is unused.
+std::vector<std::uint64_t> expand_delta(std::uint64_t base,
+                                        const std::vector<std::int64_t>& deltas,
+                                        std::uint32_t mask) {
+    std::vector<std::uint64_t> addresses;
+    bool first_bit1_found = false;
+    std::uint64_t last_address = 0;
+    unsigned delta_index = 0;
+    for (int s = 0; s < 32; ++s) {
+        if (lane_active(mask, s) && !first_bit1_found) {
+            addresses.push_back(base);
+            first_bit1_found = true;
+            last_address = base;
+        } else if (lane_active(mask, s) && first_bit1_found) {
+            require(delta_index < deltas.size(), "missing field");
+            last_address += static_cast<std::uint64_t>(deltas[delta_index++]);
+            addresses.push_back(last_address);
+        }
+    }
+    return addresses;
+}
+
+Instruction instruction(const std::string& line, bool lineinfo) {
     std::istringstream in(line);
-    if (lineinfo) number<unsigned>(field(in));
-    number<uint64_t>(field(in), 16); // PC
-    auto mask = number<uint32_t>(field(in), 16);
-    registers(in);
-    field(in); // SASS mnemonic
-    registers(in);
-    auto width = number<unsigned>(field(in));
-    if (width) {
-        unsigned lanes = 0;
-        for (; mask; mask &= mask - 1) ++lanes;
+    Instruction inst;
+    inst.grouped = true;
+    if (lineinfo) inst.line = number<unsigned>(field(in));
+    inst.pc = number<std::uint64_t>(field(in), 16);
+    inst.mask = number<std::uint32_t>(field(in), 16);
+    inst.dest = registers(in);
+    inst.opcode = field(in);
+    inst.src = registers(in);
+    inst.width = number<unsigned>(field(in));
+    if (inst.width) {
+        unsigned lanes = active_lanes(inst.mask);
         switch (number<unsigned>(field(in))) {
         case 0:
-            for (unsigned i = 0; i < lanes; ++i) number<uint64_t>(field(in), 16);
+            inst.addresses.reserve(lanes);
+            for (unsigned i = 0; i < lanes; ++i)
+                inst.addresses.push_back(number<std::uint64_t>(field(in), 16));
             break;
-        case 1:
-            number<uint64_t>(field(in), 16);
-            number<int64_t>(field(in));
+        case 1: {
+            auto base = number<std::uint64_t>(field(in), 16);
+            auto stride = number<std::int64_t>(field(in));
+            inst.addresses = expand_stride(base, stride, inst.mask);
             break;
-        case 2:
-            number<uint64_t>(field(in), 16);
-            for (unsigned i = 1; i < lanes; ++i) number<int64_t>(field(in));
+        }
+        case 2: {
+            auto base = number<std::uint64_t>(field(in), 16);
+            std::vector<std::int64_t> deltas;
+            deltas.reserve(lanes);
+            for (unsigned i = 0; i < lanes; ++i)
+                deltas.push_back(number<std::int64_t>(field(in)));
+            inst.addresses = expand_delta(base, deltas, inst.mask);
             break;
+        }
         default: throw std::runtime_error("unknown address mode");
         }
     }
@@ -69,18 +141,20 @@ char instruction(const std::string& line, bool lineinfo) {
     if (in >> imm) {
         // Immediate representation can inherit hexadecimal formatting.
         if (imm.front() == '-') imm.erase(0, 1);
-        number<uint64_t>(imm, 16);
+        number<std::uint64_t>(imm, 16);
         require(!(in >> imm), "unexpected instruction suffix");
     }
-    return width ? 'M' : 'A';
+    inst.kind = inst.width ? 'M' : 'A';
+    return inst;
 }
 }
 
-std::vector<std::string> read_traceg(std::istream& input) {
-    std::vector<std::string> warps;
+std::vector<WarpTrace> read_traceg(std::istream& input) {
+    std::vector<WarpTrace> warps;
     std::unordered_set<unsigned> ids;
     bool block = false, coordinates = false, needs_count = false, started = false;
     unsigned version = 0, remaining = 0, lineinfo = 0;
+    unsigned block_x = 0, block_y = 0, block_z = 0;
     size_t lineno = 0, total = 0;
     try {
         for (std::string line; std::getline(input, line);) {
@@ -89,7 +163,7 @@ std::vector<std::string> read_traceg(std::istream& input) {
             if (first == std::string::npos) continue;
             line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
             if (remaining) {
-                warps.back().push_back(instruction(line, lineinfo != 0));
+                warps.back().insts.push_back(instruction(line, lineinfo != 0));
                 --remaining;
                 continue;
             }
@@ -118,16 +192,26 @@ std::vector<std::string> read_traceg(std::istream& input) {
                     }
                 } else if (block && key == "thread block" && !coordinates) {
                     std::istringstream axes(value);
+                    unsigned coords[3];
                     for (int i = 0; i < 3; ++i) {
                         std::string part;
                         require(bool(std::getline(axes, part, ',')), "missing CTA coordinate");
-                        number<unsigned>(part);
+                        coords[i] = number<unsigned>(part);
                     }
                     require(axes.eof(), "extra CTA coordinates");
+                    block_x = coords[0];
+                    block_y = coords[1];
+                    block_z = coords[2];
                     coordinates = true;
                 } else if (block && coordinates && key == "warp" && !needs_count) {
-                    require(ids.insert(number<unsigned>(value)).second, "duplicate warp ID");
-                    warps.emplace_back();
+                    auto id = number<unsigned>(value);
+                    require(ids.insert(id).second, "duplicate warp ID");
+                    WarpTrace warp;
+                    warp.block_x = block_x;
+                    warp.block_y = block_y;
+                    warp.block_z = block_z;
+                    warp.warp = id;
+                    warps.push_back(std::move(warp));
                     needs_count = true;
                 } else if (block && needs_count && key == "insts") {
                     remaining = number<unsigned>(value);

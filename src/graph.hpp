@@ -5,7 +5,8 @@
 #include <memory>
 #include <vector>
 
-// One resident warp per SM. Inputs are the current head opcode and ready cycle.
+// Inputs are the current head opcode, ready cycle, per-warp memory-slot time,
+// and the SM that owns each warp. Memory arbitration is independent on each SM.
 class CycleGraph {
 public:
     explicit CycleGraph(int warps);
@@ -13,7 +14,9 @@ public:
     Step run(int cycle,
              const std::vector<int>& op,
              const std::vector<int>& ready,
-             int memory_free);
+             const std::vector<int>& memory_free,
+             const std::vector<int>& mem_latency,
+             const std::vector<int>& sm);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

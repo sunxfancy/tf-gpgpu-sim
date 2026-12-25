@@ -1,0 +1,26 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.tex2 0 0 5
+// gpusim.tex2 1 0 6
+// gpusim.tex2 0 1 7
+// gpusim.tex2 1 1 8
+// gpusim.expect 0xc20 8
+// gpusim.expect 0xc24 8
+
+.visible .entry tex2d_load()
+{
+    .reg .u32 %r<5>;
+    .reg .u64 %rd<2>;
+    mov.u32 %r1, 1;
+    tex.2d.u32 %r2, %r1, %r1;
+    tex.2d.u32 %r3, %r1, %r1;
+    mov.u64 %rd1, 0xc20;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0xc24;
+    st.global.u32 [%rd1], %r3;
+    exit;
+}

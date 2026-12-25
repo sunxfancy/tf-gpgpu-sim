@@ -1,0 +1,32 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0xb00 17
+// gpusim.expect 0xb04 4
+// gpusim.expect 0xb08 9
+// gpusim.expect 0xb0c 2
+// gpusim.expect 0xb10 7
+
+.visible .entry arithmetic()
+{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<2>;
+    mad.lo.u32 %r1, 3, 4, 5;
+    min.u32 %r2, 9, 4;
+    max.u32 %r3, 9, 4;
+    rem.u32 %r4, %r1, 5;
+    abs.s32 %r5, -7;
+    mov.u64 %rd1, 0xb00;
+    st.global.u32 [%rd1], %r1;
+    mov.u64 %rd1, 0xb04;
+    st.global.u32 [%rd1], %r2;
+    mov.u64 %rd1, 0xb08;
+    st.global.u32 [%rd1], %r3;
+    mov.u64 %rd1, 0xb0c;
+    st.global.u32 [%rd1], %r4;
+    mov.u64 %rd1, 0xb10;
+    st.global.u32 [%rd1], %r5;
+    exit;
+}

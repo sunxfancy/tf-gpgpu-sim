@@ -25,16 +25,16 @@ ctest --test-dir build --output-on-failure
 ./build/gpusim examples/contention.trace --verify
 ```
 
-样例输出为 `cycles=9 issued=5 warps=2`。加上 --verify 后，每周期对照独立标量实现检查发射掩码、就绪周期和访存槽释放周期。
+`examples/contention.trace` 输出 `cycles=9 issued=5 warps=2 energy=26`。`examples/contention.traceg` 会走合并访存、L1、L2、互连和 DRAM，输出 `cycles=50 issued=5 warps=2`。加上 --verify 后，每周期对照独立标量实现检查发射掩码、就绪周期和访存槽释放周期。加上 `--dump` 会打印每个 warp 的动态指令顺序；`.traceg` 还会打印 PC、掩码、操作码、宽度和展开后的地址。
 
 ## 实现边界
 
-src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。未实现 PTX/SASS 解码、缓存、DRAM、片上网络和独立寄存器记分牌。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
+src/trace.cpp 统一读取 `.trace` 与 `.traceg`。src/model.cpp 提供标量周期参考。src/graph.cpp 用 TensorFlow C ABI 在 C++ 中构建并复用计算图。src/main.cpp 负责程序计数器和周期推进。目前每周期一次 SessionRun，适合作为正确性基线。本机验证使用 TensorFlow 2.10 CPU SDK。分组 trace 和 PTX 路径包含寄存器记分牌、合并访存、L1、L2、互连、DRAM、共享内存 bank 冲突、CTA 屏障，两个 SM，以及每个 SM 每周期只发射一个 warp、同时只接纳一个 CTA。PTX 只覆盖文档中的子集。warp 内部分支会串行执行两条路径。完整 PTX/SASS、CUDA 运行时和功耗模型尚未实现。图内多周期循环及 GPU 自定义算子属于后续扩展，GPU 性能尚未测量。
 
 
 ## Accel-Sim 输入
 
-运行 `gpusim examples/contention.traceg --verify` 可读取单个已解压、按 CTA 和 warp 分组的文本 kernel trace。解析依据为 [Accel-Sim v1.3.0](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)，接受 tracer version 3–5。支持可选源码行号及逐地址、基址加步长、基址加差值三种地址编码。当前仅按访存宽度将动态指令投影为 M 或 A，各 warp 按文件顺序分配优先级，所有 CTA 同时驻留。PC、地址、操作码、寄存器和掩码不参与时序计算。示例为人工构造。压缩文件须先解压；命令列表、二进制 tracez 和 v6 扩展尚未接入。
+运行 `gpusim examples/contention.traceg --verify` 可读取单个已解压、按 CTA 和 warp 分组的文本 kernel trace。解析依据为 [Accel-Sim v1.3.0](https://github.com/accel-sim/accel-sim-framework/blob/v1.3.0/gpu-simulator/trace-parser/trace_parser.cc)，接受 tracer version 3–5。支持可选源码行号及逐地址、基址加步长、基址加差值三种地址编码。访存宽度把动态指令分成 M 或 A。各 warp 按文件顺序分配优先级。分组 trace 把 CTA 放到两个 SM 上，每个 SM 同时只接纳一个 CTA。寄存器、地址和掩码参与记分牌、合并访存、缓存和 DRAM 时序。示例为人工构造。压缩文件须先解压；命令列表、二进制 tracez 和 v6 扩展尚未接入。
 
 ## 许可证
 

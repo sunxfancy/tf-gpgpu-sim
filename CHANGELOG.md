@@ -9,6 +9,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
+- Keep grouped-trace instruction fields and print them with `--dump`.
+- Stall grouped-trace issue on register dependencies with a scoreboard.
+- Coalesce grouped-trace memory addresses into 128-byte transactions.
+- Model a 4-line L1 cache with a 3-cycle hit.
+- Send L1 misses to a 4-bank DRAM model with row hits and row conflicts.
+- Execute a small PTX subset and time the resulting dynamic trace.
+- Add 4-cycle interconnect latency each way on L1 misses.
+- Model shared-memory bank conflicts and CTA barriers, and execute uniform PTX branches.
+- Serialize divergent PTX branches within a warp and reconverge when the paths meet.
+- Issue at most one ready warp per cycle on grouped traces and PTX.
+- Place grouped CTAs on two SMs, each with its own L1, memory slot, and one-CTA capacity.
+- Load PTX kernel parameters and execute address conversion plus more integer arithmetic.
+- Send L1 misses through a shared 8-line L2 before DRAM.
+- Execute global and shared atomic adds in the PTX subset.
+- Execute f32 arithmetic and constant-memory loads in the PTX subset.
+- Give each SM a 4-line constant cache for constant-memory loads.
+- Execute per-thread local memory and warp vote instructions.
+- Execute warp shuffle instructions, including the sync forms.
+- Execute exchange, compare-and-swap, min, max, and bitwise atomics.
+- Report activity energy from the issued instruction mix.
+- Launch a PTX grid of multiple CTAs and expose `%ctaid.x` and `%nctaid.x`.
+- Support 2D and 3D thread and CTA indices.
+- Load and store 64-bit values in global, shared, local, and constant memory.
+- Execute PTX device-function calls and returns.
+- Execute mad, min, max, absolute value, and remainder.
+- Execute f64 arithmetic and 1D texture loads.
+- Add 2D texture loads and a per-SM texture cache.
+- Make L1 write-back and charge dirty-line evictions.
+- Make L2 write-back and charge dirty L2 evictions.
+- Allow up to 4 outstanding L1 misses per SM.
 
 ### Added
 
