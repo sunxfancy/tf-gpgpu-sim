@@ -6442,7 +6442,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     for (unsigned offset = source_width; offset < width; ++offset)
                         store_bytes(shared, shared_address + offset, 0, 1);
                 }
-            } else if (opcode == "prefetch.global" || opcode.rfind("prefetch.global.", 0) == 0 ||
+            } else if (opcode == "prefetch" || opcode.rfind("prefetch.", 0) == 0 ||
                        opcode == "prefetchu.L1" || opcode == "prefetchu.L2") {
                 std::string address_text;
                 next(address_text);
