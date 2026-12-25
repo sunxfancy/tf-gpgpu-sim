@@ -7,6 +7,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <cstring>
@@ -1683,6 +1684,85 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
+                if (a == "vprintf") {
+                    auto read_arg = [&](unsigned tid, const std::string& name) {
+                        if (frames[tid].back().count(name)) return frames[tid].back()[name];
+                        return operand(state[tid], name, tid, threads);
+                    };
+                    auto read_byte = [&](std::uint64_t address) {
+                        if (memory.count(address)) return memory[address];
+                        if (constant.count(address)) return constant[address];
+                        throw std::runtime_error("PTX vprintf read from uninitialized address");
+                    };
+                    auto read_u64 = [&](std::uint64_t address) {
+                        std::uint64_t value = 0;
+                        for (unsigned i = 0; i < 8; ++i) value |= static_cast<std::uint64_t>(read_byte(address + i)) << (8 * i);
+                        return value;
+                    };
+                    for (unsigned tid : active) {
+                        if (!enabled(tid)) {
+                            tpc[tid] = pc + 1;
+                            continue;
+                        }
+                        if (actuals.size() != 2) throw std::runtime_error("PTX vprintf requires two arguments");
+                        std::uint64_t format = read_arg(tid, actuals[0]);
+                        std::uint64_t args = read_arg(tid, actuals[1]);
+                        std::string text;
+                        for (unsigned i = 0; i < 4096; ++i) {
+                            char ch = static_cast<char>(read_byte(format + i));
+                            if (ch == '\0') break;
+                            text.push_back(ch);
+                            if (i == 4095) throw std::runtime_error("PTX vprintf format is too long");
+                        }
+                        std::uint64_t slot = 0;
+                        int written = 0;
+                        for (std::size_t i = 0; i < text.size(); ++i) {
+                            if (text[i] != '%') {
+                                written += std::printf("%c", text[i]);
+                                continue;
+                            }
+                            if (i + 1 < text.size() && text[i + 1] == '%') {
+                                written += std::printf("%%");
+                                ++i;
+                                continue;
+                            }
+                            std::size_t spec = i + 1;
+                            while (spec < text.size() && std::strchr("-+ #0123456789.", text[spec])) ++spec;
+                            if (spec >= text.size()) throw std::runtime_error("invalid PTX vprintf format");
+                            char kind = text[spec];
+                            std::string form = text.substr(i, spec - i + 1);
+                            if (kind == 'd' || kind == 'i') {
+                                written += std::printf(form.c_str(), static_cast<long long>(read_u64(args + slot * 8)));
+                            } else if (kind == 'u' || kind == 'x' || kind == 'X') {
+                                written += std::printf(form.c_str(), static_cast<unsigned long long>(read_u64(args + slot * 8)));
+                            } else if (kind == 'f' || kind == 'e' || kind == 'g') {
+                                std::uint64_t bits = read_u64(args + slot * 8);
+                                double value = 0;
+                                std::memcpy(&value, &bits, sizeof(value));
+                                written += std::printf(form.c_str(), value);
+                            } else if (kind == 's') {
+                                std::uint64_t pointer = read_u64(args + slot * 8);
+                                std::string piece;
+                                for (unsigned n = 0; n < 4096; ++n) {
+                                    char ch = static_cast<char>(read_byte(pointer + n));
+                                    if (ch == '\0') break;
+                                    piece.push_back(ch);
+                                }
+                                written += std::printf(form.c_str(), piece.c_str());
+                            } else {
+                                throw std::runtime_error("unsupported PTX vprintf conversion");
+                            }
+                            ++slot;
+                            i = spec;
+                        }
+                        if (!ret_name.empty()) {
+                            if (ret_name[0] == '%') state[tid].reg[ret_name] = static_cast<std::uint32_t>(written);
+                            else frames[tid].back()[ret_name] = static_cast<std::uint32_t>(written);
+                        }
+                        tpc[tid] = pc + 1;
+                    }
+                    // The instruction record is emitted with the other calls below.
+                } else {
                 auto found = entries.find(a);
                 if (found == entries.end()) throw std::runtime_error("unknown PTX function " + a);
                 auto sig = funcs.find(a);
@@ -1715,6 +1795,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     ret_reg[tid].push_back(sig != funcs.end() ? sig->second.ret : std::string());
                     returns[tid].push_back(pc + 1);
                     tpc[tid] = found->second;
+                }
                 }
             } else if (opcode == "pmevent" || opcode.rfind("pmevent.", 0) == 0) {
                 if (in >> a) {
