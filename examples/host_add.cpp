@@ -1189,6 +1189,55 @@ int main(int argc, char** argv) {
         check(cuMemFree(copy_device), "cuMemFree");
         check(cuArrayDestroy(copy_array), "cuArrayDestroy");
         check(cuArrayDestroy(copy_array_again), "cuArrayDestroy");
+        CUdeviceptr ipc_device = 0;
+        check(cuMemAlloc(&ipc_device, 4), "cuMemAlloc");
+        std::uint32_t ipc_word = 41;
+        check(cuMemcpyHtoD(ipc_device, &ipc_word, 4), "cuMemcpyHtoD");
+        CUipcMemHandle ipc_handle{};
+        check(cuIpcGetMemHandle(&ipc_handle, ipc_device), "cuIpcGetMemHandle");
+        CUdeviceptr ipc_opened = 0;
+        check(cuIpcOpenMemHandle(&ipc_opened, ipc_handle, 1), "cuIpcOpenMemHandle");
+        std::uint32_t ipc_back = 0;
+        check(cuMemcpyDtoH(&ipc_back, ipc_opened, 4), "cuMemcpyDtoH");
+        if (ipc_opened != ipc_device || ipc_back != 41) {
+            std::cerr << "ipc handle mismatch\n";
+            return 1;
+        }
+        check(cuIpcCloseMemHandle(ipc_opened), "cuIpcCloseMemHandle");
+        check(cuMemFree(ipc_device), "cuMemFree");
+        CUdeviceptr managed_range = 0;
+        check(cuMemAllocManaged(&managed_range, 8, 0), "cuMemAllocManaged");
+        check(cuMemAdvise(managed_range, 8, 1, 0), "cuMemAdvise");
+        check(cuMemPrefetchAsync(managed_range, 8, 0, nullptr), "cuMemPrefetchAsync");
+        int read_mostly = 0;
+        int last_prefetch = -2;
+        check(cuMemRangeGetAttribute(&read_mostly, 4, CU_MEM_RANGE_ATTRIBUTE_READ_MOSTLY, managed_range, 8),
+              "cuMemRangeGetAttribute");
+        check(cuMemRangeGetAttribute(&last_prefetch, 4, CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION, managed_range, 8),
+              "cuMemRangeGetAttribute");
+        if (read_mostly != 1 || last_prefetch != 0) {
+            std::cerr << "managed range mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(managed_range), "cuMemFree");
+        CUdeviceptr batch_word = 0;
+        check(cuMemAlloc(&batch_word, 4), "cuMemAlloc");
+        CUstreamBatchMemOpParams batch[2]{};
+        batch[0].writeValue.operation = CU_STREAM_MEM_OP_WRITE_VALUE_32;
+        batch[0].writeValue.address = batch_word;
+        batch[0].writeValue.value = 19;
+        batch[1].waitValue.operation = CU_STREAM_MEM_OP_WAIT_VALUE_32;
+        batch[1].waitValue.address = batch_word;
+        batch[1].waitValue.value = 19;
+        batch[1].waitValue.flags = 1;
+        check(cuStreamBatchMemOp(nullptr, 2, batch, 0), "cuStreamBatchMemOp");
+        std::uint32_t batch_back = 0;
+        check(cuMemcpyDtoH(&batch_back, batch_word, 4), "cuMemcpyDtoH");
+        if (batch_back != 19) {
+            std::cerr << "batch stream op mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(batch_word), "cuMemFree");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

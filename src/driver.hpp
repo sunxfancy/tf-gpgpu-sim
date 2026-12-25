@@ -520,3 +520,82 @@ cudaError_t cudaDestroyTextureObject(cudaTextureObject_t object);
 cudaError_t cudaProfilerStart();
 cudaError_t cudaProfilerStop();
 cudaError_t cudaDeviceGetStreamPriorityRange(int* least, int* greatest);
+constexpr std::size_t CU_IPC_HANDLE_SIZE = 64;
+struct CUipcMemHandle {
+    char reserved[CU_IPC_HANDLE_SIZE];
+};
+CUresult cuIpcGetMemHandle(CUipcMemHandle* handle, CUdeviceptr pointer);
+CUresult cuIpcOpenMemHandle(CUdeviceptr* pointer, CUipcMemHandle handle, unsigned flags);
+CUresult cuIpcCloseMemHandle(CUdeviceptr pointer);
+CUresult cuIpcGetEventHandle(CUipcMemHandle* handle, CUevent event);
+CUresult cuIpcOpenEventHandle(CUevent* event, CUipcMemHandle handle);
+enum CUmem_range_attribute {
+    CU_MEM_RANGE_ATTRIBUTE_READ_MOSTLY = 1,
+    CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION = 2,
+    CU_MEM_RANGE_ATTRIBUTE_ACCESSED_BY = 3,
+    CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION = 4
+};
+CUresult cuMemRangeGetAttribute(void* data, std::size_t data_bytes, CUmem_range_attribute attribute,
+                                CUdeviceptr pointer, std::size_t bytes);
+CUresult cuMemRangeGetAttributes(void** data, std::size_t* data_bytes, CUmem_range_attribute* attributes,
+                                 std::size_t count, CUdeviceptr pointer, std::size_t bytes);
+CUresult cuPointerSetAttribute(const void* value, int attribute, CUdeviceptr pointer);
+CUresult cuStreamAttachMemAsync(CUstream stream, CUdeviceptr pointer, std::size_t bytes, unsigned flags);
+enum CUstreamBatchMemOpType {
+    CU_STREAM_MEM_OP_WAIT_VALUE_32 = 1,
+    CU_STREAM_MEM_OP_WRITE_VALUE_32 = 2,
+    CU_STREAM_MEM_OP_FLUSH_REMOTE_WRITES = 3,
+    CU_STREAM_MEM_OP_WAIT_VALUE_64 = 4,
+    CU_STREAM_MEM_OP_WRITE_VALUE_64 = 5
+};
+union CUstreamBatchMemOpParams {
+    CUstreamBatchMemOpType operation;
+    struct {
+        CUstreamBatchMemOpType operation;
+        CUdeviceptr address;
+        union {
+            unsigned value;
+            unsigned long long value64;
+        };
+        unsigned flags;
+        CUdeviceptr alias;
+    } waitValue;
+    struct {
+        CUstreamBatchMemOpType operation;
+        CUdeviceptr address;
+        union {
+            unsigned value;
+            unsigned long long value64;
+        };
+        unsigned flags;
+        CUdeviceptr alias;
+    } writeValue;
+    struct {
+        CUstreamBatchMemOpType operation;
+        unsigned flags;
+    } flushRemoteWrites;
+    unsigned long long pad[6];
+};
+CUresult cuStreamBatchMemOp(CUstream stream, unsigned count, CUstreamBatchMemOpParams* params, unsigned flags);
+CUresult cuMemcpyPeer(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context, std::size_t bytes);
+CUresult cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context,
+                           std::size_t bytes, CUstream stream);
+CUresult cuMemsetD2D8Async(CUdeviceptr device, std::size_t pitch, unsigned char value, std::size_t width,
+                           std::size_t height, CUstream stream);
+CUresult cuMemsetD2D16Async(CUdeviceptr device, std::size_t pitch, unsigned short value, std::size_t width,
+                            std::size_t height, CUstream stream);
+CUresult cuMemsetD2D32Async(CUdeviceptr device, std::size_t pitch, unsigned value, std::size_t width,
+                            std::size_t height, CUstream stream);
+CUresult cuDeviceGetP2PAttribute(int* value, int attribute, CUdevice src, CUdevice dst);
+CUresult cuCtxEnablePeerAccess(CUcontext peer, unsigned flags);
+CUresult cuCtxDisablePeerAccess(CUcontext peer);
+cudaError_t cudaMemcpyToArrayAsync(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                   const void* src, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream);
+cudaError_t cudaMemcpyFromArrayAsync(void* dst, cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                     std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream);
+cudaError_t cudaMemcpyArrayToArray(cudaArray_t dst, std::size_t dst_width, std::size_t dst_height,
+                                   cudaArray_t src, std::size_t src_width, std::size_t src_height,
+                                   std::size_t bytes, cudaMemcpyKind kind);
+cudaError_t cudaIpcGetMemHandle(CUipcMemHandle* handle, void* pointer);
+cudaError_t cudaIpcOpenMemHandle(void** pointer, CUipcMemHandle handle, unsigned flags);
+cudaError_t cudaIpcCloseMemHandle(void* pointer);

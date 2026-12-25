@@ -211,6 +211,10 @@ struct Managed {
     void* host = nullptr;
     CUdeviceptr device = 0;
     std::size_t bytes = 0;
+    int read_mostly = 0;
+    int preferred = -2;
+    int accessed_by = -2;
+    int last_prefetch = -2;
 };
 std::unordered_map<void*, Managed> managed_by_host;
 std::unordered_map<CUdeviceptr, void*> managed_by_device;
@@ -901,6 +905,7 @@ CUresult cuMemPrefetchAsync(CUdeviceptr device, std::size_t bytes, CUdevice dest
     if (destination == 0) copy_managed_to_device(*item, offset, bytes);
     else if (destination == -1) copy_managed_to_host(*item, offset, bytes);
     else return CUDA_ERROR_INVALID_VALUE;
+    managed_by_host[item->host].last_prefetch = destination;
     return CUDA_SUCCESS;
 }
 
@@ -2535,13 +2540,26 @@ CUresult cuMemHostUnregister(void* host) {
     return CUDA_SUCCESS;
 }
 
-CUresult cuMemAdvise(CUdeviceptr device, std::size_t bytes, int, CUdevice destination) {
-    if (destination != 0) return CUDA_ERROR_INVALID_VALUE;
-    try {
-        require_range(device, bytes);
-    } catch (const std::exception&) {
-        return CUDA_ERROR_INVALID_VALUE;
+CUresult cuMemAdvise(CUdeviceptr device, std::size_t bytes, int advice, CUdevice destination) {
+    if (destination != 0 && destination != -1) return CUDA_ERROR_INVALID_VALUE;
+    bool host_side = false;
+    const Managed* item = managed_span(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(device)), bytes, host_side);
+    if (!item) {
+        try {
+            require_range(device, bytes);
+        } catch (const std::exception&) {
+            return CUDA_ERROR_INVALID_VALUE;
+        }
+        return CUDA_SUCCESS;
     }
+    auto& stored = managed_by_host[item->host];
+    if (advice == 1) stored.read_mostly = 1;
+    else if (advice == 2) stored.read_mostly = 0;
+    else if (advice == 3) stored.preferred = destination;
+    else if (advice == 4) stored.preferred = -2;
+    else if (advice == 5) stored.accessed_by = destination;
+    else if (advice == 6) stored.accessed_by = -2;
+    else return CUDA_ERROR_INVALID_VALUE;
     return CUDA_SUCCESS;
 }
 
@@ -3343,4 +3361,224 @@ cudaError_t cudaDeviceGetStreamPriorityRange(int* least, int* greatest) {
     if (least) *least = 0;
     if (greatest) *greatest = 0;
     return cudaSuccess;
+}
+
+CUresult cuIpcGetMemHandle(CUipcMemHandle* handle, CUdeviceptr pointer) {
+    if (!handle) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(pointer, 1);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    std::memset(handle->reserved, 0, CU_IPC_HANDLE_SIZE);
+    std::memcpy(handle->reserved, &pointer, sizeof(pointer));
+    return CUDA_SUCCESS;
+}
+
+CUresult cuIpcOpenMemHandle(CUdeviceptr* pointer, CUipcMemHandle handle, unsigned flags) {
+    if (!pointer || (flags != 0 && flags != 1)) return CUDA_ERROR_INVALID_VALUE;
+    CUdeviceptr address = 0;
+    std::memcpy(&address, handle.reserved, sizeof(address));
+    try {
+        require_range(address, 1);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    *pointer = address;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuIpcCloseMemHandle(CUdeviceptr pointer) {
+    try {
+        require_range(pointer, 1);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuIpcGetEventHandle(CUipcMemHandle* handle, CUevent event) {
+    if (!handle || !events.count(event)) return CUDA_ERROR_INVALID_VALUE;
+    std::memset(handle->reserved, 0, CU_IPC_HANDLE_SIZE);
+    auto token = reinterpret_cast<std::uintptr_t>(event);
+    std::memcpy(handle->reserved, &token, sizeof(token));
+    return CUDA_SUCCESS;
+}
+
+CUresult cuIpcOpenEventHandle(CUevent* event, CUipcMemHandle handle) {
+    if (!event) return CUDA_ERROR_INVALID_VALUE;
+    std::uintptr_t token = 0;
+    std::memcpy(&token, handle.reserved, sizeof(token));
+    auto opened = reinterpret_cast<CUevent>(token);
+    if (!events.count(opened)) return CUDA_ERROR_INVALID_VALUE;
+    *event = opened;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemRangeGetAttribute(void* data, std::size_t data_bytes, CUmem_range_attribute attribute,
+                                CUdeviceptr pointer, std::size_t bytes) {
+    if (!data || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    bool host_side = false;
+    const Managed* item = managed_span(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pointer)), bytes, host_side);
+    if (!item) return CUDA_ERROR_INVALID_VALUE;
+    const Managed& stored = managed_by_host[item->host];
+    if (attribute == CU_MEM_RANGE_ATTRIBUTE_READ_MOSTLY) {
+        if (data_bytes != 4) return CUDA_ERROR_INVALID_VALUE;
+        *static_cast<int*>(data) = stored.read_mostly;
+        return CUDA_SUCCESS;
+    }
+    if (attribute == CU_MEM_RANGE_ATTRIBUTE_PREFERRED_LOCATION) {
+        if (data_bytes != 4) return CUDA_ERROR_INVALID_VALUE;
+        *static_cast<int*>(data) = stored.preferred;
+        return CUDA_SUCCESS;
+    }
+    if (attribute == CU_MEM_RANGE_ATTRIBUTE_LAST_PREFETCH_LOCATION) {
+        if (data_bytes != 4) return CUDA_ERROR_INVALID_VALUE;
+        *static_cast<int*>(data) = stored.last_prefetch;
+        return CUDA_SUCCESS;
+    }
+    if (attribute == CU_MEM_RANGE_ATTRIBUTE_ACCESSED_BY) {
+        if (!data_bytes || data_bytes % 4) return CUDA_ERROR_INVALID_VALUE;
+        auto* ids = static_cast<int*>(data);
+        std::size_t slots = data_bytes / 4;
+        for (std::size_t i = 0; i < slots; ++i) ids[i] = -2;
+        if (stored.accessed_by != -2) ids[0] = stored.accessed_by;
+        return CUDA_SUCCESS;
+    }
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult cuMemRangeGetAttributes(void** data, std::size_t* data_bytes, CUmem_range_attribute* attributes,
+                                 std::size_t count, CUdeviceptr pointer, std::size_t bytes) {
+    if (!data || !data_bytes || !attributes || !count) return CUDA_ERROR_INVALID_VALUE;
+    for (std::size_t i = 0; i < count; ++i) {
+        CUresult queried = cuMemRangeGetAttribute(data[i], data_bytes[i], attributes[i], pointer, bytes);
+        if (queried != CUDA_SUCCESS) return queried;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuPointerSetAttribute(const void* value, int attribute, CUdeviceptr pointer) {
+    if (!value || attribute != 6) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(pointer, 1);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamAttachMemAsync(CUstream stream, CUdeviceptr pointer, std::size_t bytes, unsigned flags) {
+    if (!known_stream(stream) || flags > 4) return CUDA_ERROR_INVALID_VALUE;
+    bool host_side = false;
+    if (!managed_span(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(pointer)), bytes ? bytes : 1, host_side))
+        return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuStreamBatchMemOp(CUstream stream, unsigned count, CUstreamBatchMemOpParams* params, unsigned flags) {
+    if (!known_stream(stream) || (count && !params) || flags) return CUDA_ERROR_INVALID_VALUE;
+    for (unsigned i = 0; i < count; ++i) {
+        CUresult result = CUDA_SUCCESS;
+        if (params[i].operation == CU_STREAM_MEM_OP_WAIT_VALUE_32)
+            result = cuStreamWaitValue32(stream, params[i].waitValue.address, params[i].waitValue.value, params[i].waitValue.flags);
+        else if (params[i].operation == CU_STREAM_MEM_OP_WRITE_VALUE_32)
+            result = cuStreamWriteValue32(stream, params[i].writeValue.address, params[i].writeValue.value, params[i].writeValue.flags);
+        else if (params[i].operation == CU_STREAM_MEM_OP_WAIT_VALUE_64)
+            result = cuStreamWaitValue64(stream, params[i].waitValue.address, params[i].waitValue.value64, params[i].waitValue.flags);
+        else if (params[i].operation == CU_STREAM_MEM_OP_WRITE_VALUE_64)
+            result = cuStreamWriteValue64(stream, params[i].writeValue.address, params[i].writeValue.value64, params[i].writeValue.flags);
+        else if (params[i].operation != CU_STREAM_MEM_OP_FLUSH_REMOTE_WRITES)
+            return CUDA_ERROR_INVALID_VALUE;
+        if (result != CUDA_SUCCESS) return result;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyPeer(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context, std::size_t bytes) {
+    if (!dst_context || !src_context || dst_context != current_context || src_context != current_context)
+        return CUDA_ERROR_INVALID_VALUE;
+    return cuMemcpyDtoD(dst, src, bytes);
+}
+
+CUresult cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext dst_context, CUdeviceptr src, CUcontext src_context,
+                           std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpyPeer(dst, dst_context, src, src_context, bytes);
+}
+
+CUresult cuMemsetD2D8Async(CUdeviceptr device, std::size_t pitch, unsigned char value, std::size_t width,
+                           std::size_t height, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemsetD2D8(device, pitch, value, width, height);
+}
+
+CUresult cuMemsetD2D16Async(CUdeviceptr device, std::size_t pitch, unsigned short value, std::size_t width,
+                            std::size_t height, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemsetD2D16(device, pitch, value, width, height);
+}
+
+CUresult cuMemsetD2D32Async(CUdeviceptr device, std::size_t pitch, unsigned value, std::size_t width,
+                            std::size_t height, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemsetD2D32(device, pitch, value, width, height);
+}
+
+CUresult cuDeviceGetP2PAttribute(int* value, int attribute, CUdevice src, CUdevice dst) {
+    if (!value || src != 0 || dst != 0 || attribute < 1 || attribute > 4) return CUDA_ERROR_INVALID_VALUE;
+    *value = 0;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuCtxEnablePeerAccess(CUcontext peer, unsigned flags) {
+    if (!peer || peer != current_context || flags) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult cuCtxDisablePeerAccess(CUcontext peer) {
+    if (!peer || peer != current_context) return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
+cudaError_t cudaMemcpyToArrayAsync(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                   const void* src, std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+    if (stream && !known_stream(stream)) return remember(cudaErrorInvalidValue);
+    return cudaMemcpyToArray(array, width_offset, height_offset, src, bytes, kind);
+}
+
+cudaError_t cudaMemcpyFromArrayAsync(void* dst, cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                     std::size_t bytes, cudaMemcpyKind kind, cudaStream_t stream) {
+    if (stream && !known_stream(stream)) return remember(cudaErrorInvalidValue);
+    return cudaMemcpyFromArray(dst, array, width_offset, height_offset, bytes, kind);
+}
+
+cudaError_t cudaMemcpyArrayToArray(cudaArray_t dst, std::size_t dst_width, std::size_t dst_height,
+                                   cudaArray_t src, std::size_t src_width, std::size_t src_height,
+                                   std::size_t bytes, cudaMemcpyKind kind) {
+    if (kind != cudaMemcpyDeviceToDevice || !arrays.count(dst) || !arrays.count(src))
+        return remember(cudaErrorInvalidValue);
+    auto* out = static_cast<CudaArray*>(dst);
+    auto* in = static_cast<CudaArray*>(src);
+    std::size_t dst_offset = (dst_height * out->width + dst_width) * out->elem;
+    std::size_t src_offset = (src_height * in->width + src_width) * in->elem;
+    return remember(cuMemcpyAtoA(dst, dst_offset, src, src_offset, bytes) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaIpcGetMemHandle(CUipcMemHandle* handle, void* pointer) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuIpcGetMemHandle(handle, device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaIpcOpenMemHandle(void** pointer, CUipcMemHandle handle, unsigned flags) {
+    if (!pointer || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    CUdeviceptr address = 0;
+    if (cuIpcOpenMemHandle(&address, handle, flags) != CUDA_SUCCESS) return remember(cudaErrorInvalidValue);
+    *pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
+    return cudaSuccess;
+}
+
+cudaError_t cudaIpcCloseMemHandle(void* pointer) {
+    if (!pointer) return remember(cudaErrorInvalidValue);
+    return remember(cuIpcCloseMemHandle(device_address(pointer)) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
