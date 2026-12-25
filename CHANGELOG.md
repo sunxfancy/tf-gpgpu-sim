@@ -220,6 +220,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Export IPC memory handles, report managed-memory range attributes, and run batched stream memory operations.
 - Register graphics buffer objects, map them to device pointers, and report legacy device properties.
 - Copy tensor tiles through a tensor map, replace tensor-map fields, allocate local stack memory, and report a failed cluster launch cancel.
+- Execute legacy `mma.load`, `mma.store`, and `mma.mma` as the matching WMMA operations.
 
 ### Added
 

@@ -1793,6 +1793,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 sat_active = true;
             }
             if (opcode == "ret.uni") opcode = "ret";
+            if (opcode.rfind("mma.load.", 0) == 0) opcode.replace(0, 3, "wmma");
+            else if (opcode.rfind("mma.store.", 0) == 0) opcode.replace(0, 3, "wmma");
+            else if (opcode.rfind("mma.mma.", 0) == 0) opcode.replace(0, 3, "wmma");
             round_mode = FE_TONEAREST;
             nan_minmax = false;
             xorsign_minmax = false;
