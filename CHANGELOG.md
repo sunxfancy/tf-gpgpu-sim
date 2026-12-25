@@ -221,6 +221,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Register graphics buffer objects, map them to device pointers, and report legacy device properties.
 - Copy tensor tiles through a tensor map, replace tensor-map fields, allocate local stack memory, and report a failed cluster launch cancel.
 - Execute legacy `mma.load`, `mma.store`, and `mma.mma` as the matching WMMA operations.
+- Load, store, and reduce 3D surfaces, run f64 sine, cosine, log2, and exp2, and accept `bar.warp` and the `wmma.sync` multiply spelling.
 
 ### Added
 

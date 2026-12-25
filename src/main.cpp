@@ -89,7 +89,9 @@ bool special_function(const std::string& opcode) {
            opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64" || opcode == "div.rn.f64" ||
            opcode == "sqrt.rn.f32" || opcode == "sqrt.approx.f32" ||
            opcode == "rsqrt.approx.f32" || opcode == "sin.approx.f32" || opcode == "cos.approx.f32" ||
-           opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32" || opcode == "tanh.approx.f32";
+           opcode == "lg2.approx.f32" || opcode == "ex2.approx.f32" || opcode == "tanh.approx.f32" ||
+           opcode == "sin.approx.f64" || opcode == "cos.approx.f64" ||
+           opcode == "lg2.approx.f64" || opcode == "ex2.approx.f64";
 }
 
 int memory_latency(const Instruction& inst, const L1Cache& cache, const ConstCache& constant,

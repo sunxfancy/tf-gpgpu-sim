@@ -975,6 +975,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned tex_height = 0;
     unsigned surf_width = 0;
     unsigned surf_height = 0;
+    unsigned surf_depth = 0;
     std::unordered_map<std::string, std::uint64_t> params;
     std::unordered_map<std::string, std::uint64_t> params_hi;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
@@ -1097,6 +1098,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             surf_width = static_cast<unsigned>(number(trim(line.substr(20))));
         } else if (line.rfind("// gpusim.surfheight ", 0) == 0) {
             surf_height = static_cast<unsigned>(number(trim(line.substr(21))));
+        } else if (line.rfind("// gpusim.surfdepth ", 0) == 0) {
+            surf_depth = static_cast<unsigned>(number(trim(line.substr(20))));
+        } else if (line.rfind("// gpusim.surf3 ", 0) == 0) {
+            std::istringstream in(line.substr(16));
+            std::string x, y, z, value;
+            if (!(in >> x >> y >> z >> value)) throw std::runtime_error("invalid gpusim.surf3 line");
+            if (!surf_width || !surf_height) throw std::runtime_error("gpusim.surf3 needs gpusim.surfwidth and gpusim.surfheight");
+            surface[(number(z) * surf_height + number(y)) * surf_width + number(x)] = number(value);
         } else if (line.rfind("// gpusim.surf2 ", 0) == 0) {
             std::istringstream in(line.substr(16));
             std::string x, y, value;
@@ -1796,6 +1805,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             if (opcode.rfind("mma.load.", 0) == 0) opcode.replace(0, 3, "wmma");
             else if (opcode.rfind("mma.store.", 0) == 0) opcode.replace(0, 3, "wmma");
             else if (opcode.rfind("mma.mma.", 0) == 0) opcode.replace(0, 3, "wmma");
+            if (opcode.rfind("wmma.sync.", 0) == 0) opcode.replace(0, 4, "wmma.mma");
             round_mode = FE_TONEAREST;
             nan_minmax = false;
             xorsign_minmax = false;
@@ -1880,6 +1890,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             else if (opcode == "rcp.f32") opcode = "rcp.approx.f32";
             else if (opcode == "rsqrt.f32") opcode = "rsqrt.approx.f32";
             else if (opcode == "sqrt.f32") opcode = "sqrt.approx.f32";
+            if (opcode == "sin.f64") opcode = "sin.approx.f64";
+            else if (opcode == "cos.f64") opcode = "cos.approx.f64";
+            else if (opcode == "lg2.f64") opcode = "lg2.approx.f64";
+            else if (opcode == "ex2.f64") opcode = "ex2.approx.f64";
             if (opcode.rfind("cvt.", 0) == 0) {
                 auto rewrite_integer_round = [&](const char* from, const char* to) {
                     auto at = opcode.find(from);
@@ -1950,6 +1964,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             if (opcode == "add.bf16") opcode = "add.rn.bf16";
             else if (opcode == "sub.bf16") opcode = "sub.rn.bf16";
             else if (opcode == "mul.bf16") opcode = "mul.rn.bf16";
+            if (opcode == "add.bf16x2") opcode = "add.rn.bf16x2";
+            else if (opcode == "sub.bf16x2") opcode = "sub.rn.bf16x2";
+            else if (opcode == "mul.bf16x2") opcode = "mul.rn.bf16x2";
             if (opcode == "add.cc.s32") opcode = "add.cc.u32";
             else if (opcode == "sub.cc.s32") opcode = "sub.cc.u32";
             else if (opcode == "addc.s32") opcode = "addc.u32";
@@ -2847,11 +2864,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
-            } else if (opcode == "bar.warp.sync") {
+            } else if (opcode == "bar.warp.sync" || opcode == "bar.warp") {
                 std::string mask_text;
-                next(mask_text);
+                if (in >> mask_text) {
+                    if (!mask_text.empty() && mask_text.back() == ',') mask_text.pop_back();
+                    if (!mask_text.empty() && mask_text[0] == '%') inst.src.push_back(reg_id(mask_text));
+                }
                 inst.kind = 'A';
-                if (!mask_text.empty() && mask_text[0] == '%') inst.src.push_back(reg_id(mask_text));
             } else if (opcode == "activemask.b32") {
                 next(a);
                 std::uint32_t mask = 0;
@@ -3262,7 +3281,9 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
             } else if (opcode == "abs.f64" || opcode == "neg.f64" || opcode == "sqrt.rn.f64" ||
                        opcode == "rcp.approx.f64" || opcode == "rcp.rn.f64" ||
-                       opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64") {
+                       opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64" ||
+                       opcode == "sin.approx.f64" || opcode == "cos.approx.f64" ||
+                       opcode == "lg2.approx.f64" || opcode == "ex2.approx.f64") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
@@ -3271,6 +3292,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     else if (opcode == "neg.f64") value = -value;
                     else if (opcode == "sqrt.rn.f64") value = std::sqrt(value);
                     else if (opcode == "rsqrt.approx.f64" || opcode == "rsqrt.rn.f64") value = 1.0 / std::sqrt(value);
+                    else if (opcode == "sin.approx.f64") value = std::sin(value);
+                    else if (opcode == "cos.approx.f64") value = std::cos(value);
+                    else if (opcode == "lg2.approx.f64") value = std::log2(value);
+                    else if (opcode == "ex2.approx.f64") value = std::exp2(value);
                     else value = 1.0 / value;
                     state[tid].reg[a] = double_bits(value);
                 }
@@ -3310,15 +3335,16 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
-            } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" ||
-                       opcode == "sust.1d.u32" || opcode == "sust.2d.u32" ||
+            } else if (opcode == "suld.1d.u32" || opcode == "suld.2d.u32" || opcode == "suld.3d.u32" ||
+                       opcode == "sust.1d.u32" || opcode == "sust.2d.u32" || opcode == "sust.3d.u32" ||
                        opcode.rfind("suld.b.", 0) == 0 || opcode.rfind("sust.b.", 0) == 0 ||
                        opcode.rfind("suld.p.", 0) == 0 || opcode.rfind("sust.p.", 0) == 0 ||
                        opcode.rfind("sured.", 0) == 0) {
                 const bool reduce = opcode.rfind("sured.", 0) == 0;
                 const bool load = opcode.rfind("suld.", 0) == 0;
                 const bool two_d = opcode.find(".2d") != std::string::npos;
-                std::string index_text, y_text, value_text;
+                const bool three_d = opcode.find(".3d") != std::string::npos;
+                std::string index_text, y_text, z_text, value_text;
                 std::string reduce_op;
                 bool signed_reduce = opcode.find(".s32") != std::string::npos;
                 std::string clamp = "trap";
@@ -3356,15 +3382,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         auto split = inside.find(',');
                         index_text = split == std::string::npos ? inside : inside.substr(0, split);
                         while (!index_text.empty() && index_text.back() == ' ') index_text.pop_back();
-                        if (two_d) {
+                        if (two_d || three_d) {
                             if (split == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
                             y_text = inside.substr(split + 1);
                             while (!y_text.empty() && y_text.front() == ' ') y_text.erase(y_text.begin());
+                            if (three_d) {
+                                auto ysplit = y_text.find(',');
+                                if (ysplit == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
+                                z_text = y_text.substr(ysplit + 1);
+                                y_text.resize(ysplit);
+                                while (!y_text.empty() && y_text.back() == ' ') y_text.pop_back();
+                                while (!z_text.empty() && z_text.front() == ' ') z_text.erase(z_text.begin());
+                            }
                         }
                         next(value_text);
                     } else {
                         index_text = a;
-                        if (two_d) next(y_text);
+                        if (two_d || three_d) next(y_text);
+                        if (three_d) next(z_text);
                         next(value_text);
                     }
                 } else {
@@ -3399,9 +3434,18 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (!coord.empty() && coord.back() == '}') coord.pop_back();
                         auto split = coord.find(',');
                         index_text = split == std::string::npos ? coord : coord.substr(0, split);
-                        if (two_d && split != std::string::npos) y_text = coord.substr(split + 1);
-                    } else if (two_d) {
+                        if ((two_d || three_d) && split != std::string::npos) {
+                            y_text = coord.substr(split + 1);
+                            if (three_d) {
+                                auto ysplit = y_text.find(',');
+                                if (ysplit == std::string::npos) throw std::runtime_error("invalid PTX surface operand");
+                                z_text = y_text.substr(ysplit + 1);
+                                y_text.resize(ysplit);
+                            }
+                        }
+                    } else if (two_d || three_d) {
                         next(y_text);
+                        if (three_d) next(z_text);
                     }
                     if (!load) next(value_text);
                     if (!value_text.empty() && value_text.front() == '{') {
@@ -3417,47 +3461,67 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 else if (!value_text.empty() && value_text[0] == '%') inst.src.push_back(reg_id(value_text));
                 if (!index_text.empty() && index_text[0] == '%') inst.src.push_back(reg_id(index_text));
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
+                if (!z_text.empty() && z_text[0] == '%') inst.src.push_back(reg_id(z_text));
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto index = operand(state[tid], index_text, tid, threads);
                     std::uint64_t y_index = 0;
-                    if (two_d) y_index = operand(state[tid], y_text, tid, threads);
+                    std::uint64_t z_index = 0;
+                    if (two_d || three_d) y_index = operand(state[tid], y_text, tid, threads);
+                    if (three_d) z_index = operand(state[tid], z_text, tid, threads);
                     if (opcode.find(".b.") != std::string::npos) {
                         const unsigned elem = opcode.find(".b8") != std::string::npos ? 1u :
                                               opcode.find(".b16") != std::string::npos ? 2u : 4u;
                         index /= elem;
                         y_index /= elem;
+                        z_index /= elem;
                     }
-                    if (two_d) {
+                    if (three_d) {
+                        if (!surf_width || !surf_height) throw std::runtime_error("surface 3d needs gpusim.surfwidth and gpusim.surfheight");
+                        index = (z_index * surf_height + y_index) * surf_width + index;
+                    } else if (two_d) {
                         if (!surf_width) throw std::runtime_error("surface 2d needs gpusim.surfwidth");
                         index = y_index * surf_width + index;
                     }
                     if (reduce) {
                         unsigned width = surf_width;
                         unsigned height = surf_height;
+                        unsigned depth = surf_depth;
                         if (!width) {
                             for (const auto& item : surface) width = std::max(width, static_cast<unsigned>(item.first) + 1u);
                         }
-                        if (two_d && !height && width) {
+                        if ((two_d || three_d) && !height && width) {
                             for (const auto& item : surface)
                                 height = std::max(height, static_cast<unsigned>(item.first / width) + 1u);
                         }
+                        if (three_d && !depth && width && height) {
+                            for (const auto& item : surface)
+                                depth = std::max(depth, static_cast<unsigned>(item.first / (width * height)) + 1u);
+                        }
                         std::int64_t x = static_cast<std::int64_t>(operand(state[tid], index_text, tid, threads));
-                        std::int64_t y = two_d ? static_cast<std::int64_t>(operand(state[tid], y_text, tid, threads)) : 0;
+                        std::int64_t y = (two_d || three_d) ? static_cast<std::int64_t>(operand(state[tid], y_text, tid, threads)) : 0;
+                        std::int64_t z = three_d ? static_cast<std::int64_t>(operand(state[tid], z_text, tid, threads)) : 0;
                         bool out = x < 0 || (width && static_cast<unsigned>(x) >= width) ||
-                                   (two_d && (y < 0 || (height && static_cast<unsigned>(y) >= height)));
+                                   ((two_d || three_d) && (y < 0 || (height && static_cast<unsigned>(y) >= height))) ||
+                                   (three_d && (z < 0 || (depth && static_cast<unsigned>(z) >= depth)));
                         if (out && clamp == "trap") throw std::runtime_error("PTX surface reduction out of bounds");
                         if (out && clamp == "zero") continue;
                         if (out && clamp == "clamp") {
                             if (x < 0) x = 0;
                             if (width && static_cast<unsigned>(x) >= width) x = width - 1;
-                            if (two_d) {
+                            if (two_d || three_d) {
                                 if (y < 0) y = 0;
                                 if (height && static_cast<unsigned>(y) >= height) y = height - 1;
                             }
+                            if (three_d) {
+                                if (z < 0) z = 0;
+                                if (depth && static_cast<unsigned>(z) >= depth) z = depth - 1;
+                            }
                         }
-                        index = two_d ? static_cast<std::uint64_t>(y) * width + static_cast<std::uint64_t>(x)
-                                      : static_cast<std::uint64_t>(x);
+                        index = three_d ? (static_cast<std::uint64_t>(z) * height + static_cast<std::uint64_t>(y)) * width +
+                                              static_cast<std::uint64_t>(x)
+                                      : two_d ? static_cast<std::uint64_t>(y) * width + static_cast<std::uint64_t>(x)
+                                              : static_cast<std::uint64_t>(x);
                     }
                     inst.addresses.push_back(index * 4);
                     if (load) {
@@ -4003,7 +4067,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     std::uint32_t value = 0;
                     if (query == "width") value = lod ? 0u : width;
                     else if (query == "height") value = lod ? 0u : height;
-                    else if (query == "depth") value = lod ? 0u : 1u;
+                    else if (query == "depth") value = lod ? 0u : (surface_query && surf_depth ? surf_depth : 1u);
                     else if (level) throw std::runtime_error("unsupported PTX instruction " + opcode);
                     else if (query == "channel_data_type") value = 3;
                     else if (query == "channel_order") value = 0;
@@ -4391,13 +4455,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%' && !special_reg(b)) inst.src.push_back(reg_id(b));
-            } else if (opcode == "cvt.f32.bf16" || opcode == "cvt.rn.bf16.f32" ||
+            } else if (opcode == "cvt.f32.bf16" || opcode == "cvt.rn.f32.bf16" || opcode == "cvt.rn.bf16.f32" ||
                        opcode == "cvt.rn.bf16.s32" || opcode == "cvt.rn.bf16.u32" ||
                        opcode == "cvt.rzi.s32.bf16" || opcode == "cvt.rzi.u32.bf16") {
                 next(a); next(b);
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    if (opcode == "cvt.f32.bf16")
+                    if (opcode == "cvt.f32.bf16" || opcode == "cvt.rn.f32.bf16")
                         state[tid].reg[a] = float_bits(bf16_to_float(static_cast<std::uint16_t>(operand(state[tid], b, tid, threads))));
                     else if (opcode == "cvt.rn.bf16.s32")
                         state[tid].reg[a] = float_to_bf16(static_cast<float>(static_cast<std::int32_t>(operand(state[tid], b, tid, threads))));
