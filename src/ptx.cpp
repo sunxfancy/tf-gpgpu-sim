@@ -1759,7 +1759,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         }
                     }
                 }
-                if (a == "cudaGetParameterBufferV2" || a == "cudaLaunchDeviceV2") {
+                if (a == "cudaGetParameterBufferV2" || a == "cudaLaunchDeviceV2" || a == "cudaStreamCreateWithFlags") {
                     auto frame_value = [&](unsigned tid, const std::string& name) {
                         if (frames[tid].back().count(name)) return frames[tid].back()[name];
                         return operand(state[tid], name, tid, threads);
@@ -1780,7 +1780,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             tpc[tid] = pc + 1;
                             continue;
                         }
-                        if (a == "cudaGetParameterBufferV2") {
+                        if (a == "cudaStreamCreateWithFlags") {
+                            if (actuals.size() != 2) throw std::runtime_error("PTX cudaStreamCreateWithFlags requires two arguments");
+                            std::uint64_t slot = frame_value(tid, actuals[0]);
+                            std::uint64_t flags = frame_value(tid, actuals[1]);
+                            if (flags != 1) throw std::runtime_error("PTX device stream flags must be cudaStreamNonBlocking");
+                            if (!device_space->device_stream_next) device_space->device_stream_next = 1;
+                            std::uint64_t stream = device_space->device_stream_next++;
+                            std::uint64_t key = ((static_cast<std::uint64_t>(cta * threads + tid) << 32) | slot);
+                            store_bytes(local, key, stream, 8);
+                            write_return(tid, 0);
+                        } else if (a == "cudaGetParameterBufferV2") {
                             if (actuals.size() != 4) throw std::runtime_error("PTX cudaGetParameterBufferV2 requires four arguments");
                             std::uint64_t function = frame_value(tid, actuals[0]);
                             std::string child;
