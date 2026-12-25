@@ -1,0 +1,82 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 64
+// gpusim.param vec 0x2000
+// gpusim.param count 48
+// gpusim.mem 0x2000 1
+// gpusim.mem 0x2004 2
+// gpusim.mem 0x2008 3
+// gpusim.mem 0x200c 4
+// gpusim.mem 0x2010 5
+// gpusim.mem 0x2014 6
+// gpusim.mem 0x2018 7
+// gpusim.mem 0x201c 8
+// gpusim.mem 0x2020 9
+// gpusim.mem 0x2024 10
+// gpusim.mem 0x2028 11
+// gpusim.mem 0x202c 12
+// gpusim.mem 0x2030 13
+// gpusim.mem 0x2034 14
+// gpusim.mem 0x2038 15
+// gpusim.mem 0x203c 16
+// gpusim.mem 0x2040 17
+// gpusim.mem 0x2044 18
+// gpusim.mem 0x2048 19
+// gpusim.mem 0x204c 20
+// gpusim.mem 0x2050 21
+// gpusim.mem 0x2054 22
+// gpusim.mem 0x2058 23
+// gpusim.mem 0x205c 24
+// gpusim.mem 0x2060 25
+// gpusim.mem 0x2064 26
+// gpusim.mem 0x2068 27
+// gpusim.mem 0x206c 28
+// gpusim.mem 0x2070 29
+// gpusim.mem 0x2074 30
+// gpusim.mem 0x2078 31
+// gpusim.mem 0x207c 32
+// gpusim.mem 0x2080 33
+// gpusim.mem 0x2084 34
+// gpusim.mem 0x2088 35
+// gpusim.mem 0x208c 36
+// gpusim.mem 0x2090 37
+// gpusim.mem 0x2094 38
+// gpusim.mem 0x2098 39
+// gpusim.mem 0x209c 40
+// gpusim.mem 0x20a0 41
+// gpusim.mem 0x20a4 42
+// gpusim.mem 0x20a8 43
+// gpusim.mem 0x20ac 44
+// gpusim.mem 0x20b0 45
+// gpusim.mem 0x20b4 46
+// gpusim.mem 0x20b8 47
+// gpusim.mem 0x20bc 48
+// gpusim.mem 0x20c0 49
+// gpusim.expect 0x2000 2
+// gpusim.expect 0x20bc 49
+// gpusim.expect 0x20c0 49
+
+.visible .entry wave_bound(
+    .param .u64 vec,
+    .param .u32 count
+)
+{
+    .reg .pred %p1;
+    .reg .u32 %r<5>;
+    .reg .u64 %rd<5>;
+    ld.param.u64 %rd1, [vec];
+    ld.param.u32 %r1, [count];
+    mov.u32 %r2, %tid.x;
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra DONE;
+    mul.wide.u32 %rd2, %r2, 4;
+    add.u64 %rd3, %rd2, %rd1;
+    cvta.to.global.u64 %rd4, %rd3;
+    ld.global.u32 %r3, [%rd4];
+    add.u32 %r4, %r3, 1;
+    st.global.u32 [%rd4], %r4;
+DONE:
+    exit;
+}

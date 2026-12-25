@@ -506,8 +506,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     if (config && config->sms > 0) sms = static_cast<unsigned>(config->sms);
     if (!threads || !grid || program.empty()) throw std::runtime_error("empty PTX kernel");
     {
+        std::size_t wave_start = 0;
+        if (!kernel_name.empty()) {
+            auto found = entries.find(kernel_name);
+            if (found != entries.end()) wave_start = found->second;
+        }
         std::vector<WarpTrace> wave;
-        if (run_ptx_wave(program, params, memory, ntid_x, ntid_y, ntid_z, grid_x, grid_y, grid_z, wave)) {
+        if (run_ptx_wave(program, labels, wave_start, params, symbols, memory,
+                         ntid_x, ntid_y, ntid_z, grid_x, grid_y, grid_z, wave)) {
             for (const auto& item : expect) {
                 if (load_bytes(memory, item.first, word_width(item.second), false, "PTX result mismatch") != item.second)
                     throw std::runtime_error("PTX result mismatch");

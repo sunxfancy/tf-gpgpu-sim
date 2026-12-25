@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Run integer kernels with compares and predicated branches as a masked TensorFlow thread wave. `examples/wavepred.ptx` reports `cycles=115 issued=24 warps=2`.
+
 ### Changed
 
 - Split the simulator into trace, scalar model, TensorFlow graph, and driver modules.
