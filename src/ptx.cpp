@@ -2302,29 +2302,47 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 next(b);
                 std::string pname = param_name(b);
+                const std::uint64_t param_mask = param_width == 8 ? ~std::uint64_t{0} :
+                                                 (std::uint64_t{1} << (param_width * 8u)) - 1u;
+                auto param_piece = [&](unsigned tid, const std::string& key, bool& found) {
+                    found = false;
+                    auto local = frames[tid].back().find(key);
+                    if (local != frames[tid].back().end() && key != "__funcname") {
+                        found = true;
+                        return local->second;
+                    }
+                    auto item = params.find(key);
+                    if (item == params.end()) return std::uint64_t{0};
+                    found = true;
+                    return item->second;
+                };
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
-                    std::uint64_t packed = 0;
-                    auto local = frames[tid].back().find(pname);
-                    if (local != frames[tid].back().end() && pname != "__funcname") packed = local->second;
-                    else {
-                        auto found = params.find(pname);
-                        if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + pname);
-                        packed = found->second;
-                    }
+                    auto plus = pname.find('+');
+                    std::string base = plus == std::string::npos ? pname : pname.substr(0, plus);
+                    unsigned base_off = plus == std::string::npos ? 0u : static_cast<unsigned>(number(pname.substr(plus + 1)));
+                    bool found = false;
+                    std::uint64_t packed = param_piece(tid, pname, found);
+                    if (!found) throw std::runtime_error("undefined PTX parameter " + pname);
                     std::uint64_t high = 0;
                     auto found_hi = params_hi.find(pname);
                     if (found_hi != params_hi.end()) high = found_hi->second;
                     for (unsigned lane = 0; lane < lanes_in_param; ++lane) {
-                        std::uint64_t piece = 0;
-                        if (param_width == 8) piece = lane == 0 ? packed : high;
-                        else {
+                        unsigned lane_off = base_off + lane * param_width;
+                        std::string key = lane_off ? base + "+" + std::to_string(lane_off) : base;
+                        bool lane_found = false;
+                        std::uint64_t piece = param_piece(tid, key, lane_found);
+                        if (lane_found && (lane == 0 || key != pname)) {
+                            piece &= param_mask;
+                        } else if (param_width == 8) {
+                            piece = lane == 0 ? packed : high;
+                        } else {
                             std::uint64_t word = lane < 2 ? packed : high;
                             piece = (word >> ((lane % 2u) * 32u)) & 0xffffffffu;
                         }
                         state[tid].reg[dests[lane]] = piece;
                     }
-                    if (lanes_in_param == 1) state[tid].reg[dests[0]] = packed;
+                    if (lanes_in_param == 1) state[tid].reg[dests[0]] = packed & param_mask;
                 }
                 for (const auto& dest : dests) inst.dest.push_back(reg_id(dest));
             } else if (opcode.rfind("set.", 0) == 0 &&

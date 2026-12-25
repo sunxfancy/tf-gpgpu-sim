@@ -1,0 +1,24 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.param args 3
+// gpusim.param args+4 4
+// gpusim.expect 0x200 3
+// gpusim.expect 0x204 4
+// gpusim.expect 0x208 7
+
+.visible .entry param_bytes(
+    .param .align 4 .b8 args[8]
+)
+{
+    .reg .u32 %r<4>;
+    ld.param.v2.u32 {%r1, %r2}, [args];
+    ld.param.u32 %r3, [args+4];
+    add.u32 %r3, %r1, %r3;
+    st.global.u32 [0x200], %r1;
+    st.global.u32 [0x204], %r2;
+    st.global.u32 [0x208], %r3;
+    exit;
+}

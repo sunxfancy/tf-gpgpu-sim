@@ -1522,6 +1522,41 @@ int main(int argc, char** argv) {
             return 1;
         }
         }
+        const char* bytes_ptx =
+            ".version 6.4\n"
+            ".target sm_50\n"
+            ".address_size 64\n"
+            ".visible .entry parambytes(\n"
+            "    .param .align 4 .b8 args[8],\n"
+            "    .param .u64 out\n"
+            ")\n"
+            "{\n"
+            "    .reg .u32 %r<3>;\n"
+            "    .reg .u64 %rd<2>;\n"
+            "    ld.param.v2.u32 {%r1, %r2}, [args];\n"
+            "    add.u32 %r1, %r1, %r2;\n"
+            "    ld.param.u64 %rd1, [out];\n"
+            "    st.global.u32 [%rd1], %r1;\n"
+            "    exit;\n"
+            "}\n";
+        void** bytes_fatbin = __cudaRegisterFatBinary(const_cast<char*>(bytes_ptx));
+        static char bytes_host;
+        __cudaRegisterFunction(bytes_fatbin, &bytes_host, const_cast<char*>("parambytes"), "parambytes",
+                               -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* bytes_out = nullptr;
+        check(cudaMalloc(&bytes_out, 4), "cudaMalloc");
+        auto bytes_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(bytes_out));
+        std::uint32_t bytes_args[2] = {3, 4};
+        void* bytes_params[2] = {bytes_args, &bytes_address};
+        check(cudaLaunchKernel(&bytes_host, dim3(1), dim3(1), bytes_params, 0, nullptr), "cudaLaunchKernel");
+        std::uint32_t bytes_value = 0;
+        check(cudaMemcpy(&bytes_value, bytes_out, sizeof(bytes_value), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        check(cudaFree(bytes_out), "cudaFree");
+        __cudaUnregisterFatBinary(bytes_fatbin);
+        if (bytes_value != 7) {
+            std::cerr << "parameter bytes mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

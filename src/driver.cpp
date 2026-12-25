@@ -356,18 +356,44 @@ std::vector<Param> read_params(const std::string& path, const std::string& entry
     std::vector<Param> params;
     std::size_t pos = 0;
     while ((pos = signature.find(".param", pos)) != std::string::npos) {
-        auto type_start = signature.find('.', pos + 6);
-        if (type_start == std::string::npos) break;
-        auto type_end = signature.find_first_of(" \t\r\n", type_start);
-        auto name_start = signature.find_first_not_of(" \t\r\n", type_end);
-        if (name_start == std::string::npos) break;
-        auto name_end = signature.find_first_of(" \t\r\n,)", name_start);
+        pos += 6;
+        auto skip = [&] {
+            while (pos < signature.size() && (signature[pos] == ' ' || signature[pos] == '\t' ||
+                                               signature[pos] == '\r' || signature[pos] == '\n'))
+                ++pos;
+        };
+        skip();
+        if (signature.compare(pos, 6, ".align") == 0) {
+            pos += 6;
+            skip();
+            while (pos < signature.size() && signature[pos] >= '0' && signature[pos] <= '9') ++pos;
+            skip();
+        }
+        if (pos >= signature.size() || signature[pos] != '.') break;
+        auto type_end = signature.find_first_of(" \t\r\n", pos);
+        if (type_end == std::string::npos) break;
+        std::string type = signature.substr(pos, type_end - pos);
+        pos = type_end;
+        skip();
+        auto name_end = signature.find_first_of(" \t\r\n,[]", pos);
+        if (name_end == pos) break;
+        if (name_end == std::string::npos) name_end = signature.size();
         Param param;
-        param.name = signature.substr(name_start, name_end - name_start);
-        std::string type = signature.substr(type_start, type_end - type_start);
-        param.bytes = type == ".u64" || type == ".b64" || type == ".s64" || type == ".f64" ? 8u : 4u;
-        params.push_back(param);
+        param.name = signature.substr(pos, name_end - pos);
+        unsigned count = 1;
         pos = name_end;
+        skip();
+        if (pos < signature.size() && signature[pos] == '[') {
+            auto close = signature.find(']', pos);
+            if (close == std::string::npos) break;
+            count = static_cast<unsigned>(std::stoul(signature.substr(pos + 1, close - pos - 1)));
+            pos = close + 1;
+        }
+        unsigned elem = type == ".u64" || type == ".b64" || type == ".s64" || type == ".f64" ? 8u :
+                        type == ".u16" || type == ".s16" || type == ".b16" || type == ".f16" ? 2u :
+                        type == ".u8" || type == ".s8" || type == ".b8" ? 1u : 4u;
+        param.bytes = elem * count;
+        params.push_back(param);
     }
     return params;
 }
@@ -1413,12 +1439,20 @@ CUresult cuLaunchKernel(CUfunction function,
         launch.threads[2] = block_z;
         for (std::size_t i = 0; i < found->second.params.size(); ++i) {
             if (!params[i]) return CUDA_ERROR_INVALID_VALUE;
-            std::uint64_t value = 0;
-            if (found->second.params[i].bytes == 8)
-                value = *static_cast<const std::uint64_t*>(params[i]);
-            else
-                value = *static_cast<const std::uint32_t*>(params[i]);
-            launch.params[found->second.params[i].name] = value;
+            const auto& param = found->second.params[i];
+            const auto* data = static_cast<const std::uint8_t*>(params[i]);
+            auto slice = [&](unsigned offset, unsigned width) {
+                std::uint64_t value = 0;
+                for (unsigned byte = 0; byte < width && offset + byte < param.bytes; ++byte)
+                    value |= static_cast<std::uint64_t>(data[offset + byte]) << (8 * byte);
+                return value;
+            };
+            unsigned base_width = param.bytes >= 8 ? 8u : param.bytes;
+            launch.params[param.name] = slice(0, base_width);
+            for (unsigned offset = 4; offset < param.bytes; offset += 4) {
+                unsigned width = (offset % 8 == 0 && offset + 8 <= param.bytes) ? 8u : std::min(4u, param.bytes - offset);
+                launch.params[param.name + "+" + std::to_string(offset)] = slice(offset, width);
+            }
         }
         for (const auto& item : managed_by_host) {
             auto* source = static_cast<const std::uint8_t*>(item.second.host);
@@ -3167,15 +3201,13 @@ CUresult cuParamSetf(CUfunction function, int offset, float value) {
 CUresult launch_packed(CUfunction function, unsigned grid_x, unsigned grid_y, unsigned grid_z, CUstream stream) {
     auto found = functions.find(function);
     if (found == functions.end()) return CUDA_ERROR_INVALID_HANDLE;
-    std::vector<std::uint64_t> values(found->second.params.size());
     std::vector<void*> params(found->second.params.size());
     std::size_t offset = 0;
     for (std::size_t i = 0; i < found->second.params.size(); ++i) {
         unsigned width = found->second.params[i].bytes ? found->second.params[i].bytes : 4;
         offset = (offset + width - 1) / width * width;
         if (offset + width > found->second.packed.size()) return CUDA_ERROR_INVALID_VALUE;
-        std::memcpy(&values[i], found->second.packed.data() + offset, width);
-        params[i] = &values[i];
+        params[i] = found->second.packed.data() + offset;
         offset += width;
     }
     return cuLaunchKernel(function, grid_x, grid_y, grid_z,
