@@ -908,6 +908,36 @@ int main(int argc, char** argv) {
             std::cerr << "peer access mismatch\n";
             return 1;
         }
+        CUdeviceptr rows16 = 0;
+        check(cuMemAlloc(&rows16, 16), "cuMemAlloc");
+        check(cuMemsetD2D16(rows16, 8, 0x1234, 2, 2), "cuMemsetD2D16");
+        std::uint16_t row_words[4] = {};
+        check(cuMemcpyDtoH(row_words, rows16, 4), "cuMemcpyDtoH");
+        check(cuMemcpyDtoH(row_words + 2, rows16 + 8, 4), "cuMemcpyDtoH");
+        if (row_words[0] != 0x1234 || row_words[1] != 0x1234 ||
+            row_words[2] != 0x1234 || row_words[3] != 0x1234) {
+            std::cerr << "memset d2d16 mismatch\n";
+            return 1;
+        }
+        unsigned memory_kind = 0;
+        CUdeviceptr device_again = 0;
+        int pointer_attrs[2] = {2, 3};
+        void* attribute_data[2] = {&memory_kind, &device_again};
+        check(cuPointerGetAttributes(2, pointer_attrs, attribute_data, rows16), "cuPointerGetAttributes");
+        if (memory_kind != 2 || device_again != rows16) {
+            std::cerr << "pointer attributes mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(rows16), "cuMemFree");
+        CUcontext attached = nullptr;
+        check(cuCtxAttach(&attached, 0), "cuCtxAttach");
+        check(cuCtxDetach(attached), "cuCtxDetach");
+        std::size_t tex_align = 1;
+        check(cudaGetTextureAlignmentOffset(&tex_align, &texref), "cudaGetTextureAlignmentOffset");
+        if (tex_align != 0) {
+            std::cerr << "texture alignment mismatch\n";
+            return 1;
+        }
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");
