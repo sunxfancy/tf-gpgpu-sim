@@ -268,6 +268,9 @@ bool ftz_active = false;
 bool sat_active = false;
 bool nan_minmax = false;
 bool xorsign_minmax = false;
+bool abs_minmax = false;
+bool mip_level = false;
+bool mip_grad = false;
 int round_mode = FE_TONEAREST;
 
 struct RoundScope {
@@ -857,6 +860,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
     unsigned surf_width = 0;
     unsigned surf_height = 0;
     std::unordered_map<std::string, std::uint64_t> params;
+    std::unordered_map<std::string, std::uint64_t> params_hi;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> expect_shared;
     std::vector<std::string> program;
@@ -948,6 +952,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             std::string name, value;
             if (!(in >> name >> value)) throw std::runtime_error("invalid gpusim.param line");
             params[name] = number(value);
+            std::string high;
+            if (in >> high) params_hi[name] = number(high);
         }
         else if (line.rfind("// gpusim.mem ", 0) == 0) {
             std::istringstream in(line.substr(14));
@@ -1656,6 +1662,22 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             round_mode = FE_TONEAREST;
             nan_minmax = false;
             xorsign_minmax = false;
+            abs_minmax = false;
+            mip_level = false;
+            mip_grad = false;
+            if (opcode.rfind("tex.base.", 0) == 0) opcode.erase(3, 5);
+            else if (opcode.rfind("tex.level.", 0) == 0) {
+                opcode.erase(3, 6);
+                mip_level = true;
+            } else if (opcode.rfind("tex.grad.", 0) == 0) {
+                opcode.erase(3, 5);
+                mip_grad = true;
+            }
+            if (opcode.rfind("barrier.", 0) == 0) opcode.replace(0, 8, "bar.");
+            if (opcode == "min.abs.f32" || opcode == "max.abs.f32") {
+                abs_minmax = true;
+                opcode.erase(opcode.find(".abs"), 4);
+            }
             if (opcode == "min.NaN.f32" || opcode == "max.NaN.f32" ||
                 opcode == "min.NaN.f64" || opcode == "max.NaN.f64") {
                 nan_minmax = true;
@@ -2432,12 +2454,17 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (found == params.end()) throw std::runtime_error("undefined PTX parameter " + pname);
                         packed = found->second;
                     }
+                    std::uint64_t high = 0;
+                    auto found_hi = params_hi.find(pname);
+                    if (found_hi != params_hi.end()) high = found_hi->second;
                     for (unsigned lane = 0; lane < lanes_in_param; ++lane) {
-                        std::uint64_t piece = param_width == 8 ? packed : ((packed >> (lane * param_width * 8u)) & 0xffffffffu);
-                        if (param_width == 8 && lanes_in_param > 1)
-                            throw std::runtime_error("vector ld.param wider than 64 bits is unsupported");
+                        std::uint64_t piece = 0;
+                        if (param_width == 8) piece = lane == 0 ? packed : high;
+                        else {
+                            std::uint64_t word = lane < 2 ? packed : high;
+                            piece = (word >> ((lane % 2u) * 32u)) & 0xffffffffu;
+                        }
                         state[tid].reg[dests[lane]] = piece;
-                        if (param_width == 8) break;
                     }
                     if (lanes_in_param == 1) state[tid].reg[dests[0]] = packed;
                 }
@@ -2612,10 +2639,11 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!c.empty() && c[0] == '%') inst.src.push_back(reg_id(c));
                 if (!addend.empty() && addend[0] == '%') inst.src.push_back(reg_id(addend));
-            } else if (opcode == "istypep.texref" || opcode == "istypep.samplerref" || opcode == "istypep.surfref") {
+            } else if (opcode == "istypep.texref" || opcode == "istypep.samplerref" || opcode == "istypep.surfref" ||
+                       opcode == "istypep.tex" || opcode == "istypep.sampler" || opcode == "istypep.surf") {
                 next(a); next(b);
-                const std::string want = opcode == "istypep.texref" ? ".texref" :
-                                         opcode == "istypep.samplerref" ? ".samplerref" : ".surfref";
+                const std::string want = (opcode == "istypep.texref" || opcode == "istypep.tex") ? ".texref" :
+                                         (opcode == "istypep.samplerref" || opcode == "istypep.sampler") ? ".samplerref" : ".surfref";
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     auto address = operand(state[tid], b, tid, threads);
@@ -3805,20 +3833,26 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                        opcode.rfind("tex.a1d.v2.", 0) == 0 ||
                        opcode == "tex.a2d.u32" || opcode.rfind("tex.a2d.v4.", 0) == 0 ||
                        opcode.rfind("tex.a2d.v2.", 0) == 0 ||
-                       opcode.rfind("tex.cube.", 0) == 0) {
+                       opcode.rfind("tex.cube.", 0) == 0 ||
+                       opcode.rfind("tex.acube.", 0) == 0 ||
+                       opcode.rfind("tex.2dms.", 0) == 0 ||
+                       opcode.rfind("tex.a2dms.", 0) == 0) {
                 const bool vector_tex = opcode.find(".v4.") != std::string::npos || opcode.find(".v2.") != std::string::npos;
                 const bool two_d = opcode.find(".2d.") != std::string::npos;
                 const bool three_d = opcode.find(".3d.") != std::string::npos;
                 const bool array_1d = opcode.find(".a1d.") != std::string::npos || opcode == "tex.a1d.u32";
                 const bool array_2d = opcode.find(".a2d.") != std::string::npos || opcode == "tex.a2d.u32";
                 const bool cube = opcode.find(".cube.") != std::string::npos;
+                const bool acube = opcode.find(".acube.") != std::string::npos;
+                const bool ms2d = opcode.find(".2dms.") != std::string::npos;
+                const bool array_ms = opcode.find(".a2dms.") != std::string::npos;
                 const bool float_coord = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0;
                 const bool float_tex = opcode.find(".v4.f32.") != std::string::npos ||
                                        opcode.find(".v2.f32.") != std::string::npos ||
                                        (!vector_tex && opcode.size() >= 4 &&
                                         opcode.compare(opcode.size() - 4, 4, ".f32") == 0);
                 std::vector<std::string> dests, coords;
-                std::string y_text, z_text, layer_text;
+                std::string y_text, z_text, layer_text, lod_text;
                 if (vector_tex) {
                     parse_list(dests);
                     next(b);
@@ -3849,23 +3883,41 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     }
                     if (dests.empty() || coords.empty()) throw std::runtime_error("invalid PTX texture operand");
                     a = dests.front();
-                    if (array_1d || array_2d) {
+                    if (array_1d || array_2d || array_ms) {
                         layer_text = coords.front();
-                        if (coords.size() < (array_2d ? 3u : 2u)) throw std::runtime_error("invalid PTX texture operand");
+                        if (coords.size() < (array_2d || array_ms ? 3u : 2u)) throw std::runtime_error("invalid PTX texture operand");
                         b = coords[1];
                         if (array_2d) y_text = coords[2];
-                    } else if (cube) {
+                        if (array_ms) {
+                            if (coords.size() < 4) throw std::runtime_error("invalid PTX texture operand");
+                            y_text = coords[2];
+                            z_text = coords[3];
+                        }
+                    } else if (cube || acube) {
+                        if (coords.size() < (acube ? 4u : 3u)) throw std::runtime_error("invalid PTX texture operand");
+                        if (acube) layer_text = coords[0];
+                        b = coords[acube ? 1 : 0];
+                        y_text = coords[acube ? 2 : 1];
+                        z_text = coords[acube ? 3 : 2];
+                    } else if (ms2d) {
                         if (coords.size() < 3) throw std::runtime_error("invalid PTX texture operand");
-                        b = coords[0];
-                        y_text = coords[1];
-                        z_text = coords[2];
+                        layer_text = coords[0];
+                        b = coords[1];
+                        y_text = coords[2];
                     } else {
                         b = coords.front();
                         if ((two_d || three_d) && coords.size() > 1) y_text = coords[1];
                         if (three_d && coords.size() > 2) z_text = coords[2];
                     }
+                    if (mip_level) next(lod_text);
+                    if (mip_grad) {
+                        std::vector<std::string> grad;
+                        parse_list(grad);
+                        parse_list(grad);
+                    }
                 } else {
                     next(a);
+                    if (mip_level || mip_grad) throw std::runtime_error("invalid PTX texture operand");
                     if (array_1d || array_2d) {
                         next(layer_text);
                         next(b);
@@ -3885,6 +3937,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
                 if (!z_text.empty() && z_text[0] == '%') inst.src.push_back(reg_id(z_text));
                 if (!layer_text.empty() && layer_text[0] == '%') inst.src.push_back(reg_id(layer_text));
+                if (!lod_text.empty() && lod_text[0] == '%') inst.src.push_back(reg_id(lod_text));
                 auto spatial = [&](unsigned tid, const std::string& text) {
                     if (float_coord || cube)
                         return static_cast<std::int64_t>(float_operand(state[tid], text, tid, threads));
@@ -3892,6 +3945,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 };
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
+                    if (mip_level && operand(state[tid], lod_text, tid, threads) != 0) {
+                        if (!a.empty() && a != "_") state[tid].reg[a] = 0;
+                        for (std::size_t i = 1; i < dests.size(); ++i) {
+                            if (dests[i] != "_" && !dests[i].empty() && dests[i][0] == '%')
+                                state[tid].reg[dests[i]] = 0;
+                        }
+                        continue;
+                    }
                     std::uint64_t index = 0;
                     if (array_1d) {
                         if (!tex_width) throw std::runtime_error("tex.a1d needs gpusim.texwidth");
@@ -3907,7 +3968,29 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         if (x < 0 || y < 0) throw std::runtime_error("PTX texture index is empty");
                         index = (layer * tex_height + static_cast<std::uint64_t>(y)) * tex_width +
                                 static_cast<std::uint64_t>(x);
-                    } else if (cube) {
+                    } else if (ms2d || array_ms) {
+                        if (!tex_width) throw std::runtime_error("tex.2dms needs gpusim.texwidth");
+                        auto sample = array_ms ? operand(state[tid], b, tid, threads)
+                                               : operand(state[tid], layer_text, tid, threads);
+                        if (sample != 0) {
+                            if (!a.empty() && a != "_") state[tid].reg[a] = 0;
+                            for (std::size_t i = 1; i < dests.size(); ++i) {
+                                if (dests[i] != "_" && !dests[i].empty() && dests[i][0] == '%')
+                                    state[tid].reg[dests[i]] = 0;
+                            }
+                            continue;
+                        }
+                        auto x = array_ms ? operand(state[tid], y_text, tid, threads)
+                                          : operand(state[tid], b, tid, threads);
+                        auto y = array_ms ? operand(state[tid], z_text, tid, threads)
+                                          : operand(state[tid], y_text, tid, threads);
+                        index = y * tex_width + x;
+                        if (array_ms) {
+                            if (!tex_height) throw std::runtime_error("tex.a2dms needs gpusim.texheight");
+                            auto layer = operand(state[tid], layer_text, tid, threads);
+                            index = (layer * tex_height + y) * tex_width + x;
+                        }
+                    } else if (cube || acube) {
                         if (!tex_width) throw std::runtime_error("tex.cube needs gpusim.texwidth");
                         const unsigned face_height = tex_height ? tex_height : tex_width;
                         float s = float_operand(state[tid], b, tid, threads);
@@ -3940,6 +4023,10 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         index = (static_cast<std::uint64_t>(face) * face_height + static_cast<std::uint64_t>(y)) *
                                     tex_width +
                                 static_cast<std::uint64_t>(x);
+                        if (acube) {
+                            auto layer = operand(state[tid], layer_text, tid, threads);
+                            index += layer * 6u * face_height * tex_width;
+                        }
                     } else {
                         index = operand(state[tid], b, tid, threads);
                         if (two_d) {
@@ -3962,10 +4049,13 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                             state[tid].reg[dests[i]] = 0;
                     }
                 }
-            } else if (opcode.rfind("tld4.", 0) == 0 && opcode.find(".2d.") != std::string::npos &&
-                       opcode.find(".v4.") != std::string::npos) {
+            } else if (opcode.rfind("tld4.", 0) == 0 && opcode.find(".v4.") != std::string::npos &&
+                       (opcode.find(".2d.") != std::string::npos || opcode.find(".a2d.") != std::string::npos ||
+                        opcode.find(".cube.") != std::string::npos)) {
                 const bool float_tex = opcode.find(".v4.f32.") != std::string::npos;
                 const bool float_coord = opcode.size() >= 4 && opcode.compare(opcode.size() - 4, 4, ".f32") == 0;
+                const bool array_2d = opcode.find(".a2d.") != std::string::npos;
+                const bool cube = opcode.find(".cube.") != std::string::npos;
                 std::vector<std::string> dests, coords;
                 parse_list(dests);
                 next(b);
@@ -3994,10 +4084,24 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 } else {
                     parse_list(coords);
                 }
-                if (dests.size() < 4 || coords.size() < 2) throw std::runtime_error("invalid PTX texture operand");
+                if (dests.size() < 4 || coords.size() < (array_2d || cube ? 3u : 2u))
+                    throw std::runtime_error("invalid PTX texture operand");
                 a = dests.front();
-                b = coords.front();
-                std::string y_text = coords[1];
+                std::string layer_text;
+                std::string y_text;
+                std::string z_text;
+                if (array_2d) {
+                    layer_text = coords[0];
+                    b = coords[1];
+                    y_text = coords[2];
+                } else if (cube) {
+                    b = coords[0];
+                    y_text = coords[1];
+                    z_text = coords[2];
+                } else {
+                    b = coords.front();
+                    y_text = coords[1];
+                }
                 inst.kind = 'T';
                 inst.width = 16;
                 for (const auto& dest : dests) {
@@ -4005,22 +4109,66 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
                 if (!y_text.empty() && y_text[0] == '%') inst.src.push_back(reg_id(y_text));
+                if (!z_text.empty() && z_text[0] == '%') inst.src.push_back(reg_id(z_text));
+                if (!layer_text.empty() && layer_text[0] == '%') inst.src.push_back(reg_id(layer_text));
                 if (!tex_width) throw std::runtime_error("tld4 needs gpusim.texwidth");
+                if (array_2d && !tex_height) throw std::runtime_error("tld4.a2d needs gpusim.texheight");
                 for (unsigned tid : active) {
                     if (!enabled(tid)) continue;
                     std::int64_t x = 0, y = 0;
-                    if (float_coord) {
+                    std::uint64_t layer = 0;
+                    unsigned face = 0;
+                    const unsigned face_height = tex_height ? tex_height : tex_width;
+                    if (cube) {
+                        float s = float_operand(state[tid], b, tid, threads);
+                        float t = float_operand(state[tid], y_text, tid, threads);
+                        float r = float_operand(state[tid], z_text, tid, threads);
+                        float ax = std::fabs(s), ay = std::fabs(t), az = std::fabs(r);
+                        float sc = 0, tc = 0, ma = 1;
+                        face = 4;
+                        if (ax >= ay && ax >= az && ax > 0) {
+                            ma = ax;
+                            if (s >= 0) { face = 0; sc = -r; tc = -t; }
+                            else { face = 1; sc = r; tc = -t; }
+                        } else if (ay >= az && ay > 0) {
+                            ma = ay;
+                            if (t >= 0) { face = 2; sc = s; tc = r; }
+                            else { face = 3; sc = s; tc = -r; }
+                        } else if (az > 0) {
+                            ma = az;
+                            if (r >= 0) { face = 4; sc = s; tc = -t; }
+                            else { face = 5; sc = -s; tc = -t; }
+                        }
+                        float u = (sc / ma + 1.0f) * 0.5f;
+                        float v = (tc / ma + 1.0f) * 0.5f;
+                        x = static_cast<std::int64_t>(std::floor(u * static_cast<float>(tex_width)));
+                        y = static_cast<std::int64_t>(std::floor(v * static_cast<float>(face_height)));
+                    } else if (float_coord) {
                         x = static_cast<std::int64_t>(float_operand(state[tid], b, tid, threads));
                         y = static_cast<std::int64_t>(float_operand(state[tid], y_text, tid, threads));
                     } else {
                         x = static_cast<std::int64_t>(operand(state[tid], b, tid, threads));
                         y = static_cast<std::int64_t>(operand(state[tid], y_text, tid, threads));
                     }
+                    if (array_2d) layer = operand(state[tid], layer_text, tid, threads);
                     const std::int64_t xs[4] = {x, x + 1, x + 1, x};
                     const std::int64_t ys[4] = {y, y, y + 1, y + 1};
                     for (int i = 0; i < 4; ++i) {
-                        if (xs[i] < 0 || ys[i] < 0) throw std::runtime_error("PTX texture index is empty");
-                        auto index = static_cast<std::uint64_t>(ys[i]) * tex_width + static_cast<std::uint64_t>(xs[i]);
+                        std::int64_t sx = xs[i], sy = ys[i];
+                        if (cube) {
+                            if (sx < 0) sx = 0;
+                            if (sy < 0) sy = 0;
+                            if (sx >= static_cast<std::int64_t>(tex_width)) sx = static_cast<std::int64_t>(tex_width) - 1;
+                            if (sy >= static_cast<std::int64_t>(face_height)) sy = static_cast<std::int64_t>(face_height) - 1;
+                        } else if (sx < 0 || sy < 0) {
+                            throw std::runtime_error("PTX texture index is empty");
+                        }
+                        auto index = static_cast<std::uint64_t>(sy) * tex_width + static_cast<std::uint64_t>(sx);
+                        if (array_2d) index = (layer * tex_height + static_cast<std::uint64_t>(sy)) * tex_width +
+                                              static_cast<std::uint64_t>(sx);
+                        if (cube) index = (static_cast<std::uint64_t>(face) * face_height + static_cast<std::uint64_t>(sy)) *
+                                              tex_width +
+                                          static_cast<std::uint64_t>(sx);
                         inst.addresses.push_back(index * 4);
                         auto found = texture.find(index);
                         if (found == texture.end()) throw std::runtime_error("PTX texture index is empty");
@@ -4559,6 +4707,14 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         else if (std::isnan(rhs)) value = lhs;
                         else value = opcode == "min.f32" ? std::min(lhs, rhs) : std::max(lhs, rhs);
                         if (!std::isnan(value)) value = std::copysign(value, sign ? -1.0f : 1.0f);
+                    }
+                    if (abs_minmax && (opcode == "min.f32" || opcode == "max.f32") && !xorsign_minmax) {
+                        lhs = std::fabs(lhs);
+                        rhs = std::fabs(rhs);
+                        if (nan_minmax && (std::isnan(lhs) || std::isnan(rhs))) value = std::numeric_limits<float>::quiet_NaN();
+                        else if (std::isnan(lhs)) value = rhs;
+                        else if (std::isnan(rhs)) value = lhs;
+                        else value = opcode == "min.f32" ? std::min(lhs, rhs) : std::max(lhs, rhs);
                     }
                     if (sat_active) value = saturate_f32(value);
                     state[tid].reg[a] = float_bits(value);

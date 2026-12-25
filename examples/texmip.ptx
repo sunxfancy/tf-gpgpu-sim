@@ -1,0 +1,112 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.texwidth 2
+// gpusim.texheight 2
+// gpusim.tex 0 11
+// gpusim.tex 1 13
+// gpusim.tex 2 17
+// gpusim.tex 3 19
+// gpusim.tex 5 29
+// gpusim.tex 19 31
+// gpusim.param wide 0x0000000200000001 0x0000000400000003
+// gpusim.expect 0x4600 11
+// gpusim.expect 0x4604 13
+// gpusim.expect 0x4608 0
+// gpusim.expect 0x460c 11
+// gpusim.expect 0x4610 13
+// gpusim.expect 0x4614 29
+// gpusim.expect 0x4618 31
+// gpusim.expect 0x461c 11
+// gpusim.expect 0x4620 13
+// gpusim.expect 0x4624 31
+// gpusim.expect 0x4628 31
+// gpusim.expect 0x462c 1
+// gpusim.expect 0x4630 2
+// gpusim.expect 0x4634 3
+// gpusim.expect 0x4638 4
+// gpusim.expect 0x463c 0x00000001
+// gpusim.expect 0x4640 0x00000002
+// gpusim.expect 0x4644 0x00000003
+// gpusim.expect 0x4648 0x00000004
+// gpusim.expect 0x464c 1
+// gpusim.expect 0x4650 0x40400000
+// gpusim.expect 0x4654 0x40a00000
+
+.global .texref tex0;
+
+.visible .entry mip_and_wide(
+    .param .align 16 .b8 wide[16]
+)
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<6>;
+    .reg .f32 %f<12>;
+    .reg .pred %p<2>;
+    mov.u32 %r1, 0;
+    mov.u32 %r2, 1;
+    tex.base.2d.v4.u32.s32 {%r3, _, _, _}, tex, {%r1, %r1};
+    mov.u64 %rd1, 0x4600;
+    st.global.u32 [%rd1], %r3;
+    tex.level.2d.v4.u32.s32 {%r4, _, _, _}, tex, {%r2, %r1}, 0;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r4;
+    tex.level.2d.v4.u32.s32 {%r5, _, _, _}, tex, {%r1, %r1}, 1;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    mov.f32 %f1, 0f00000000;
+    tex.grad.2d.v4.u32.f32 {%r6, _, _, _}, tex, {%f1, %f1}, {%f1, %f1}, {%f1, %f1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    tex.2dms.v4.u32.s32 {%r7, _, _, _}, tex, {%r1, %r2, %r1, %r1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r7;
+    tex.a2dms.v4.u32.s32 {%r8, _, _, _}, tex, {%r2, %r1, %r2, %r1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r8;
+    mov.f32 %f2, 0f3F800000;
+    tex.acube.v4.u32.f32 {%r9, _, _, _}, tex, {%r1, %f1, %f1, %f2};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r9;
+    tld4.r.a2d.v4.u32.s32 {%r10, %r11, %r12, %r13}, tex, {%r1, %r1, %r1, %r1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r10;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r11;
+    tld4.r.cube.v4.u32.f32 {%r10, %r11, %r12, %r13}, tex, {%f1, %f1, %f2, %f1};
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r10;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r12;
+    ld.param.v4.u32 {%r3, %r4, %r5, %r6}, [wide];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r3;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r5;
+    add.u64 %rd1, %rd1, 4;
+    st.global.u32 [%rd1], %r6;
+    ld.param.v2.u64 {%rd2, %rd3}, [wide];
+    add.u64 %rd1, %rd1, 4;
+    st.global.u64 [%rd1], %rd2;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u64 [%rd1], %rd3;
+    mov.u64 %rd4, tex0;
+    istypep.tex %p1, %rd4;
+    selp.u32 %r14, 1, 0, %p1;
+    add.u64 %rd1, %rd1, 8;
+    st.global.u32 [%rd1], %r14;
+    barrier.sync 0;
+    mov.f32 %f3, 0fC0A00000;
+    mov.f32 %f4, 0f40400000;
+    min.abs.f32 %f5, %f3, %f4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.f32 [%rd1], %f5;
+    max.abs.f32 %f6, %f3, %f4;
+    add.u64 %rd1, %rd1, 4;
+    st.global.f32 [%rd1], %f6;
+    exit;
+}
