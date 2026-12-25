@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Write `set` results as floating-point 1.0 or 0.0 when the destination type is `.f32` or `.f64`. `examples/setfdest.ptx` checks both destination types.
 - Execute `vote.uni.pred`. The result is true when every thread in the warp has the same predicate value. `examples/voteuni.ptx` checks a mixed warp and a uniform warp.
 - Store a vector with `st.param.v2` and `st.param.v4`. Each element is written to the matching word of the parameter slot, so a later `ld.param` can read that word. `examples/stparamvec.ptx` stores two words and reads them back.
 - Execute `mov.v2` and `mov.v4`. Each destination element receives the matching source element, and the sources are read before any destination is written. `examples/movvec.ptx` swaps a pair and copies a four-element vector.

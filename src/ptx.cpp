@@ -2411,7 +2411,8 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 }
                 for (const auto& dest : dests) inst.dest.push_back(reg_id(dest));
             } else if (opcode.rfind("set.", 0) == 0 &&
-                       (opcode.find(".u32.") != std::string::npos || opcode.find(".s32.") != std::string::npos) &&
+                       (opcode.find(".u32.") != std::string::npos || opcode.find(".s32.") != std::string::npos ||
+                        opcode.find(".f32.") != std::string::npos || opcode.find(".f64.") != std::string::npos) &&
                        (opcode.find(".eq.") != std::string::npos || opcode.find(".ne.") != std::string::npos ||
                         opcode.find(".lt.") != std::string::npos || opcode.find(".le.") != std::string::npos ||
                         opcode.find(".gt.") != std::string::npos || opcode.find(".ge.") != std::string::npos ||
@@ -2518,7 +2519,12 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                         else if (bool_op == ".or.") value = value || other;
                         else value = value != other;
                     }
-                    state[tid].reg[a] = value ? 0xffffffffu : 0u;
+                    auto last = opcode.rfind('.');
+                    auto prev = last == std::string::npos ? std::string::npos : opcode.rfind('.', last - 1);
+                    std::string dtype = prev == std::string::npos ? std::string() : opcode.substr(prev + 1, last - prev - 1);
+                    if (dtype == "f32") state[tid].reg[a] = float_bits(value ? 1.0f : 0.0f);
+                    else if (dtype == "f64") state[tid].reg[a] = double_bits(value ? 1.0 : 0.0);
+                    else state[tid].reg[a] = value ? 0xffffffffu : 0u;
                 }
                 inst.dest = {reg_id(a)};
                 if (!b.empty() && b[0] == '%') inst.src.push_back(reg_id(b));
