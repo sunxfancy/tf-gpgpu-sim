@@ -522,16 +522,32 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             const bool shared_decl = line.rfind(".shared", 0) == 0;
             const bool const_decl = line.rfind(".const", 0) == 0;
             std::string decl = line;
+            if (!decl.empty() && decl.back() == ';') decl.pop_back();
             if (decl.rfind(".const[", 0) == 0) {
                 auto bank_close = decl.find(']');
                 if (bank_close == std::string::npos) throw std::runtime_error("invalid PTX memory declaration");
                 decl = ".const" + decl.substr(bank_close + 1);
             }
-            auto bracket = decl.rfind('[');
+            auto bracket = decl.find('[');
             auto close = decl.find(']', bracket == std::string::npos ? 0 : bracket);
-            if (bracket == std::string::npos || close == std::string::npos || close < bracket)
-                throw std::runtime_error("invalid PTX memory declaration");
-            std::string head = trim(decl.substr(0, bracket));
+            std::string head = decl;
+            std::uint64_t count = 1;
+            std::string init;
+            if (bracket != std::string::npos) {
+                if (close == std::string::npos || close < bracket)
+                    throw std::runtime_error("invalid PTX memory declaration");
+                head = trim(decl.substr(0, bracket));
+                count = number(decl.substr(bracket + 1, close - bracket - 1));
+                init = decl.substr(close + 1);
+            } else {
+                auto eq = decl.find('=');
+                if (eq != std::string::npos) {
+                    head = trim(decl.substr(0, eq));
+                    init = decl.substr(eq);
+                } else {
+                    head = trim(decl);
+                }
+            }
             auto space = head.find_last_of(" \t");
             if (space == std::string::npos) throw std::runtime_error("invalid PTX memory declaration");
             std::string name = head.substr(space + 1);
@@ -545,7 +561,6 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                 unsigned typed = global_width(type);
                 if (typed) width = typed;
             }
-            auto count = number(decl.substr(bracket + 1, close - bracket - 1));
             auto bytes = count * width;
             unsigned align = width;
             auto align_at = decl.find(".align");
@@ -560,8 +575,7 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
             next = (next + align - 1) / align * align;
             symbols[name] = next;
             next += bytes;
-            std::string init = decl.substr(close + 1);
-            while (init.find('}') == std::string::npos && decl.find('=') != std::string::npos) {
+            while (init.find('{') != std::string::npos && init.find('}') == std::string::npos) {
                 std::string more;
                 if (!std::getline(file, more)) throw std::runtime_error("invalid PTX memory initializer");
                 init += " " + trim(more);
