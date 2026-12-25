@@ -2087,6 +2087,43 @@ std::vector<WarpTrace> run_ptx(const std::string& path, PtxLaunch* launch, const
                     tpc[tid] = found->second;
                 }
                 if (!a.empty() && a[0] == '%') inst.src.push_back(reg_id(a));
+            } else if ((opcode.rfind("mov.v2.", 0) == 0 || opcode.rfind("mov.v4.", 0) == 0) &&
+                       (opcode.size() >= 4 &&
+                        (opcode.compare(opcode.size() - 4, 4, ".u16") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".s16") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".b16") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".u32") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".s32") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".b32") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".f32") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".u64") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".s64") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".b64") == 0 ||
+                         opcode.compare(opcode.size() - 4, 4, ".f64") == 0))) {
+                const unsigned lanes = opcode.rfind("mov.v4.", 0) == 0 ? 4u : 2u;
+                const unsigned width = opcode.find("64") != std::string::npos ? 8u :
+                                       opcode.find("16") != std::string::npos ? 2u : 4u;
+                const std::uint64_t mask = width == 8 ? ~std::uint64_t{0} : (std::uint64_t{1} << (width * 8u)) - 1u;
+                std::vector<std::string> dests, sources;
+                parse_list(dests);
+                parse_list(sources);
+                if (dests.size() != lanes || sources.size() != lanes)
+                    throw std::runtime_error("invalid PTX vector operand");
+                for (unsigned tid : active) {
+                    if (!enabled(tid)) continue;
+                    std::vector<std::uint64_t> values(lanes);
+                    for (unsigned lane = 0; lane < lanes; ++lane)
+                        values[lane] = operand(state[tid], sources[lane], tid, threads) & mask;
+                    for (unsigned lane = 0; lane < lanes; ++lane) {
+                        if (dests[lane] != "_") state[tid].reg[dests[lane]] = values[lane];
+                    }
+                }
+                inst.kind = 'A';
+                for (const auto& dest : dests) if (dest != "_") inst.dest.push_back(reg_id(dest));
+                for (const auto& src : sources) {
+                    auto name = operand_register(src);
+                    if (!name.empty() && name[0] == '%') inst.src.push_back(reg_id(name));
+                }
             } else if (opcode == "mov.u32" || opcode == "mov.s32" || opcode == "mov.u64" || opcode == "mov.b64" ||
                        opcode == "mov.s64" || opcode == "mov.f32") {
                 std::vector<std::string> pack_dest, pack_src;
