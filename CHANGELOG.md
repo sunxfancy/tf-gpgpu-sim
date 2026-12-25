@@ -206,6 +206,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Execute f16 special functions, bf16 arithmetic, packed f16 and bf16 conversions, carry multiply-add aliases, and `testp.nan`.
 - Execute bf16 multiply-add, packed bf16 arithmetic, bf16 compares, directed f16 conversion, and signed carry arithmetic.
 - Apply satfinite conversions, f16x2 special functions, cache-policy hints, cluster address maps, and proxy fences.
+- Pack `mov.b128`, execute single-GPU `multimem` load, store, and reduce, and add directed bf16 conversion, bf16 min and max modifiers, unordered f16 and bf16 compares, `copysign.f16`, CTA barriers, and cluster fences.
 
 ### Added
 
