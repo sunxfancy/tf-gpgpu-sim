@@ -27,6 +27,11 @@ struct PtxMemory {
     unsigned tex_width = 0;
     unsigned tex_height = 0;
     bool texture_bound = false;
+    bool tex_sampler = false;
+    unsigned tex_filter = 0;
+    unsigned tex_flags = 0;
+    unsigned tex_address[3] = {0, 0, 0};
+    float tex_border[4] = {};
     std::unordered_map<std::uint64_t, std::uint64_t> surface;
     unsigned surf_width = 0;
     unsigned surf_height = 0;
