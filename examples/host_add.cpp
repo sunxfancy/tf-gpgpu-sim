@@ -1098,6 +1098,97 @@ int main(int argc, char** argv) {
             return 1;
         }
         check(cuMemFree(stream_word), "cuMemFree");
+        const char* error_name = nullptr;
+        check(cudaGetErrorName(cudaSuccess, &error_name), "cudaGetErrorName");
+        if (std::string(error_name) != "cudaSuccess") {
+            std::cerr << "error name mismatch\n";
+            return 1;
+        }
+        int least_priority = 1;
+        int greatest_priority = 1;
+        check(cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority), "cudaDeviceGetStreamPriorityRange");
+        if (least_priority != 0 || greatest_priority != 0) {
+            std::cerr << "stream priority range mismatch\n";
+            return 1;
+        }
+        check(cudaProfilerStart(), "cudaProfilerStart");
+        check(cudaProfilerStop(), "cudaProfilerStop");
+        std::ifstream add_file(argv[1]);
+        std::string add_ptx((std::istreambuf_iterator<char>(add_file)), std::istreambuf_iterator<char>());
+        CUlinkState link = nullptr;
+        check(cuLinkCreate(0, nullptr, nullptr, &link), "cuLinkCreate");
+        check(cuLinkAddData(link, CU_JIT_INPUT_PTX, add_ptx.data(), add_ptx.size(), "addone", 0, nullptr, nullptr),
+              "cuLinkAddData");
+        void* linked = nullptr;
+        std::size_t linked_bytes = 0;
+        check(cuLinkComplete(link, &linked, &linked_bytes), "cuLinkComplete");
+        CUmodule linked_module = nullptr;
+        check(cuModuleLoadData(&linked_module, linked), "cuModuleLoadData");
+        CUfunction linked_function = nullptr;
+        check(cuModuleGetFunction(&linked_function, linked_module, "addone"), "cuModuleGetFunction");
+        int linked_grid = 0;
+        int linked_block = 0;
+        check(cuOccupancyMaxPotentialBlockSize(&linked_grid, &linked_block, linked_function, 0, 0),
+              "cuOccupancyMaxPotentialBlockSize");
+        if (linked_grid <= 0 || linked_block <= 0) {
+            std::cerr << "occupancy mismatch\n";
+            return 1;
+        }
+        check(cuModuleUnload(linked_module), "cuModuleUnload");
+        check(cuLinkDestroy(link), "cuLinkDestroy");
+        void** fat = __cudaRegisterFatBinary(const_cast<char*>(add_ptx.c_str()));
+        static char host_fun;
+        __cudaRegisterFunction(fat, &host_fun, nullptr, const_cast<char*>("addone"), 0, nullptr, nullptr, nullptr, nullptr, nullptr);
+        void* launch_out = nullptr;
+        check(cudaMalloc(&launch_out, 8), "cudaMalloc");
+        std::uint32_t launch_words[2] = {7, 9};
+        check(cudaMemcpy(launch_out, launch_words, sizeof(launch_words), cudaMemcpyHostToDevice), "cudaMemcpy");
+        auto launch_address = static_cast<CUdeviceptr>(reinterpret_cast<std::uintptr_t>(launch_out));
+        std::uint32_t launch_count = 2;
+        check(cudaConfigureCall(dim3(1), dim3(2), 0, nullptr), "cudaConfigureCall");
+        check(cudaSetupArgument(&launch_address, sizeof(launch_address), 0), "cudaSetupArgument");
+        check(cudaSetupArgument(&launch_count, sizeof(launch_count), 8), "cudaSetupArgument");
+        check(cudaLaunch(&host_fun), "cudaLaunch");
+        check(cudaMemcpy(launch_words, launch_out, sizeof(launch_words), cudaMemcpyDeviceToHost), "cudaMemcpy");
+        if (launch_words[0] != 8 || launch_words[1] != 10) {
+            std::cerr << "runtime launch mismatch\n";
+            return 1;
+        }
+        check(cudaFree(launch_out), "cudaFree");
+        __cudaUnregisterFatBinary(fat);
+        CUDA_ARRAY_DESCRIPTOR copy_desc{};
+        copy_desc.Width = 2;
+        copy_desc.Height = 1;
+        copy_desc.Format = 3;
+        copy_desc.NumChannels = 1;
+        CUarray copy_array = nullptr;
+        CUarray copy_array_again = nullptr;
+        check(cuArrayCreate(&copy_array, &copy_desc), "cuArrayCreate");
+        check(cuArrayCreate(&copy_array_again, &copy_desc), "cuArrayCreate");
+        std::uint32_t copy_words[2] = {21, 23};
+        CUdeviceptr copy_device = 0;
+        check(cuMemAlloc(&copy_device, 8), "cuMemAlloc");
+        check(cuMemcpyHtoD(copy_device, copy_words, sizeof(copy_words)), "cuMemcpyHtoD");
+        check(cuMemcpyDtoA(copy_array, 0, copy_device, sizeof(copy_words)), "cuMemcpyDtoA");
+        check(cuMemcpyAtoA(copy_array_again, 0, copy_array, 0, sizeof(copy_words)), "cuMemcpyAtoA");
+        std::uint32_t array_words[2] = {};
+        check(cuMemcpyAtoD(copy_device, copy_array_again, 0, sizeof(array_words)), "cuMemcpyAtoD");
+        check(cuMemcpyDtoH(array_words, copy_device, sizeof(array_words)), "cuMemcpyDtoH");
+        if (array_words[0] != 21 || array_words[1] != 23) {
+            std::cerr << "array device copy mismatch\n";
+            return 1;
+        }
+        std::uint32_t tile_words[2] = {31, 33};
+        check(cudaMemcpy2DToArray(copy_array, 0, 0, tile_words, 8, 8, 1, cudaMemcpyHostToDevice), "cudaMemcpy2DToArray");
+        std::uint32_t tile_words_back[2] = {};
+        check(cudaMemcpy2DFromArray(tile_words_back, 8, copy_array, 0, 0, 8, 1, cudaMemcpyDeviceToHost), "cudaMemcpy2DFromArray");
+        if (tile_words_back[0] != 31 || tile_words_back[1] != 33) {
+            std::cerr << "array 2d copy mismatch\n";
+            return 1;
+        }
+        check(cuMemFree(copy_device), "cuMemFree");
+        check(cuArrayDestroy(copy_array), "cuArrayDestroy");
+        check(cuArrayDestroy(copy_array_again), "cuArrayDestroy");
         check(cudaDeviceReset(), "cudaDeviceReset");
         CUcontext after_reset = reinterpret_cast<CUcontext>(1);
         check(cuCtxGetCurrent(&after_reset), "cuCtxGetCurrent");

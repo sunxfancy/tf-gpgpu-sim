@@ -216,6 +216,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Allocate 3D CUDA arrays, copy 3D regions, fill 16-bit pitched rows, and report pointer attributes and peer access.
 - Allocate mipmapped arrays, create texture objects from arrays and linear memory, and store texture border, anisotropy, and mipmap attributes.
 - Map host allocations into device memory, launch kernels through the classic parameter API, create surface objects, and write or wait on stream memory values.
+- Link PTX modules, launch registered kernels through the runtime argument setup path, and copy array data between device memory and arrays.
 
 ### Added
 

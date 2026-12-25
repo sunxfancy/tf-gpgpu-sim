@@ -469,3 +469,54 @@ cudaError_t cudaMemcpyToSymbol(const void* symbol, const void* src, std::size_t 
                                std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyHostToDevice);
 cudaError_t cudaMemcpyFromSymbol(void* dst, const void* symbol, std::size_t bytes,
                                  std::size_t offset = 0, cudaMemcpyKind kind = cudaMemcpyDeviceToHost);
+using CUlinkState = void*;
+enum CUjitInputType {
+    CU_JIT_INPUT_CUBIN = 0,
+    CU_JIT_INPUT_PTX = 1,
+    CU_JIT_INPUT_FATBINARY = 2,
+    CU_JIT_INPUT_OBJECT = 3,
+    CU_JIT_INPUT_LIBRARY = 4
+};
+CUresult cuLinkCreate(unsigned option_count, int* options, void** values, CUlinkState* state);
+CUresult cuLinkAddData(CUlinkState state, CUjitInputType type, void* data, std::size_t bytes, const char* name,
+                       unsigned option_count, int* options, void** values);
+CUresult cuLinkAddFile(CUlinkState state, CUjitInputType type, const char* path,
+                       unsigned option_count, int* options, void** values);
+CUresult cuLinkComplete(CUlinkState state, void** image, std::size_t* bytes);
+CUresult cuLinkDestroy(CUlinkState state);
+CUresult cuMemcpyDtoA(CUarray array, std::size_t offset, CUdeviceptr device, std::size_t bytes);
+CUresult cuMemcpyAtoD(CUdeviceptr device, CUarray array, std::size_t offset, std::size_t bytes);
+CUresult cuMemcpyAtoA(CUarray dst, std::size_t dst_offset, CUarray src, std::size_t src_offset, std::size_t bytes);
+CUresult cuMemcpyHtoAAsync(CUarray array, std::size_t offset, const void* host, std::size_t bytes, CUstream stream);
+CUresult cuMemcpyAtoHAsync(void* host, CUarray array, std::size_t offset, std::size_t bytes, CUstream stream);
+CUresult cuMemcpy2DUnaligned(const CUDA_MEMCPY2D* copy);
+CUresult cuTexRefSetAddress2D(CUtexref texref, const CUDA_ARRAY_DESCRIPTOR* desc, CUdeviceptr address, std::size_t pitch);
+CUresult cuTexRefSetMipmappedArray(CUtexref texref, CUmipmappedArray array, unsigned flags);
+CUresult cuSurfRefGetArray(CUarray* array, CUsurfref surfref);
+CUresult cuOccupancyMaxPotentialBlockSize(int* min_grid, int* block_size, CUfunction function,
+                                          std::size_t dynamic_smem, int block_limit);
+cudaError_t cudaConfigureCall(dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream);
+cudaError_t cudaSetupArgument(const void* argument, std::size_t bytes, std::size_t offset);
+cudaError_t cudaLaunch(const void* function);
+cudaError_t cudaGetErrorName(cudaError_t error, const char** name);
+cudaError_t cudaGetErrorString(cudaError_t error, const char** text);
+cudaError_t cudaMemcpy2DToArray(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                const void* src, std::size_t pitch, std::size_t width, std::size_t height,
+                                cudaMemcpyKind kind);
+cudaError_t cudaMemcpy2DFromArray(void* dst, std::size_t pitch, cudaArray_t array,
+                                  std::size_t width_offset, std::size_t height_offset,
+                                  std::size_t width, std::size_t height, cudaMemcpyKind kind);
+cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                     const void* src, std::size_t pitch, std::size_t width, std::size_t height,
+                                     cudaMemcpyKind kind, cudaStream_t stream);
+cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, std::size_t pitch, cudaArray_t array,
+                                       std::size_t width_offset, std::size_t height_offset,
+                                       std::size_t width, std::size_t height, cudaMemcpyKind kind,
+                                       cudaStream_t stream);
+using cudaTextureObject_t = unsigned long long;
+cudaError_t cudaCreateTextureObject(cudaTextureObject_t* object, const CUDA_RESOURCE_DESC* resource,
+                                    const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC* view);
+cudaError_t cudaDestroyTextureObject(cudaTextureObject_t object);
+cudaError_t cudaProfilerStart();
+cudaError_t cudaProfilerStop();
+cudaError_t cudaDeviceGetStreamPriorityRange(int* least, int* greatest);

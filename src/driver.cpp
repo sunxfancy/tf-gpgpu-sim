@@ -191,6 +191,22 @@ struct HostAlloc {
 std::unordered_map<void*, HostAlloc> host_allocations;
 std::unordered_map<CUdeviceptr, void*> mapped_host;
 std::unordered_map<unsigned long long, CUDA_RESOURCE_DESC> surfobjects;
+struct LinkState {
+    std::string image;
+};
+std::unordered_map<void*, LinkState> links;
+struct LaunchArgument {
+    std::size_t offset = 0;
+    std::vector<std::uint8_t> bytes;
+};
+struct LaunchConfig {
+    dim3 grid;
+    dim3 block;
+    std::size_t shared = 0;
+    cudaStream_t stream = nullptr;
+    std::vector<LaunchArgument> arguments;
+};
+std::vector<LaunchConfig> launch_stack;
 struct Managed {
     void* host = nullptr;
     CUdeviceptr device = 0;
@@ -2105,6 +2121,9 @@ cudaError_t cudaDeviceReset() {
     host_allocations.clear();
     mapped_host.clear();
     surfobjects.clear();
+    for (auto& item : links) delete static_cast<LinkState*>(item.first);
+    links.clear();
+    launch_stack.clear();
     memory.global.clear();
     memory.texture.clear();
     memory.texture_bound = false;
@@ -3014,4 +3033,314 @@ CUresult cuStreamWaitValue32(CUstream stream, CUdeviceptr address, unsigned valu
 
 CUresult cuStreamWaitValue64(CUstream stream, CUdeviceptr address, unsigned long long value, unsigned flags) {
     return wait_stream_value(stream, address, value, flags, 8);
+}
+
+bool link_ptx(const void* data, std::size_t bytes, std::string& text) {
+    if (!data || !bytes) return false;
+    text.assign(static_cast<const char*>(data), bytes);
+    return text.find(".version") != std::string::npos;
+}
+
+CUresult cuLinkCreate(unsigned, int*, void**, CUlinkState* state) {
+    if (!state || !context_created) return CUDA_ERROR_INVALID_VALUE;
+    auto* created = new LinkState;
+    links[created] = LinkState{};
+    *state = created;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuLinkAddData(CUlinkState state, CUjitInputType type, void* data, std::size_t bytes, const char*,
+                       unsigned, int*, void**) {
+    auto found = links.find(state);
+    std::string text;
+    if (found == links.end() || type != CU_JIT_INPUT_PTX || !link_ptx(data, bytes, text))
+        return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<LinkState*>(state);
+    if (!stored->image.empty()) stored->image.push_back('\n');
+    stored->image += text;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuLinkAddFile(CUlinkState state, CUjitInputType type, const char* path,
+                       unsigned option_count, int* options, void** values) {
+    if (!path) return CUDA_ERROR_INVALID_VALUE;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return CUDA_ERROR_INVALID_VALUE;
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return cuLinkAddData(state, type, text.data(), text.size(), path, option_count, options, values);
+}
+
+CUresult cuLinkComplete(CUlinkState state, void** image, std::size_t* bytes) {
+    auto found = links.find(state);
+    if (found == links.end() || !image || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<LinkState*>(state);
+    if (stored->image.empty()) return CUDA_ERROR_INVALID_VALUE;
+    *image = stored->image.data();
+    *bytes = stored->image.size();
+    return CUDA_SUCCESS;
+}
+
+CUresult cuLinkDestroy(CUlinkState state) {
+    auto found = links.find(state);
+    if (found == links.end()) return CUDA_ERROR_INVALID_VALUE;
+    delete static_cast<LinkState*>(state);
+    links.erase(found);
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyDtoA(CUarray array, std::size_t offset, CUdeviceptr device, std::size_t bytes) {
+    if (!arrays.count(array) || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(device, bytes);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    for (std::size_t i = 0; i < bytes; ++i) {
+        auto found = memory.global.find(device + i);
+        if (found == memory.global.end()) return CUDA_ERROR_INVALID_VALUE;
+        stored->bytes[offset + i] = found->second;
+    }
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyAtoD(CUdeviceptr device, CUarray array, std::size_t offset, std::size_t bytes) {
+    if (!arrays.count(array) || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    auto* stored = static_cast<CudaArray*>(array);
+    if (offset + bytes < offset || offset + bytes > stored->bytes.size()) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(device, bytes);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    for (std::size_t i = 0; i < bytes; ++i) memory.global[device + i] = stored->bytes[offset + i];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyAtoA(CUarray dst, std::size_t dst_offset, CUarray src, std::size_t src_offset, std::size_t bytes) {
+    if (!arrays.count(dst) || !arrays.count(src) || !bytes) return CUDA_ERROR_INVALID_VALUE;
+    auto* out = static_cast<CudaArray*>(dst);
+    auto* in = static_cast<CudaArray*>(src);
+    if (dst_offset + bytes < dst_offset || src_offset + bytes < src_offset ||
+        dst_offset + bytes > out->bytes.size() || src_offset + bytes > in->bytes.size())
+        return CUDA_ERROR_INVALID_VALUE;
+    for (std::size_t i = 0; i < bytes; ++i) out->bytes[dst_offset + i] = in->bytes[src_offset + i];
+    return CUDA_SUCCESS;
+}
+
+CUresult cuMemcpyHtoAAsync(CUarray array, std::size_t offset, const void* host, std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpyHtoA(array, offset, host, bytes);
+}
+
+CUresult cuMemcpyAtoHAsync(void* host, CUarray array, std::size_t offset, std::size_t bytes, CUstream stream) {
+    if (!known_stream(stream)) return CUDA_ERROR_INVALID_HANDLE;
+    return cuMemcpyAtoH(host, array, offset, bytes);
+}
+
+CUresult cuMemcpy2DUnaligned(const CUDA_MEMCPY2D* copy) {
+    return cuMemcpy2D(copy);
+}
+
+CUresult cuTexRefSetAddress2D(CUtexref texref, const CUDA_ARRAY_DESCRIPTOR* desc, CUdeviceptr address, std::size_t pitch) {
+    if (!texrefs.count(texref) || !desc || !desc->Width || !pitch) return CUDA_ERROR_INVALID_VALUE;
+    unsigned elem = array_elem_bytes(desc->Format, desc->NumChannels);
+    std::size_t height = desc->Height ? desc->Height : 1;
+    if (!elem || pitch < desc->Width * elem) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        require_range(address, (height - 1) * pitch + desc->Width * elem);
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    texture_bind = TextureBind{false, nullptr, address, pitch * height, elem, desc->Width, height, pitch};
+    texture_bound = true;
+    texrefs[texref] = texture_bind;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuTexRefSetMipmappedArray(CUtexref texref, CUmipmappedArray array, unsigned) {
+    CUarray level = nullptr;
+    if (cuMipmappedArrayGetLevel(&level, array, 0) != CUDA_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+    return cuTexRefSetArray(texref, level, 0);
+}
+
+CUresult cuSurfRefGetArray(CUarray* array, CUsurfref) {
+    if (!array || !surface_bound || !surface_array) return CUDA_ERROR_INVALID_VALUE;
+    *array = surface_array;
+    return CUDA_SUCCESS;
+}
+
+CUresult cuOccupancyMaxPotentialBlockSize(int* min_grid, int* block_size, CUfunction function,
+                                          std::size_t dynamic_smem, int block_limit) {
+    if (!min_grid || !block_size) return CUDA_ERROR_INVALID_VALUE;
+    int limit = block_limit > 0 ? block_limit : kMaxThreadsPerBlock;
+    if (limit > kMaxThreadsPerBlock) limit = kMaxThreadsPerBlock;
+    int best_blocks = -1;
+    int best_size = 0;
+    for (int size = (limit / kWarpSize) * kWarpSize; size >= kWarpSize; size -= kWarpSize) {
+        int blocks = 0;
+        if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, function, size, dynamic_smem) != CUDA_SUCCESS)
+            return CUDA_ERROR_INVALID_VALUE;
+        if (blocks > best_blocks) {
+            best_blocks = blocks;
+            best_size = size;
+        }
+    }
+    if (best_blocks <= 0 || best_size == 0) return CUDA_ERROR_INVALID_VALUE;
+    try {
+        *min_grid = device_config().sms * best_blocks;
+    } catch (const std::exception&) {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    *block_size = best_size;
+    return CUDA_SUCCESS;
+}
+
+cudaError_t cudaConfigureCall(dim3 grid, dim3 block, std::size_t shared_bytes, cudaStream_t stream) {
+    if (!grid.x || !grid.y || !grid.z || !block.x || !block.y || !block.z || ensure_runtime() != cudaSuccess)
+        return remember(cudaErrorInvalidValue);
+    if (stream && !known_stream(stream)) return remember(cudaErrorInvalidValue);
+    launch_stack.push_back(LaunchConfig{grid, block, shared_bytes, stream, {}});
+    return cudaSuccess;
+}
+
+cudaError_t cudaSetupArgument(const void* argument, std::size_t bytes, std::size_t offset) {
+    if (!argument || !bytes || launch_stack.empty()) return remember(cudaErrorInvalidValue);
+    LaunchArgument stored;
+    stored.offset = offset;
+    stored.bytes.resize(bytes);
+    std::memcpy(stored.bytes.data(), argument, bytes);
+    launch_stack.back().arguments.push_back(std::move(stored));
+    return cudaSuccess;
+}
+
+cudaError_t cudaLaunch(const void* function) {
+    if (launch_stack.empty()) return remember(cudaErrorInvalidValue);
+    LaunchConfig config = std::move(launch_stack.back());
+    launch_stack.pop_back();
+    std::sort(config.arguments.begin(), config.arguments.end(),
+              [](const LaunchArgument& left, const LaunchArgument& right) { return left.offset < right.offset; });
+    std::vector<void*> args;
+    for (auto& argument : config.arguments) args.push_back(argument.bytes.data());
+    return cudaLaunchKernel(function, config.grid, config.block, args.empty() ? nullptr : args.data(),
+                            config.shared, config.stream);
+}
+
+cudaError_t cudaGetErrorName(cudaError_t error, const char** name) {
+    if (!name) return remember(cudaErrorInvalidValue);
+    if (error == cudaSuccess) *name = "cudaSuccess";
+    else if (error == cudaErrorInvalidValue) *name = "cudaErrorInvalidValue";
+    else if (error == cudaErrorNotReady) *name = "cudaErrorNotReady";
+    else *name = "cudaErrorUnknown";
+    return cudaSuccess;
+}
+
+cudaError_t cudaGetErrorString(cudaError_t error, const char** text) {
+    if (!text) return remember(cudaErrorInvalidValue);
+    if (error == cudaSuccess) *text = "no error";
+    else if (error == cudaErrorInvalidValue) *text = "invalid argument";
+    else if (error == cudaErrorNotReady) *text = "device not ready";
+    else *text = "unknown error";
+    return cudaSuccess;
+}
+
+bool copy_array_rows(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                     void* host, CUdeviceptr device, std::size_t pitch, std::size_t width, std::size_t height,
+                     bool host_side, bool write_array) {
+    auto found = arrays.find(array);
+    if (found == arrays.end() || !width || !height) return false;
+    auto* stored = static_cast<CudaArray*>(array);
+    std::size_t row_pitch = pitch ? pitch : width;
+    if (row_pitch < width) return false;
+    for (std::size_t row = 0; row < height; ++row) {
+        std::size_t at = ((height_offset + row) * stored->width) * stored->elem + width_offset;
+        if (at + width < at || at + width > stored->bytes.size()) return false;
+        if (host_side) {
+            auto* bytes = static_cast<std::uint8_t*>(host) + row * row_pitch;
+            if (!bytes) return false;
+            for (std::size_t i = 0; i < width; ++i) {
+                if (write_array) stored->bytes[at + i] = bytes[i];
+                else bytes[i] = stored->bytes[at + i];
+            }
+        } else {
+            try {
+                require_range(device + row * row_pitch, width);
+            } catch (const std::exception&) {
+                return false;
+            }
+            for (std::size_t i = 0; i < width; ++i) {
+                if (write_array) {
+                    auto byte = memory.global.find(device + row * row_pitch + i);
+                    if (byte == memory.global.end()) return false;
+                    stored->bytes[at + i] = byte->second;
+                } else {
+                    memory.global[device + row * row_pitch + i] = stored->bytes[at + i];
+                }
+            }
+        }
+    }
+    return true;
+}
+
+cudaError_t cudaMemcpy2DToArray(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                const void* src, std::size_t pitch, std::size_t width, std::size_t height,
+                                cudaMemcpyKind kind) {
+    bool host_side = kind == cudaMemcpyHostToDevice;
+    if (!src || (!host_side && kind != cudaMemcpyDeviceToDevice)) return remember(cudaErrorInvalidValue);
+    if (!copy_array_rows(array, width_offset, height_offset, const_cast<void*>(src), device_address(src),
+                         pitch, width, height, host_side, true))
+        return remember(cudaErrorInvalidValue);
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpy2DFromArray(void* dst, std::size_t pitch, cudaArray_t array,
+                                  std::size_t width_offset, std::size_t height_offset,
+                                  std::size_t width, std::size_t height, cudaMemcpyKind kind) {
+    bool host_side = kind == cudaMemcpyDeviceToHost;
+    if (!dst || (!host_side && kind != cudaMemcpyDeviceToDevice)) return remember(cudaErrorInvalidValue);
+    if (!copy_array_rows(array, width_offset, height_offset, dst, device_address(dst),
+                         pitch, width, height, host_side, false))
+        return remember(cudaErrorInvalidValue);
+    return cudaSuccess;
+}
+
+cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t array, std::size_t width_offset, std::size_t height_offset,
+                                     const void* src, std::size_t pitch, std::size_t width, std::size_t height,
+                                     cudaMemcpyKind kind, cudaStream_t stream) {
+    if (stream && !known_stream(stream)) return remember(cudaErrorInvalidValue);
+    return cudaMemcpy2DToArray(array, width_offset, height_offset, src, pitch, width, height, kind);
+}
+
+cudaError_t cudaMemcpy2DFromArrayAsync(void* dst, std::size_t pitch, cudaArray_t array,
+                                       std::size_t width_offset, std::size_t height_offset,
+                                       std::size_t width, std::size_t height, cudaMemcpyKind kind,
+                                       cudaStream_t stream) {
+    if (stream && !known_stream(stream)) return remember(cudaErrorInvalidValue);
+    return cudaMemcpy2DFromArray(dst, pitch, array, width_offset, height_offset, width, height, kind);
+}
+
+cudaError_t cudaCreateTextureObject(cudaTextureObject_t* object, const CUDA_RESOURCE_DESC* resource,
+                                    const CUDA_TEXTURE_DESC* texture, const CUDA_RESOURCE_VIEW_DESC* view) {
+    if (ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    return remember(cuTexObjectCreate(object, resource, texture, view) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaDestroyTextureObject(cudaTextureObject_t object) {
+    return remember(cuTexObjectDestroy(object) == CUDA_SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaProfilerStart() {
+    return ensure_runtime() == cudaSuccess ? cudaSuccess : remember(cudaErrorInvalidValue);
+}
+
+cudaError_t cudaProfilerStop() {
+    return cudaProfilerStart();
+}
+
+cudaError_t cudaDeviceGetStreamPriorityRange(int* least, int* greatest) {
+    if ((!least && !greatest) || ensure_runtime() != cudaSuccess) return remember(cudaErrorInvalidValue);
+    if (least) *least = 0;
+    if (greatest) *greatest = 0;
+    return cudaSuccess;
 }
