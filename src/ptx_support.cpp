@@ -57,6 +57,7 @@ unsigned element_width(const std::string& opcode) {
 
 unsigned vector_lanes(const std::string& opcode) {
     if (opcode.find(".v4.") != std::string::npos) return 4;
+    if (opcode.find(".v3.") != std::string::npos) return 3;
     if (opcode.find(".v2.") != std::string::npos) return 2;
     return 1;
 }
@@ -68,11 +69,15 @@ bool signed_load(const std::string& opcode) {
 
 bool memory_type_ok(const std::string& opcode) {
     static const char* types[] = {".u8", ".s8", ".b8", ".u16", ".s16", ".b16", ".u32", ".s32", ".b32",
-                                  ".f32", ".u64", ".s64", ".b64", ".f64", ".v2.u32", ".v2.s32", ".v2.f32",
-                                  ".v2.u64", ".v4.u32", ".v4.s32", ".v4.f32"};
+                                  ".f32", ".u64", ".s64", ".b64", ".f64"};
+    const unsigned lanes = vector_lanes(opcode);
+    if (lanes > 1) {
+        const char* marker = lanes == 4 ? ".v4." : lanes == 3 ? ".v3." : ".v2.";
+        if (opcode.find(marker) == std::string::npos) return false;
+    }
     for (const char* type : types)
         if (opcode.size() >= std::strlen(type) && opcode.compare(opcode.size() - std::strlen(type), std::strlen(type), type) == 0)
-            return true;
+            return lanes == 1 || element_width(opcode) * lanes <= 16 || lanes == 3;
     return false;
 }
 
