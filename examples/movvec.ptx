@@ -1,0 +1,32 @@
+.version 6.4
+.target sm_50
+.address_size 64
+
+// gpusim.threads 1
+// gpusim.expect 0x200 2
+// gpusim.expect 0x204 1
+// gpusim.expect 0x208 5
+// gpusim.expect 0x20c 4
+// gpusim.expect 0x210 11
+
+.visible .entry mov_vec()
+{
+    .reg .u32 %r<9>;
+    .reg .u64 %rd<3>;
+    mov.u32 %r1, 1;
+    mov.u32 %r2, 2;
+    mov.v2.u32 {%r2, %r1}, {%r1, %r2};
+    st.global.u32 [0x200], %r1;
+    st.global.u32 [0x204], %r2;
+    mov.u32 %r3, 3;
+    mov.u32 %r4, 4;
+    mov.v4.u32 {%r5, %r6, %r7, %r8}, {%r1, %r2, %r3, %r4};
+    mov.v2.u32 {%r5, %r6}, {5, 6};
+    st.global.u32 [0x208], %r5;
+    st.global.u32 [0x20c], %r8;
+    mov.u64 %rd1, 11;
+    mov.u64 %rd2, 12;
+    mov.v2.u64 {%rd2, %rd1}, {%rd1, %rd2};
+    st.global.u64 [0x210], %rd2;
+    exit;
+}

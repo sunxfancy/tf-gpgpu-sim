@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Execute `mov.v2` and `mov.v4`. Each destination element receives the matching source element, and the sources are read before any destination is written. `examples/movvec.ptx` swaps a pair and copies a four-element vector.
 - Pass a `.b8` kernel parameter array by its declared byte count. A launch copies every byte, and `ld.param` can read a later word or a vector that spans those words. `examples/parambytes.ptx` adds the two words of an 8-byte parameter.
 - Execute generic `ld`, `st`, `atom`, and `red` instructions. The address selects shared, local, constant, or global memory. Local declarations are placed after the shared and constant ranges so those addresses stay distinct. `examples/genericmem.ptx` loads and stores through generic pointers and reports the written values.
 - Execute `selp.pred`, and accept the bracket texture operand used by compiler PTX, including `[coord]` and `[tex, {coord}]`. `examples/texselp.ptx` samples coordinate 1 and selects predicate results.
